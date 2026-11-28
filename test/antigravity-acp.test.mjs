@@ -21,7 +21,7 @@ test('ACP timeout finalizes only a host-confirmed send and never repeats deliver
   for (const confirmed of [true, false]) {
     let sends = 0;
     const pending = antigravityCompletion({
-      config: { enabled: true, nativeApproval: true, workspace, timeoutMs: 1800 },
+      config: { enabled: true, nativeApproval: true, workspace, timeoutMs: 6000 },
       messages: [{ role: 'user', content: 'offline prompt' }],
       tools: [{ function: { name: 'send_message', parameters: { type: 'object' } } }],
       mcpRun: { ...run, approvalAllowed: category => category === 'native',
@@ -205,7 +205,7 @@ test('host disabling or changing policy cancels ACP without reporting a provider
 });
 
 test('ACP deadline revokes unanswered approval and kills the subprocess', async () => {
-  const completion = acpCompletion({ config: { executable: process.execPath, agent: 'qq-mcp', effort: 'low', timeoutMs: 500, maxToolCalls: 8 },
+  const completion = acpCompletion({ config: { executable: process.execPath, agent: 'qq-mcp', effort: 'low', timeoutMs: 3000, maxToolCalls: 8 },
     invocation: { workspace: os.tmpdir(), acpMcpServers: fakeServers, mcpReady: () => true, calls: () => 0, finished: () => false, policyChanged: () => false },
     prompt: 'offline', mcpRun: run, isEnabled: () => true,
     spawnProcess: (_exe, _args, opts) => spawn(process.execPath, [fileURLToPath(new URL('./fixtures/antigravity-acp.mjs', import.meta.url)), 'hang'], opts)

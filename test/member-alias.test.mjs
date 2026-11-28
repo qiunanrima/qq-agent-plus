@@ -85,7 +85,8 @@ test('工具出口的显示名走备注：get_group_member_list / get_active_mem
 });
 
 test('锚点：显示名统一走 displayNameOf（防回退到原始群名片）', () => {
-  const src = fs.readFileSync(new URL('../src/tools/tools-core.js', import.meta.url), 'utf8');
+  const src = ['tools-core.js', 'message-target.js'].map(file =>
+    fs.readFileSync(new URL('../src/tools/' + file, import.meta.url), 'utf8')).join('\n');
   const markers = [
     "sender: m.self ? '我' : displayNameOf(m.senderId, m.senderName)",
     "sender: entry.self ? '我' : displayNameOf(entry.senderId, entry.senderName)",

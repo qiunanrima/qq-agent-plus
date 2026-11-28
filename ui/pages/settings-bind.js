@@ -1756,10 +1756,8 @@ function bindSettingsPersonaAndVision() {
     }
   });
 
-  const newPersonaBtn = $('#new-persona-btn');
-  if (newPersonaBtn) newPersonaBtn.addEventListener('click', () => openPersonaCreateModal());
-  const delPersonaBtn = $('#del-persona-btn');
-  if (delPersonaBtn) delPersonaBtn.addEventListener('click', async () => {
+  $('#new-persona-btn')?.addEventListener('click', () => openPersonaCreateModal());
+  $('#del-persona-btn')?.addEventListener('click', async () => {
     const id = currentPersonaId();
     if (!id.startsWith('custom_')) return;
     const tpl = state.personaTemplates[id];

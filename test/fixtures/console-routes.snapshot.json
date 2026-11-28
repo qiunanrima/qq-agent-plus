@@ -74,13 +74,13 @@
   {
     "method": "POST",
     "path": "/api/phone-bridge/notifications",
-    "auth": false,
+    "auth": true,
     "keyEndpoint": false
   },
   {
     "method": "POST",
     "path": "/api/phone-bridge/calendar",
-    "auth": false,
+    "auth": true,
     "keyEndpoint": false
   },
   {

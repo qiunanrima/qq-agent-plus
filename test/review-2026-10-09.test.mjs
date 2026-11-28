@@ -163,13 +163,9 @@ test('deploy-all 轮换失败不再假回滚：保持三方凭据一致，trap �
     '不许再"回拷 .env 后 die"');
 });
 
-test('test-suite 兜底清理不碰运行中服务的 tmp 目录前缀', () => {
-  // 2026-10-09 审查：在部署机上跑 npm test 时，兜底清理会删掉服务正在用的 ffmpeg 工作目录。
+test('test-suite 仅清理本轮临时目录', () => {
   const suite = read('scripts/test-suite.mjs');
-  assert.ok(/RUNTIME_TMP_PREFIXES/.test(suite));
-  assert.ok(/'qq-ffmpeg-'/.test(suite) && /'qq-ffprobe-'/.test(suite));
-  assert.ok(/RUNTIME_TMP_PREFIXES\.some\(\(p\) => entry\.name\.startsWith\(p\)\)\) continue;/.test(suite),
-    '清理循环里要真的跳过这些前缀');
+  assert.deepEqual([...suite.matchAll(/^\s+rmBestEffort\((.*)\);/gm)].map(match => match[1]), ['tmpRoot']);
 });
 
 test('禁言文案的日期与时刻同口径（都走上海时区，TZ=UTC 部署不再差一天）', () => {

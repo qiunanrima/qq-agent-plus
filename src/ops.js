@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 // QQ Agent 运维工具（唯一入口）。
 //
-// 原 ops/ 目录下的 shell / python 脚本已全部移植到这里，只用 Node 内置模块，
-// 不引入任何新依赖。用法：node src/ops.js <子命令> [选项]；每个子命令支持 --help。
+// 原 ops/ 目录下的 shell / python 脚本已全部移植到这里，未定义调用检查按需加载语法分析依赖。
+// 用法：node src/ops.js <子命令> [选项]；每个子命令支持 --help。
 //
 // 约定：
 //   - 只读子命令（audit / audit-host / scan / watch-* / face-names --print / console --print）
@@ -16,6 +16,7 @@
 //
 // 环境变量清单与示例见 docs/OPS.md。
 
+import { createRequire } from 'node:module';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -369,137 +370,28 @@ function priceGapReport(cfg) {
 
 // ───────────────────────── 未定义调用扫描（原 scan-undefined-calls.py） ─────────────────────────
 
-const SCAN_GLOBALS = new Set(`console Math JSON Object Array String Number Boolean Date Promise Set Map WeakMap WeakSet Buffer
-process setTimeout clearTimeout setInterval clearInterval setImmediate queueMicrotask
-parseInt parseFloat isNaN isFinite encodeURIComponent decodeURIComponent fetch URL URLSearchParams
-structuredClone BigInt RegExp Error TypeError RangeError SyntaxError Symbol AbortController AbortSignal
-TextEncoder TextDecoder atob btoa globalThis performance crypto
-Int32Array Uint8Array SharedArrayBuffer ArrayBuffer
-FormData Blob Headers Response Request
-if for while switch catch return typeof function await new delete void in of do else try throw case instanceof
-yield super this null true false async static get set import export default class const let var new`.split(/\s+/).filter(Boolean));
-
-// 已知误报（解构参数 / 动态 import / 全局对象），仅列出逐个确认过的。
-const KNOWN_IGNORE = [
-  'Agent', 'Proxy', 'resolve', 'reject', 'task', 'fn', 'send', 'sleep', 'operation',
-  'isRetryable', 'random', 'resolveAtName', 'resolveReply', 'normalizeBehaviorProfile',
-  'getConfigFn', 'allowSource', 'fetchFn',
-  // 可注入的实现（测试里传假实现）：WebSocketImpl=WebSocket 构造器；nowFn=时间函数；perChunk=逐片转写回调；
-  // fetchImpl/statfs/notify=health-check 的注入点（测试不打真实网络/磁盘；解构参数默认值超出扫描器识别范围）
-  'WebSocketImpl', 'nowFn', 'perChunk', 'fetchImpl', 'statfs', 'notify'
-];
-
-const REGEX_PRECEDERS = new Set([...'(,=:[!&|?{};+-*%<>~^', '\n', '']);
-
-// 把注释/字符串/模板串/正则替换成空白，保留换行；正则字面量按"前一个有效字符不是值"判定。
-function blankSource(src) {
-  const out = [];
-  const length = src.length;
-  let i = 0;
-  let last = '';
-  const emit = (chunk) => { out.push(chunk); };
-  while (i < length) {
-    const char = src[i];
-    const next = i + 1 < length ? src[i + 1] : '';
-    if (char === '/' && next === '/') {
-      const end = src.indexOf('\n', i);
-      i = end < 0 ? length : end;
-      continue;
-    }
-    if (char === '/' && next === '*') {
-      let end = src.indexOf('*/', i + 2);
-      end = end < 0 ? length : end + 2;
-      let newlines = 0;
-      for (let k = i; k < end; k += 1) if (src[k] === '\n') newlines += 1;
-      emit('\n'.repeat(newlines));
-      i = end;
-      continue;
-    }
-    if (char === '/' && REGEX_PRECEDERS.has(last)) {
-      let j = i + 1;
-      let inClass = false;
-      while (j < length) {
-        if (src[j] === '\\') { j += 2; continue; }
-        if (src[j] === '[') inClass = true;
-        else if (src[j] === ']') inClass = false;
-        else if (src[j] === '/' && !inClass) { j += 1; break; }
-        else if (src[j] === '\n') break;
-        j += 1;
-      }
-      emit(' '.repeat(Math.max(0, j - i)));
-      last = '/';
-      i = j;
-      continue;
-    }
-    if (char === '"' || char === "'" || char === '`') {
-      const quote = char;
-      let j = i + 1;
-      while (j < length) {
-        if (src[j] === '\\') { j += 2; continue; }
-        if (src[j] === quote) { j += 1; break; }
-        if (quote === '`' && src[j] === '$' && j + 1 < length && src[j + 1] === '{') {
-          let depth = 1;
-          j += 2;
-          while (j < length && depth) {
-            if (src[j] === '{') depth += 1;
-            else if (src[j] === '}') depth -= 1;
-            j += 1;
-          }
-          continue;
-        }
-        j += 1;
-      }
-      // 保留引号本身：否则 import ... from '...' 的引号也会被抹掉，import 解析会落空。
-      if (j - i >= 2) emit(src[i] + ' '.repeat(j - i - 2) + src[j - 1]);
-      else emit(' '.repeat(Math.max(0, j - i)));
-      last = quote;
-      i = j;
-      continue;
-    }
-    emit(char);
-    if (char.trim() !== '') last = char;
-    i += 1;
-  }
-  return out.join('');
-}
-
-function declaredNames(src) {
-  const names = new Set();
-  for (const match of src.matchAll(/\b(?:function|class)\s+([A-Za-z_$][\w$]*)/g)) names.add(match[1]);
-  for (const match of src.matchAll(/\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)/g)) names.add(match[1]);
-  for (const match of src.matchAll(/^\s*(?:static\s+|async\s+|get\s+|set\s+|#)*([A-Za-z_$][\w$]*)\s*\(/gm)) names.add(match[1]);
-  for (const match of src.matchAll(/\bimport\s+([\s\S]*?)\s+from\s*['"]/g)) {
-    for (const identifier of match[1].matchAll(/[A-Za-z_$][\w$]*/g)) names.add(identifier[0]);
-  }
-  for (const match of src.matchAll(/^\s*import\s+([A-Za-z_$][\w$]*)\s+from/gm)) names.add(match[1]);
-  return names;
-}
-
-function makeLineCounter(src) {
-  const newlines = [];
-  for (let i = 0; i < src.length; i += 1) if (src[i] === '\n') newlines.push(i);
-  return (index) => {
-    let low = 0;
-    let high = newlines.length;
-    while (low < high) {
-      const mid = (low + high) >> 1;
-      if (newlines[mid] < index) low = mid + 1;
-      else high = mid;
-    }
-    return low + 1;
-  };
-}
+const loadScanDependency = createRequire(import.meta.url);
 
 function scanSourceFile(file, ignore) {
-  const src = blankSource(readFileNormalized(file));
-  const declared = declaredNames(src);
-  const lineAt = makeLineCounter(src);
+  const { parse, VisitorKeys } = loadScanDependency('espree');
+  const { analyze } = loadScanDependency('eslint-scope');
+  const tree = parse(readFileNormalized(file), { ecmaVersion: 'latest', sourceType: 'module', loc: true, range: true });
+  const scope = analyze(tree, { ecmaVersion: 2024, sourceType: 'module', fallback: 'iteration' });
+  const unresolved = new Set(scope.globalScope.through.map(ref => ref.identifier));
   const missing = new Map();
-  for (const match of src.matchAll(/(?<![\w$.])([A-Za-z_$][\w$]*)\s*\(/g)) {
-    const name = match[1];
-    if (declared.has(name) || SCAN_GLOBALS.has(name) || ignore.has(name)) continue;
-    if (!missing.has(name)) missing.set(name, lineAt(match.index));
+  function visit(node) {
+    if (!node || typeof node !== 'object') return;
+    const callee = node.callee;
+    if ((node.type === 'CallExpression' || node.type === 'NewExpression') && unresolved.has(callee)
+        && !Object.hasOwn(globalThis, callee.name) && !ignore.has(callee.name) && !missing.has(callee.name)) {
+      missing.set(callee.name, callee.loc.start.line);
+    }
+    for (const key of VisitorKeys[node.type] || []) {
+      if (Array.isArray(node[key])) node[key].forEach(visit);
+      else visit(node[key]);
+    }
   }
+  visit(tree);
   return missing;
 }
 
@@ -860,7 +752,7 @@ async function auditServer(args) {
   const overrideConf = envStr('QQ_AGENT_OVERRIDE_CONF', path.join(os.homedir(), '.config', 'systemd', 'user', `${cfg.service}.d`, 'override.conf'));
   const cfgJson = loadConfigJson(cfg.dataDir);
   const consoleInfo = configToken(cfgJson);
-  const scanIgnore = new Set(KNOWN_IGNORE);
+  const scanIgnore = new Set();
 
   section('1. 服务与定时器');
   const active = systemctlUser(['is-active', cfg.service]);
@@ -1154,7 +1046,7 @@ function cmdScan(args) {
   const dir = positional[0] ? path.resolve(positional[0]) : path.join(REPO_DIR, 'src');
   const ignoreRaw = optValue(args, '--ignore', null);
   const ignore = hasFlag(args, '--no-ignore') ? new Set()
-    : ignoreRaw === null ? new Set(KNOWN_IGNORE)
+    : ignoreRaw === null ? new Set()
       : new Set(ignoreRaw.split(',').map((item) => item.trim()).filter(Boolean));
   if (!exists(dir)) {
     // --strict 是 CI 门禁：路径写错时必须让 CI 变红，否则扫了个空气还判绿（2026-10-03 全量审查）

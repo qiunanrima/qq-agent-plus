@@ -1,3 +1,5 @@
+import { sessionLifecycleView } from './session-lifecycle-view.js';
+import { resolveRange, dayKeyOf, usageRowsForSession } from './session-usage-rows.js';
 import { registerCodexRoutes } from '../codex-cli/routes.js';
 import { assetToken, rewriteAssetUrls } from './static-assets.js';
 // Linux 服务总装：OneBot 事件接入 → 存储 → 编排器；HTTP API + SSE 给 UI。
@@ -80,11 +82,11 @@ import { registerPriceRoutes } from './routes/prices.js';
 import { registerOnebotRoutes } from './routes/onebot.js';
 import { registerPersonaRoutes } from './routes/persona.js';
 import { registerSearchRoutes } from './routes/search.js';
-import { setUntrackedUsageRecorder, chatCompletion, cachedTokensOfUsage, llmRuntimeStats, addUsage, emptyUsage } from '../llm/llm.js';
+import { setUntrackedUsageRecorder, chatCompletion, llmRuntimeStats, addUsage, emptyUsage } from '../llm/llm.js';
 import { matchesBlacklistKeyword } from '../core/keyword-rules.js';
 import { imageGenKeyStale } from '../llm/image-gen.js';
 import { TTS_SERVICES, ttsKeyServices, ttsServiceOf } from '../llm/tts-presets.js';
-import { resolveOfficialPrice, listOfficialPrices, listModelAliases, isPeakHour, priceAt, resolveModelPrice, costModeOf, modelLabel, splitModelLabel, vendorOfConfig, vendorOfBaseUrl, UNKNOWN_VENDOR } from '../pricing/model-prices.js';
+import { resolveOfficialPrice, listOfficialPrices, listModelAliases, isPeakHour, priceAt, resolveModelPrice, costModeOf, modelLabel, splitModelLabel, vendorOfConfig, vendorOfBaseUrl } from '../pricing/model-prices.js';
 import { initPriceFeed, priceFeedStatus } from '../pricing/price-feed.js';
 import { initChannelPrices, channelPriceStatus, maybeAutoProbeChannel } from '../pricing/channel-prices.js';
 import { currentProviders } from '../core/providers.js';
@@ -94,7 +96,7 @@ import { PersonaBackground } from '../persona-background/index.js';
 import { registerPersonaBackgroundRoutes } from '../persona-background/routes.js';
 import { scanModelsVision, visionResults } from '../llm/vision-scan.js';
 import { builtinVisionResults } from '../llm/model-vision-docs.js';
-import { createEventBus, todayKey, shanghaiDayStart, isSelfSender, safeSlice, sanitizeUserText } from '../core/util.js';
+import { createEventBus, todayKey, isSelfSender, safeSlice, sanitizeUserText } from '../core/util.js';
 import { chatAllowed } from '../core/access.js';
 import { idList } from '../core/list.js';
 import { isTimeActive } from '../core/time-gate.js';
@@ -3883,89 +3885,6 @@ function buildApp({
  * usage.{promptTokens, completionTokens, cachedTokens} 与 chatKey / model / rounds。
  * 没有历史汇总文件也能算 —— 直接扫留档即可。
  */
-/**
- * 解析时间范围参数。
- *   'today' → 今天 00:00 起
- *   '24h'   → 最近 24 小时（滚动窗口，可能跨天）
- *   '3'|'7'|'14'|'30' → 最近 N 个自然日
- */
-function resolveRange(raw) {
-  const s = String(raw || '7').trim().toLowerCase();
-  const now = Date.now();
-  if (s === 'today') {
-    return { mode: 'today', start: shanghaiDayStart(now), end: now, label: '今天' };
-  }
-  if (s === '24h') {
-    return { mode: '24h', start: now - 24 * 60 * 60 * 1000, end: now, label: '最近 24 小时' };
-  }
-  if (s === 'all') {
-    // 「全部」档：从最早记录算起（start=0 让文件预筛收下所有记录）。UI 的「全部」按钮
-    // 此前落进下面的 Number('all')||7，标签和数据都变成"最近 7 天"（2026-10-12 审查）。
-    return { mode: 'all', start: 0, end: now, label: '全部' };
-  }
-  const n = Math.min(30, Math.max(1, Number(s) || 7));
-  // 按上海自然日：从 N-1 天前的 00:00 算起。
-  return {
-    mode: 'days',
-    start: shanghaiDayStart(now) - (n - 1) * 24 * 60 * 60 * 1000,
-    end: now,
-    label: `最近 ${n} 天`
-  };
-}
-
-/** 上海时区的 YYYY-MM-DD（用于按天分桶）。 */
-function dayKeyOf(ts) {
-  return todayKey(ts);
-}
-
-/** 把一个 Session 展开为与用量页完全相同的逐调用计价行。 */
-function usageRowsForSession(s) {
-  const started = Number(s?.startedAt) || 0;
-  if (!started) return [];
-  const base = {
-    vendor: String(s.vendor || '').trim() || UNKNOWN_VENDOR,
-    chatKey: String(s.chatKey || '(未知)'),
-    sessionId: s.id
-  };
-  const calls = [];
-  for (const m of (s.messages || [])) {
-    const raw = m?.raw;
-    if (!raw || typeof raw !== 'object') continue;
-    const ru = raw.usage || {};
-    const promptTokens = Number(ru.prompt_tokens) || 0;
-    const completionTokens = Number(ru.completion_tokens) || 0;
-    if (!promptTokens && !completionTokens) continue;
-    calls.push({
-      ...base,
-      promptTokens,
-      completionTokens,
-      cachedTokens: cachedTokensOfUsage(ru),
-      at: Number(raw.created) ? Number(raw.created) * 1000 : started,
-      model: String(raw.model || s.model || '') || '(未知)',
-      exact: true
-    });
-  }
-  const rows = calls.length ? calls : (() => {
-    const usage = s.usage || {};
-    const promptTokens = Number(usage.promptTokens) || 0;
-    const completionTokens = Number(usage.completionTokens) || 0;
-    if (!promptTokens && !completionTokens) return [];
-    return [{
-      ...base,
-      promptTokens,
-      completionTokens,
-      cachedTokens: Number(usage.cachedTokens) || 0,
-      at: started,
-      model: String(s.model || '') || '(未知)',
-      exact: false
-    }];
-  })();
-  return rows.map((row) => ({
-    ...row,
-    modelKey: modelLabel(row.vendor, row.model)
-  }));
-}
-
 /** Session 详情使用的全局指标；成本与用量页共用同一计价函数。 */
 function buildSessionMetrics(s) {
   const usage = s?.usage || {};
@@ -3997,84 +3916,6 @@ function buildSessionMetrics(s) {
     // 包月/本地也要带给会话上下文面板：只有 unpriced 会漏掉"这次是按月付/不计费"
     flatCalls: priced.flatCalls || 0,
     localCalls: priced.localCalls || 0
-  };
-}
-
-function lifecycleDeadline(thread) {
-  if (!thread) return 0;
-  if (thread.state === 'rollover_armed') {
-    return Number(thread.resumeArmedUntil) || Number(thread.expiresAt) || 0;
-  }
-  const deadlines = [
-    Number(thread.idleDeadline) || 0,
-    Number(thread.hardDeadline) || 0,
-    Number(thread.expiresAt) || 0
-  ].filter((value) => value > 0);
-  return deadlines.length ? Math.min(...deadlines) : 0;
-}
-
-function sessionLifecycleView(s, store, {
-  now = Date.now(),
-  threadCache = new Map()
-} = {}) {
-  if (s?.conversationMode !== 'lifecycle') return null;
-  const chatKey = String(s.chatKey || '');
-  const threadId = String(s.threadId || '');
-  if (!threadId) {
-    return {
-      threadId: '',
-      state: ['waiting', 'running'].includes(s.status) ? 'starting' : 'closed',
-      disposition: '',
-      openedAt: Number(s.threadOpenedAt) || 0,
-      idleDeadline: 0,
-      hardDeadline: 0,
-      resumeArmedUntil: 0,
-      expiresAt: 0,
-      deadline: 0,
-      remainingMs: 0,
-      hardRemainingMs: 0,
-      closeReason: String(s.threadCloseReason || ''),
-      isCurrent: false
-    };
-  }
-
-  let current = null;
-  if (threadCache.has(chatKey)) {
-    current = threadCache.get(chatKey);
-  } else {
-    current = store?.getConversationThread?.(chatKey, now) || null;
-    threadCache.set(chatKey, current);
-  }
-  const isCurrent = current?.mode === 'lifecycle'
-    && String(current.threadId || '') === threadId;
-  const source = isCurrent ? current : {
-    threadId,
-    state: 'closed',
-    disposition: '',
-    openedAt: Number(s.threadOpenedAt) || 0,
-    idleDeadline: Number(s.threadIdleDeadline) || 0,
-    hardDeadline: Number(s.threadHardDeadline) || 0,
-    resumeArmedUntil: Number(s.threadResumeArmedUntil) || 0,
-    expiresAt: Number(s.threadExpiresAt) || 0,
-    closeReason: String(s.threadCloseReason || '')
-  };
-  const deadline = isCurrent ? lifecycleDeadline(source) : 0;
-  return {
-    threadId,
-    state: String(source.state || (isCurrent ? s.threadState : 'closed') || 'closed'),
-    disposition: String(source.disposition || ''),
-    openedAt: Number(source.openedAt) || 0,
-    idleDeadline: Number(source.idleDeadline) || 0,
-    hardDeadline: Number(source.hardDeadline) || 0,
-    resumeArmedUntil: Number(source.resumeArmedUntil) || 0,
-    expiresAt: Number(source.expiresAt) || 0,
-    deadline,
-    remainingMs: deadline ? Math.max(0, deadline - now) : 0,
-    hardRemainingMs: isCurrent && Number(source.hardDeadline) > 0
-      ? Math.max(0, Number(source.hardDeadline) - now)
-      : 0,
-    closeReason: String(source.closeReason || ''),
-    isCurrent
   };
 }
 

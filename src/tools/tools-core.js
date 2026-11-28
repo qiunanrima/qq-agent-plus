@@ -1,3 +1,5 @@
+import { modelVisible, midHint, cleanHtmlText, recentNameOf, memberHint, hasParticipant, messageTargetError, resolveMessageTarget } from './message-target.js';
+import { toVisionDataUrl, downloadImageAsDataUrl, downloadVideoAsFrameStrip } from './vision-media.js';
 import { personalMailTool } from '../personal-mail/index.js';
 import { phoneBridgeEnabled, ownerCalendarWrite, readOwnerCalendar, readOwnerPhoneNotifications } from '../phone-bridge/index.js';
 import { expenseCsv, expenseCsvFields, reconcileExpenses } from './expense-reconcile.js';
@@ -17,12 +19,10 @@ import crypto from 'node:crypto';
 import { selfWakeAllowed } from '../core/private-proactive-policy.js';
 import { getConfig, imageGenAvailable, imageGenMaxPerHour } from '../core/config.js';
 import { classifyTransportFailure } from '../onebot/sender.js';
-import { imageType } from '../core/image-type.js';
 import { MAX_REMINDER_TEXT, parseReminderDate, nextAtFromHHMM, normalizeRepeat, nextOccurrenceAt } from '../core/reminders.js';
 import { synthesizeSpeech, ttsConfigured } from '../llm/tts.js';
 import { generateImage, MAX_PROMPT_CHARS } from '../llm/image-gen.js';
 import { resolveApiKey } from '../llm/llm.js';
-import { safeFetchBinary } from '../llm/safe-fetch.js';
 import { stickerVisionEnabled } from '../llm/vision-scan.js';
 import { todayKey } from '../core/util.js';   // 上海自然日（"每群每天一次"的去重用同一个口径）
 import { createQuota } from '../core/quota.js';
@@ -167,9 +167,8 @@ import { searchKnowledge } from '../knowledge/store.js';
 import { assertPublicUrlLiteral, validateImageUrl } from '../llm/safe-fetch.js';
 import { webSearch, webFetch } from '../llm/web-search.js';
 import { expandForwardNodes, extractMediaFromSegments } from '../onebot/onebot.js';
-import { cacheImageLinks, imageLinkTextFromSegments, readCachedImageLink } from '../onebot/image-links.js';
+import { cacheImageLinks, imageLinkTextFromSegments } from '../onebot/image-links.js';
 import { readForwardMessages, readForwardNodesById } from '../onebot/forward-reader.js';
-import { convertGifToStillStrip, convertVideoToFrameStrip, convertStillImageToJpeg, fetchOversizedImageAsJpeg } from './image-downsample.js';
 import { transcribeMessageAudio } from './audio-transcribe.js';
 import { normalizePokeName, resolvePokeTarget } from './poke-target.js';
 import { memoryVisibilityOf } from '../core/memory-visibility.js';
@@ -181,75 +180,6 @@ import { memoryVisibilityOf } from '../core/memory-visibility.js';
  * ffmpeg 缺失或转换失败时回退原始 GIF data URL（保持既有行为，不劣化）。
  * AVIF/HEIC 等网关不认的静图格式先转 JPEG：直接原样送会被上游 400（Issue #41）。
  */
-const VISION_MIME = new Set(['image/png', 'image/jpeg', 'image/webp']);
-export async function toVisionDataUrl(buffer, mime, signal) {
-  if (mime === 'image/gif') {
-    try {
-      const strip = await convertGifToStillStrip(buffer, signal);
-      if (strip?.length) return `data:image/jpeg;base64,${strip.toString('base64')}`;
-    } catch { /* 回退原始 GIF */ }
-  }
-  if (mime !== 'image/gif' && !VISION_MIME.has(mime)) {
-    try {
-      const jpeg = await convertStillImageToJpeg(buffer, signal);
-      if (jpeg?.length) return `data:image/jpeg;base64,${jpeg.toString('base64')}`;
-    } catch (error) {
-      if (signal?.aborted) throw signal.reason || error;
-      throw new Error(`图片格式 ${mime || '未知'} 视觉接口不支持，转成 JPEG 也失败：${error?.message ?? error}`);
-    }
-  }
-  return `data:${mime};base64,${buffer.toString('base64')}`;
-}
-
-export async function downloadImageAsDataUrl(url, signal, cacheKey = '') {
-  signal?.throwIfAborted();
-  if (cacheKey) {
-    const cached = await readCachedImageLink(cacheKey);
-    if (cached) return toVisionDataUrl(cached.buffer, cached.mime, signal);
-  }
-  if (String(url || '').startsWith('base64://')) {
-    const buffer = Buffer.from(String(url).slice('base64://'.length), 'base64');
-    if (!buffer.length || buffer.length > 12 * 1024 * 1024) {
-      throw new Error('本地表情图片为空或超过 12 MiB');
-    }
-    const mime = detectMime(buffer);
-    if (!mime) throw new Error('本地表情图片格式无效');
-    return toVisionDataUrl(buffer, mime, signal);
-  }
-  const safeUrl = await validateImageUrl(url);
-  let buffer;
-  let contentType;
-  try {
-    ({ buffer, contentType } = await safeFetchBinary(safeUrl, 12 * 1024 * 1024, signal));
-  } catch (error) {
-    // 超过常规上限 → 放宽到 96MiB 重拉 + ffmpeg 降采样（Issue #6：群友发 >12MiB 大图）。
-    // 非超限错误原样抛出；ffmpeg 缺失/失败时抛带指引的错误，常规 ≤12MiB 路径不受影响。
-    ({ buffer, contentType } = await fetchOversizedImageAsJpeg(safeUrl, error, signal));
-  }
-  if (!buffer || !buffer.length) throw new Error('图片内容为空');
-  const mime = detectMime(buffer) || String(contentType || 'image/jpeg').split(';')[0];
-  return toVisionDataUrl(buffer, mime, signal);
-}
-
-/**
- * 视频 → 视觉模型能看的 data URL（2×2 帧条）。
- * 视频没有"图片"那种直传路径：先把整段下下来（沿用图片通道的体积上限与内网限制），
- * 再按总时长抽 4 帧拼成一张 JPEG。抽帧失败时抛错（让模型知道看不到画面，而不是当成静默空图）。
- */
-export async function downloadVideoAsFrameStrip(url, signal) {
-  signal?.throwIfAborted();
-  const safeUrl = await validateImageUrl(url);
-  const { buffer } = await safeFetchBinary(safeUrl, 64 * 1024 * 1024, signal);
-  if (!buffer?.length) throw new Error('视频内容为空');
-  const strip = await convertVideoToFrameStrip(buffer, signal);
-  if (!strip?.length) throw new Error('视频抽帧失败（服务器上需要可用的 ffmpeg/ffprobe）');
-  return `data:image/jpeg;base64,${strip.toString('base64')}`;
-}
-
-function detectMime(buf) {
-  return imageType(buf) || null;
-}
-
 function ok(payload) {
   return { content: typeof payload === 'string' ? payload : JSON.stringify(payload, null, 1) };
 }
@@ -402,130 +332,6 @@ function parseToolArguments(name, raw) {
 
 // 引擎发的游戏私聊（game-secret：身份/查验结果/行动回执）对模型一律不可见——
 // 不只是历史里要过滤，按 id 单查、列可见 id 这些出口同样要过这道闸（2026-09-29 审查 P1）
-const modelVisible = (m) => Boolean(m) && m.eventKind !== 'game-secret';
-
-// 找不到消息 id 时，把当前会话真实可见的 id 告诉模型，避免它继续瞎猜。
-function midHint(ctx) {
-  const mids = ctx.store.recent(ctx.chatKey, { limit: 60 })
-    .filter(modelVisible)
-    .map((m) => m.mid)
-    .filter((v) => v !== null && v !== undefined && String(v) !== '');
-  const uniq = [...new Set(mids.map(String))].slice(-8);
-  return uniq.length
-    ? `消息 id 只能用聊天记录里每条消息前的 #数字（最近可见：${uniq.join(' ')}），不要自己编`
-    : '聊天记录里还没有带 #id 的消息';
-}
-
-// 群公告/群简介里带的是 HTML 片段（实测 &nbsp; 一堆）：换行/空白还原成可读文本。
-function cleanHtmlText(value) {
-  return String(value ?? '')
-    .replace(/<br\s*\/?>/gi, '\n')
-    .replace(/&nbsp;/gi, ' ')
-    .replace(/&lt;/gi, '<')
-    .replace(/&gt;/gi, '>')
-    .replace(/&quot;/gi, '"')
-    .replace(/&#39;/gi, "'")
-    .replace(/&amp;/gi, '&')
-    .replace(/\s+/g, ' ')
-    .trim();
-}
-
-// 从聊天记录里反查一个 QQ 号的最近昵称（表情回应用户列表等场景；查不到就回号码本身）。
-function recentNameOf(ctx, userId) {
-  try {
-    const rows = ctx.store?.recent?.(ctx.chatKey, { limit: 500 }) || [];
-    const hit = rows.find((m) => String(m.senderId) === String(userId) && String(m.senderName || ''));
-    // 显示名口径统一走 displayNameOf（备注优先）；拿不到近期发言就退回 QQ 号
-    return displayNameOf(userId, hit ? String(hit.senderName) : '');
-  } catch {
-    return String(userId);
-  }
-}
-
-// 需要数字 QQ 号但模型传了名字时，把当前会话真实可见的成员列出来，让它选一个。
-function memberHint(ctx) {
-  const members = ctx.store.activeMembers(ctx.chatKey, 8);
-  if (!members.length) return '当前没有可用的成员列表，请先等有群友发言后再试';
-  // 昵称入库时未清洗（ingest 只清洗 text），工具结果会回传给模型 —— 显示名口径统一走
-  // displayNameOf（备注优先 + 段头弱化）
-  const lines = members.map((m) => `- ${displayNameOf(m.userId, m.name)}：${m.userId}`).join('\n');
-  return `请从当前会话成员里选一个 QQ 号填进去：\n${lines}`;
-}
-
-function hasParticipant(ctx, userId) {
-  if (typeof ctx.store?.hasParticipant === 'function') {
-    return ctx.store.hasParticipant(ctx.chatKey, userId);
-  }
-  return (ctx.store?.activeMembers?.(ctx.chatKey, 1000) || [])
-    .some((member) => String(member.userId) === String(userId));
-}
-
-function messageTargetError(ctx, { replyToMessageId, atUserId }) {
-  const reply = normalizeMid(replyToMessageId);
-  const at = normalizeMid(atUserId);
-  if (reply && at) return 'replyToMessageId 和 atUserId 只能选择一个';
-  if (reply) {
-    if (!/^-?[1-9]\d*$/.test(reply)) {
-      return `replyToMessageId 必须是聊天记录中的消息 id。${midHint(ctx)}`;
-    }
-    if (!modelVisible(ctx.store?.findByMid?.(ctx.chatKey, reply))) {
-      return `当前会话找不到要引用的消息 ${reply}。${midHint(ctx)}`;
-    }
-  }
-  if (at) {
-    if (ctx.kind !== 'group') return '私聊不需要 atUserId';
-    if (!/^\d{1,15}$/.test(at)) {
-      return `atUserId 必须是当前群成员的数字 QQ 号。${memberHint(ctx)}`;
-    }
-    if (!hasParticipant(ctx, at)) {
-      const looksLikeMessageId = modelVisible(ctx.store?.findByMid?.(ctx.chatKey, at));
-      return `${at} 不是当前群中已出现的成员 QQ 号`
-        + `${looksLikeMessageId ? '，它是消息 id；如需引用请改用 replyToMessageId' : ''}。${memberHint(ctx)}`;
-    }
-  }
-  return '';
-}
-
-/**
- * send_message 的降级版目标解析：正文永远优先，非法引用/@ 只丢掉目标，不丢整条回复。
- * 同时给引用和 @ 时保留引用（引用更能表达"回的是哪条"），@ 目标不在历史发言者里时
- * 仍按数字 QQ 号发送 —— 比让模型整条重写更接近真实用户的行为。
- */
-function resolveMessageTarget(ctx, { replyToMessageId, atUserId } = {}) {
-  const notes = [];
-  let reply = normalizeMid(replyToMessageId);
-  let at = normalizeMid(atUserId);
-  if (reply && at) {
-    at = null;
-    notes.push('同时给了引用和 @，已保留引用、忽略 @');
-  }
-  if (reply) {
-    const valid = /^-?[1-9]\d*$/.test(reply) && modelVisible(ctx.store?.findByMid?.(ctx.chatKey, reply));
-    if (!valid) {
-      reply = null;
-      notes.push('引用目标无效，已按普通消息发送');
-    }
-  }
-  if (at) {
-    if (ctx.kind !== 'group') {
-      at = null;
-      notes.push('私聊不需要 @，已忽略');
-    } else if (!/^\d{1,15}$/.test(at)) {
-      at = null;
-      notes.push('@ 目标不是 QQ 号，已忽略');
-    } else if (!hasParticipant(ctx, at)) {
-      const looksLikeMessageId = modelVisible(ctx.store?.findByMid?.(ctx.chatKey, at));
-      if (looksLikeMessageId) {
-        at = null;
-        notes.push('@ 目标像消息 id，已忽略；如需引用请用 replyToMessageId');
-      } else {
-        notes.push('@ 目标不在最近发言者里，仍按 QQ 号发送');
-      }
-    }
-  }
-  return { replyToMessageId: reply, atUserId: at, note: notes.join('；') };
-}
-
 /**
  * 这条消息里"能看的画面"：图片（含 GIF 帧条）与视频（抽帧条）。
  * 返回描述符数组（{kind, url}），由调用方按 kind 选下载方式。最多 4 个。
@@ -3674,3 +3480,5 @@ export async function executeTool(defs, ctx, name, argsJson) {
     return { content: `错误：${error?.message ?? error}`, isError: true };
   }
 }
+
+export { toVisionDataUrl, downloadImageAsDataUrl, downloadVideoAsFrameStrip };

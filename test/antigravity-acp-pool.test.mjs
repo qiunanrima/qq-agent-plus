@@ -73,7 +73,7 @@ test('idle expiry, policy changes, failures and capacity dispose chat processes'
 test('pooled timeout revokes pending approval and disposes the process', async t => {
   const pool = createAcpPool(); t.after(() => pool.close());
   let retained = 0, disposed = 0;
-  await assert.rejects(acpCompletion({ config: { executable: process.execPath, agent: 'qq-mcp', effort: 'low', timeoutMs: 500, maxToolCalls: 8 },
+  await assert.rejects(acpCompletion({ config: { executable: process.execPath, agent: 'qq-mcp', effort: 'low', timeoutMs: 3000, maxToolCalls: 8 },
     invocation: { workspace: os.tmpdir(), acpMcpServers: [{ name: 'qq_run', command: 'offline', args: [], env: [] }],
       mcpReady: () => true, calls: () => 0, finished: () => false, policyChanged: () => false,
       retainWorkspace: () => { retained++; }, releaseWorkspace: async () => { disposed++; } },

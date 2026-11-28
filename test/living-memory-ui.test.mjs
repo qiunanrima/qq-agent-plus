@@ -8,7 +8,7 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 test('living-memory page owns a stable vertical scroll container', () => {
   const css = fs.readFileSync(path.join(ROOT, 'ui', 'style.css'), 'utf8');
-  assert.match(css, /#view-living-memory\.view\.active\s*\{[\s\S]*?display:\s*block;[\s\S]*?overflow-y:\s*auto;[\s\S]*?scrollbar-gutter:\s*stable;/);
+  assert.match(css, /#view-living-memory\.view\.active(?:,\s*#[\w-]+\.view\.active)*\s*\{[\s\S]*?display:\s*block;[\s\S]*?overflow-y:\s*auto;[\s\S]*?scrollbar-gutter:\s*stable;/);
   assert.match(css, /\.living-memory-page\s*\{\s*width:\s*min\(100%,\s*1200px\)/);
 });
 

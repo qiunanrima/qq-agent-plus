@@ -156,7 +156,7 @@ export function createRouter(deps = {}) {
     return routes.map((route) => ({
       method: route.method,
       path: route.path instanceof RegExp ? String(route.path) : route.path,
-      auth: route.auth,
+      auth: route.auth || Boolean(route.authorize),
       keyEndpoint: route.keyEndpoint
     }));
   }

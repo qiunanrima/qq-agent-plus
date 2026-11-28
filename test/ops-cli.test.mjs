@@ -116,3 +116,16 @@ test('ops scan --strict 指向不存在的目录要退出非 0（CI 把关用；
   const loose = spawnSync(process.execPath, ['src/ops.js', 'scan', missing], { encoding: 'utf8' });
   assert.equal(loose.status, 0, '不带 --strict 时只报告、不阻断（保持只读体检的用法）');
 });
+
+test('ops scan resolves injected callbacks only inside their lexical scope', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ops-scan-scope-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const source = 'function handle({ run }) { run(); }';
+  const file = path.join(dir, 'callback.js');
+  fs.writeFileSync(file, source);
+  assert.equal(runOps(['scan', dir, '--strict']).code, 0);
+  fs.appendFileSync(file, '\nrun();\n');
+  const result = runOps(['scan', dir, '--strict']);
+  assert.equal(result.code, 1);
+  assert.match(result.out, /run\(第2行\)/);
+});
