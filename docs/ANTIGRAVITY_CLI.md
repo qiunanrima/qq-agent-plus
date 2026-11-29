@@ -83,6 +83,8 @@ agy -p '只回复 pong，不调用工具' --output-format json
 ```
 
 路径仅为示例，必须替换成实际值。model 留空沿用 CLI 默认模型；固定模型时使用 `agy models` 的实际 ID。
+使用官方默认 Agent 时保留 MCP 传输，并将 Agent 名称留空（配置为 `agent: ""`）。此模式使用 ACP 和相同的宿主授权，启动时校验审批 hook。回退时将 Agent 名称改回 `qq-mcp`。
+
 effort 默认 low，可选 low / medium / high；不沿用交互 CLI 中可能较慢的高思考默认值。
 enabled 与 graduated 独立，启用不会自动固化，固化也不会自动启用。
 配置校验拒绝非法路径/范围；加载时配置无效只停用 CLI，并保留原配置供修复。

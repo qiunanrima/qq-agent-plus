@@ -9,7 +9,7 @@ import { preparePromptImages } from './prompt-images.js';
 
 /** Per-process workspace avoids sharing MCP tokens or catalogs across chats. */
 export async function prepareMcpInvocation({ config, tools, toolChoice, mcpRun, signal, isEnabled = () => true }) {
-  const useAcp = config.nativeApproval || ['wechat', 'bilibili'].includes(mcpRun?.platform);
+  const useAcp = !config.agent || config.nativeApproval || ['wechat', 'bilibili'].includes(mcpRun?.platform);
   if (!mcpRun?.chatKey || !mcpRun?.runId || typeof mcpRun.execute !== 'function' || typeof mcpRun.allowed !== 'function') {
     throw new Error('MCP requires an authorized host run');
   }
@@ -50,19 +50,22 @@ export async function prepareMcpInvocation({ config, tools, toolChoice, mcpRun, 
       }
       return result;
     } });
-    const agentDir = path.join(workspace, '.agents', 'agents', config.agent);
-    await fs.mkdir(agentDir, { recursive: true });
-    const template = await fs.readFile(new URL('../../examples/antigravity/qq-mcp/agent.md', import.meta.url), 'utf8');
-    let agentTemplate = config.nativeApproval ? template.replace(/commandExecutionPolicy: off\r?\n/,
-      'commandExecutionPolicy: sandbox\n')
-      .replace('inheritCustomizations: false', 'inheritCustomizations: true')
-      .replace('本版本禁止所有原生文件、命令和浏览器工具；即使用户要求也不能调用，不得尝试绕过权限。',
-        '文件和前台命令仅在用户明确要求且管理员逐次批准后使用；禁止浏览器、原生子代理和后台命令。被拒绝后停止，不得换工具绕过。') : template;
-    if (useAcp) agentTemplate = agentTemplate.replace('inheritCustomizations: false', 'inheritCustomizations: true');
-    if (useAcp && !config.nativeApproval) agentTemplate = agentTemplate.replace('本版本禁止所有原生文件、命令和浏览器工具；即使用户要求也不能调用，不得尝试绕过权限。',
-      '禁止原生文件、命令和浏览器操作。唯一例外是 qq_run 看图工具返回的本轮图片指定路径，读取时由宿主核对内容；禁止读取其他文件或用命令查找图片。');
-    if (['wechat', 'bilibili'].includes(mcpRun?.platform)) agentTemplate = agentTemplate.replaceAll('普通 QQ 聊天', mcpRun?.platform === 'bilibili' ? '当前B站私信' : '当前微信私聊').replaceAll('使用 QQ Agent', '使用共享 Agent');
-    await fs.writeFile(path.join(agentDir, 'agent.md'), agentTemplate.replace('name: qq-mcp', `name: ${config.agent}`));
+    await fs.mkdir(path.join(workspace, '.agents'));
+    if (config.agent) {
+      const agentDir = path.join(workspace, '.agents', 'agents', config.agent);
+      await fs.mkdir(agentDir, { recursive: true });
+      const template = await fs.readFile(new URL('../../examples/antigravity/qq-mcp/agent.md', import.meta.url), 'utf8');
+      let agentTemplate = config.nativeApproval ? template.replace(/commandExecutionPolicy: off\r?\n/,
+        'commandExecutionPolicy: sandbox\n')
+        .replace('inheritCustomizations: false', 'inheritCustomizations: true')
+        .replace('本版本禁止所有原生文件、命令和浏览器工具；即使用户要求也不能调用，不得尝试绕过权限。',
+          '文件和前台命令仅在用户明确要求且管理员逐次批准后使用；禁止浏览器、原生子代理和后台命令。被拒绝后停止，不得换工具绕过。') : template;
+      if (useAcp) agentTemplate = agentTemplate.replace('inheritCustomizations: false', 'inheritCustomizations: true');
+      if (useAcp && !config.nativeApproval) agentTemplate = agentTemplate.replace('本版本禁止所有原生文件、命令和浏览器工具；即使用户要求也不能调用，不得尝试绕过权限。',
+        '禁止原生文件、命令和浏览器操作。唯一例外是 qq_run 看图工具返回的本轮图片指定路径，读取时由宿主核对内容；禁止读取其他文件或用命令查找图片。');
+      if (['wechat', 'bilibili'].includes(mcpRun?.platform)) agentTemplate = agentTemplate.replaceAll('普通 QQ 聊天', mcpRun?.platform === 'bilibili' ? '当前B站私信' : '当前微信私聊').replaceAll('使用 QQ Agent', '使用共享 Agent');
+      await fs.writeFile(path.join(agentDir, 'agent.md'), agentTemplate.replace('name: qq-mcp', `name: ${config.agent}`));
+    }
     const eagerTools = Object.fromEntries(selected.filter(tool => tool.function?.name)
       .map(tool => [`qq_${tool.function.name}`, { eager: true }]));
     // Configure eager tools here; ACP's standard mcpServers field cannot carry
@@ -85,7 +88,7 @@ export async function prepareMcpInvocation({ config, tools, toolChoice, mcpRun, 
       } }), { mode: 0o600 });
     }
     return {
-      workspace, hookCommand,
+      workspace, hookCommand, useAcp,
       imageAccess,
       promptImages: callSignal => {
         if (!selected.some(tool => tool.function?.name === 'get_message_images')) return [];

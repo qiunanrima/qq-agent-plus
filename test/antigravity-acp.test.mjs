@@ -52,6 +52,31 @@ test('ACP attaches preloaded images in the first prompt without native file call
   assert.deepEqual(listCliApprovals(), []);
 });
 
+test('official default agent uses restricted ACP and the host MCP without a custom profile', async t => {
+  const workspace = await fs.mkdtemp(path.join(os.tmpdir(), 'agy-default-'));
+  t.after(async () => { await closeAntigravityProcesses(); await fs.rm(workspace, { recursive: true, force: true }); });
+  let executed = 0;
+  const result = await antigravityCompletion({
+    config: { enabled: true, agent: '', workspace, timeoutMs: 5000 },
+    messages: [{ role: 'user', content: 'hello' }],
+    tools: [{ function: { name: 'probe', parameters: { type: 'object' } } }],
+    mcpRun: { ...run, approvalAllowed: () => false,
+      execute: async () => { executed++; return { content: 'host-probe-ok' }; } }
+  }, {
+    verifyNative: async (_config, invocation) => {
+      assert.ok(invocation.hookCommand);
+      await assert.rejects(fs.stat(path.join(invocation.workspace, '.agents', 'agents')), { code: 'ENOENT' });
+    },
+    spawnProcess: (_exe, args, opts) => {
+      assert.equal(args[0], 'acp');
+      assert.ok(!args.includes('--agent'));
+      return spawn(process.execPath, [fileURLToPath(new URL('./fixtures/antigravity-acp.mjs', import.meta.url)), 'mcp-only'], opts);
+    }
+  });
+  assert.equal(executed, 1);
+  assert.equal(result.message.content, 'native-denied-mcp-ok');
+});
+
 test('MCP-only ACP allows its run-scoped MCP request while cancelling native reads', async () => {
   const permit = createAcpPermissionHandler({ sessionId: () => 'session', mcpRun: { ...run, approvalAllowed: () => false },
     workspace: os.tmpdir(), signal: new AbortController().signal, isEnabled: () => true, maxCalls: 8 });

@@ -18,10 +18,13 @@ export async function acpCompletion({ config, invocation, prompt, mcpRun, signal
   const deniedTools = new Set();
   let liveConfigOptions;
   let supportsPromptImages = false;
-  const permit = createAcpPermissionHandler({ sessionId: () => sessionId, mcpRun,
+  const toolRun = config.agent === '' && !config.nativeApproval
+    ? { ...mcpRun, approvalAllowed: category => category !== 'native' && mcpRun.approvalAllowed?.(category) === true }
+    : mcpRun;
+  const permit = createAcpPermissionHandler({ sessionId: () => sessionId, mcpRun: toolRun,
     workspace: invocation.workspace, controlRoot: config.workspace, signal: scopedSignal, isEnabled, maxCalls: config.maxToolCalls,
     imageAccess: invocation.imageAccess });
-  const native = createAcpNativeClient({ sessionId: () => sessionId, workspace: invocation.workspace, controlRoot: config.workspace, mcpRun,
+  const native = createAcpNativeClient({ sessionId: () => sessionId, workspace: invocation.workspace, controlRoot: config.workspace, mcpRun: toolRun,
     signal: scopedSignal, isEnabled, maxCalls: config.maxToolCalls, onUnknownWrite: error => controller.abort(error) });
   const cancelTimeout = scheduleLongTimeout(() => {
     timeoutError = new Error(`Antigravity CLI timed out (${config.timeoutMs}ms; phase=${phase}; hostCalls=${invocation.calls()}; pendingPermissions=${pendingPermissions})`);
@@ -71,7 +74,7 @@ export async function acpCompletion({ config, invocation, prompt, mcpRun, signal
     const create = async entry => {
       await verify(config, invocation, { signal: scopedSignal });
       scopedSignal.throwIfAborted();
-      const connection = createAcpPeer(config.executable, ['acp', '--agent', config.agent, '--include-default-customizations=false', '--process-per-session'], {
+      const connection = createAcpPeer(config.executable, ['acp', ...(config.agent ? ['--agent', config.agent] : []), '--include-default-customizations=false', '--process-per-session'], {
         cwd: invocation.workspace, signal: pool ? undefined : scopedSignal, spawnProcess,
         request: (method, params) => {
           const active = pool ? entry.active : handlers;
@@ -83,7 +86,7 @@ export async function acpCompletion({ config, invocation, prompt, mcpRun, signal
       const abort = () => { void connection.close(); };
       scopedSignal.addEventListener('abort', abort, { once: true });
       try {
-        const init = await connection.call('initialize', { protocolVersion: 1, clientCapabilities: ['wechat', 'bilibili'].includes(mcpRun.platform) && !config.nativeApproval ? {} : native.capabilities, clientInfo: { name: 'qq-agent-plus', version: '0.9' } });
+        const init = await connection.call('initialize', { protocolVersion: 1, clientCapabilities: toolRun !== mcpRun || (['wechat', 'bilibili'].includes(mcpRun.platform) && !config.nativeApproval) ? {} : native.capabilities, clientInfo: { name: 'qq-agent-plus', version: '0.9' } });
         if (init?.protocolVersion !== 1) throw new Error('Unsupported ACP protocol');
         if (pool) invocation.retainWorkspace();
         const capabilities = init.agentCapabilities?.sessionCapabilities || init.agentCapabilities?.session_capabilities;

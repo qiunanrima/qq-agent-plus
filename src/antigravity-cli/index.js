@@ -104,7 +104,7 @@ export async function antigravityCompletion({ config, messages, tools, toolChoic
       args.splice(args.indexOf('--json-schema'), 2);
       args[args.indexOf('--settings') + 1] = JSON.stringify(invocation.settings);
       prompt = buildMcpPrompt({ messages, toolChoice, nativeApproval: cfg.nativeApproval, platform: mcpRun?.platform });
-      if (cfg.nativeApproval || ['wechat', 'bilibili'].includes(mcpRun?.platform)) {
+      if (invocation.useAcp) {
         return await acpCompletion({ config: cfg, invocation, prompt, mcpRun, signal, isEnabled, spawnProcess }, {
           pool: acpPool, verify: verifyNative
         });
