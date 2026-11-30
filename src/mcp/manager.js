@@ -1,6 +1,7 @@
 // MCP 管理器：按配置启动 stdio server，把工具接进模型。
 // 默认关闭；配置里的 command 由管理员显式填写，等同于执行本机命令。
 
+import { isDeepStrictEqual } from 'node:util';
 import { getConfig } from '../core/config.js';
 import { createLogger } from '../core/logger.js';
 import { sanitizeUserText } from '../core/util.js';
@@ -97,7 +98,6 @@ export class McpManager {
   }
 
   async #start() {
-    this.stop();
     const gen = this.generation;
     const seen = new Set();
     const servers = serverConfigs().filter((server) => {
@@ -109,10 +109,20 @@ export class McpManager {
       seen.add(id);
       return true;
     });
-    if (!servers.length) return;
     const consoleToken = String(getConfig().server?.token ?? '').trim();
+    const desired = new Map(servers.map(server => [String(server.id).trim(), server]));
+    for (const [id, entry] of this.clients) {
+      if (entry.client.ready && entry.hasConsoleToken === Boolean(consoleToken)
+          && isDeepStrictEqual(entry.config, desired.get(id))) continue;
+      this.clients.delete(id);
+      clearTimeout(entry.restartTimer);
+      clearTimeout(entry.stabilityTimer);
+      entry.client.stop();
+    }
+    this.#buildDefs();
     await Promise.all(servers.map(async (server) => {
       const id = String(server.id).trim();
+      if (this.clients.has(id)) return;
       // 空令牌控制台把任意 loopback 对端当管理员；MCP 子进程默认共享宿主网络，
       // 能直接读写 127.0.0.1:3210（读 Key、轮换令牌、改配置后 RCE）。
       // 与插件侧同一道 fail-closed：有令牌或确有网络隔离，两者满足其一才启动。
@@ -138,18 +148,19 @@ export class McpManager {
         allowUnsandboxed: server.allowUnsandboxed === true,
         requireNetworkIsolation: !consoleToken,
         log: this.log,
-        onExit: () => this.#scheduleRestart(id, gen)
+        onExit: () => { if (this.clients.get(id)?.client === client) this.#scheduleRestart(id, gen); }
       });
       // 先放进 map：启动中的 client 也必须在 stop() 的清理范围内。
-      const entry = { client, config: server, calls: [], tools: [], starting: true };
+      const entry = { client, config: structuredClone(server), hasConsoleToken: Boolean(consoleToken), calls: [], tools: [], starting: true };
       this.clients.set(id, entry);
       try {
         await client.start();
-        if (gen !== this.generation) { client.stop(); return; }
+        if (gen !== this.generation || this.clients.get(id) !== entry) { client.stop(); return; }
         entry.tools = client.tools;
+        this.#buildDefs();
         entry.starting = false;
       } catch (error) {
-        if (gen !== this.generation) { client.stop(); return; }
+        if (gen !== this.generation || this.clients.get(id) !== entry) { client.stop(); return; }
         entry.starting = false;
         entry.error = cleanText(error?.message ?? error, 400);
         this.log.warn(`MCP ${id} 启动失败：`, error?.message ?? error);
@@ -160,7 +171,6 @@ export class McpManager {
         this.#scheduleRestart(id, gen);
       }
     }));
-    if (gen === this.generation) this.#buildDefs();
   }
 
   stop() {
@@ -222,12 +232,12 @@ export class McpManager {
       allowUnsandboxed: entry.config.allowUnsandboxed === true,
       requireNetworkIsolation: !String(getConfig().server?.token ?? "").trim(),
       log: this.log,
-      onExit: () => this.#scheduleRestart(id, gen)
+      onExit: () => { if (this.clients.get(id)?.client === client) this.#scheduleRestart(id, gen); }
     });
     entry.client = client;
     try {
       await client.start();
-      if (gen !== this.generation) { client.stop(); return; }
+      if (gen !== this.generation || this.clients.get(id) !== entry) { client.stop(); return; }
       entry.tools = client.tools;
       entry.error = '';
       entry.starting = false;
@@ -243,7 +253,7 @@ export class McpManager {
       stability.unref?.();
       entry.stabilityTimer = stability;
     } catch (error) {
-      if (gen !== this.generation) { client.stop(); return; }
+      if (gen !== this.generation || this.clients.get(id) !== entry) { client.stop(); return; }
       entry.starting = false;
       this.log.warn(`MCP ${id} 自动重启失败：`, error?.message ?? error);
       // 隔离配置不成立是确定性失败，重试只会刷日志；保留错误等管理员修配置。
