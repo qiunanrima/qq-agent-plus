@@ -155,7 +155,7 @@ export async function acpCompletion({ config, invocation, prompt, mcpRun, signal
     if (invocation.finished()) hostFinished = true;
     // A protocol-only turn must leave either a host tool result or model text.
     // An empty end_turn is not evidence that the incoming message was handled.
-    if (['wechat', 'bilibili'].includes(mcpRun.platform) && !hostFinished && !response.trim() && invocation.calls() === 0) {
+    if (!hostFinished && !response.trim() && invocation.calls() === 0) {
       const denied = deniedTools.size ? `; denied tools: ${[...deniedTools].join(', ')}` : '';
       const error = new Error(`Antigravity ACP returned an empty turn without calling host tools${denied}`);
       error.code = 'ANTIGRAVITY_ACP_EMPTY_RESULT';

@@ -204,14 +204,16 @@ test('invalid model output followed by an unsent draft is not a successful ACP t
   assert.deepEqual(listCliApprovals(), []);
 });
 
-test('WeChat empty ACP end_turn fails instead of silently acknowledging the incoming message', async () => {
-  await assert.rejects(acpCompletion({ config: { executable: process.execPath, agent: 'qq-mcp', effort: 'low', timeoutMs: 3000, maxToolCalls: 8 },
-    invocation: { workspace: os.tmpdir(), acpMcpServers: fakeServers, mcpReady: () => true, calls: () => 0, finished: () => false, policyChanged: () => false },
-    prompt: 'offline', mcpRun: { ...run, platform: 'wechat' }, isEnabled: () => true,
-    spawnProcess: (_exe, _args, opts) => spawn(process.execPath, [fileURLToPath(new URL('./fixtures/antigravity-acp.mjs', import.meta.url)), 'executor-empty'], opts)
-  }, { verify: async () => {} }), { code: 'ANTIGRAVITY_ACP_EMPTY_RESULT' });
-  assert.deepEqual(listCliApprovals(), []);
-});
+for (const [channel, mcpRun] of [['QQ', run], ['WeChat', { ...run, platform: 'wechat' }], ['Bilibili', { ...run, platform: 'bilibili' }]]) {
+  test(`${channel} rejects an empty ACP end_turn with no host calls`, async () => {
+    await assert.rejects(acpCompletion({ config: { executable: process.execPath, agent: '', effort: 'low', timeoutMs: 3000, maxToolCalls: 8 },
+      invocation: { workspace: os.tmpdir(), acpMcpServers: fakeServers, mcpReady: () => true, calls: () => 0, finished: () => false, policyChanged: () => false },
+      prompt: 'offline', mcpRun, isEnabled: () => true,
+      spawnProcess: (_exe, _args, opts) => spawn(process.execPath, [fileURLToPath(new URL('./fixtures/antigravity-acp.mjs', import.meta.url)), 'executor-empty'], opts)
+    }, { verify: async () => {} }), { code: 'ANTIGRAVITY_ACP_EMPTY_RESULT' });
+    assert.deepEqual(listCliApprovals(), []);
+  });
+}
 
 test('host disabling or changing policy cancels ACP without reporting a provider failure', async () => {
   for (const policy of [false, true]) {
