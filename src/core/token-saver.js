@@ -16,12 +16,12 @@ const CAPS = {
   balanced: {
     atCount: 80, keywordCount: 50, randomCount: 30, allCount: 80,
     maxRounds: 8, maxRunTokens: 80000,
-    handoffMaxChars: 2000, memoryBlockChars: 3000, promptMaxStickers: 5
+    promptMaxStickers: 5
   },
   aggressive: {
     atCount: 40, keywordCount: 30, randomCount: 20, allCount: 40,
     maxRounds: 5, maxRunTokens: 50000,
-    handoffMaxChars: 1200, memoryBlockChars: 1500, promptMaxStickers: 3
+    promptMaxStickers: 3
   }
 };
 
@@ -96,8 +96,6 @@ export function tokenSaverEffective(cfg = {}) {
     { key: 'allCount', label: '全部响应时读多少条', user: count(cfg.store?.allCount), cap: caps?.allCount, layerCap },
     { key: 'maxRounds', label: '单次运行最大工具轮数', user: num(cfg.api?.maxRounds, 12), cap: caps?.maxRounds },
     { key: 'maxRunTokens', label: '单次运行累计 Token 上限', user: num(cfg.api?.maxRunTokens, 160000), cap: caps?.maxRunTokens },
-    { key: 'handoffMaxChars', label: '会话交接注入上限（字符，配置文件里改）', user: num(cfg.memory?.handoffMaxChars, 4000), cap: caps?.handoffMaxChars },
-    { key: 'memoryBlockChars', label: '全局印象注入上限（字符，固定值）', user: 6000, cap: caps?.memoryBlockChars },
     // 表情清单的运行时读法是"非正数/坏值按默认 3"（prompt.js 里 `want > 0 ? want : 3`），
     // 所以手改成 -5 时这一行要说 3 —— 说 -5 或 0 都是运行时不会发生的事。
     { key: 'promptMaxStickers', label: '提示词里的表情清单条数', user: (Number(cfg.sticker?.promptMaxStickers) > 0 ? Number(cfg.sticker.promptMaxStickers) : 3), cap: caps?.promptMaxStickers },
@@ -116,14 +114,14 @@ export function tokenSaverEffective(cfg = {}) {
     { key: 'dailyMomentsMaxRounds', label: '每日动态最大轮次（配置文件里改）', user: num(cfg.dailyMoments?.maxRounds, 8), cap: caps?.maxRounds }
   ];
   // 这几项除了"被省 Token 夹上限"，运行时还有自带的上下限（升级前就有的老兜底）：
-  // maxRunTokens 20000..1000000（effectiveRunLimits）、handoffMaxChars 500..12000（formatHandoffForPrompt）、
+  // maxRunTokens 20000..1000000（effectiveRunLimits）、
   // dailyMomentsMaxRounds 2..16（normalizeDailyMoments）、maxRounds 至少 1、
   // promptMaxStickers 1..60（buildStickerContext 里 `Math.min(60, …)`）。
   // 对照表按运行时的真实读法算，否则会报出一个根本不生效的数字
   // （例如手改 maxRunTokens=5000，实际仍会花到 20000，界面不能显示 5000）。
   const bounds = {
     maxRounds: [1, null], maxRunTokens: [20000, 1000000],
-    handoffMaxChars: [500, 12000], dailyMomentsMaxRounds: [2, 16],
+    dailyMomentsMaxRounds: [2, 16],
     promptMaxStickers: [1, 60]
   };
   return {

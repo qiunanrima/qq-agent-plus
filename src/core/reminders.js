@@ -401,7 +401,7 @@ export class ReminderStore {
    *  createdBy = 谁提的（"a 让你提醒 b"里的 a）；targetName = 提醒谁（b）。
    *  两者都是可选的事实信息，只用于到点派发时的话术归属（2026-10-10 用户反馈：
    *  此前不记归属，派发话术又套着"你给自己留过话"的框架，模型会自己圆归属）。 */
-  add({ chatKey, at, text, createdBy = '', targetName = '', repeat = null, quiet = null, goalId = '', eventAt = null }) {
+  add({ chatKey, at, text, createdBy = '', targetName = '', repeat = null, quiet = null, eventAt = null }) {
     const when = Number(at);
     // 提醒正文是"用户可诱导模型原样搬运"的文本，落盘前统一弱化段头（提示注入面，2026-09-28 审查 P2）
     const body = sanitizeUserText(String(text || '').trim()).slice(0, MAX_REMINDER_TEXT);
@@ -444,7 +444,6 @@ export class ReminderStore {
       chatKey,
       at: when,
       text: body,
-      ...(goalId ? { goalId } : {}),
       ...(eventAt ? { eventAt } : {}),
       // 归属名与其他入口同口径（段头弱化 + 截断）：它们会进派发 note，也在注入面里
       createdBy: sanitizeUserText(String(createdBy || '').trim()).slice(0, 40),
@@ -462,25 +461,6 @@ export class ReminderStore {
     this.items.push(item);
     this.#save();
     return { id: item.id, at: item.at };
-  }
-
-  linkedPending() {
-    return this.items.filter(item => item.goalId && item.status === 'pending' && !item.repeat && !item.occurrenceId);
-  }
-
-  applyAgreementChanges(item, changes) {
-    const index = changes.findIndex(row => row.source === item.lastAgreementChange);
-    for (const change of changes.slice(index + 1)) {
-      if (!change.source || !change.due || !change.previous_due || change.changedAt < item.createdAt) continue;
-      const previous = item.eventAt ?? change.previous_due;
-      if (previous !== change.due) {
-        item.revisions = [...(item.revisions || []), { at: item.at, eventAt: previous }];
-        item.at = item.originalAt = change.due - (previous - item.originalAt);
-        item.eventAt = change.due;
-      }
-      item.lastAgreementChange = change.source;
-      this.#save();
-    }
   }
 
   reschedule({ chatKey, id, at, eventAt }) {

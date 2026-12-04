@@ -25,7 +25,6 @@ export function registerConfigRoutes(router, deps = {}) {
   const store = deps.store;
   const orchestrator = deps.orchestrator;
   const sessions = deps.sessions;
-  const personalityMemory = deps.personalityMemory;
   const mcpManager = deps.mcpManager;
   const pluginRegistry = deps.pluginRegistry;
   const dailyMoments = deps.dailyMoments;
@@ -570,7 +569,6 @@ export function registerConfigRoutes(router, deps = {}) {
       throw error;
     }
     auditWrite('config.update', 'config', { req, before: auditBefore, after: next, changed: changedTopKeys(auditBefore, next) });
-    personalityMemory?.syncConfig();
     deps.syncLifeReflection?.();
     orchestrator.subagents?.syncConfig();
     if (patch.agentWechat) { try { await deps.syncAgentWechat?.(); } catch { log('[agent-wechat] 微信同步失败，QQ 继续运行'); } }
@@ -715,7 +713,6 @@ export function registerConfigRoutes(router, deps = {}) {
     );
     const next = reloadConfig();
     try { await deps.syncAgentWechat?.(); } catch { log('[agent-wechat] 微信同步失败，QQ 继续运行'); }
-    personalityMemory?.syncConfig();
     deps.syncLifeReflection?.();
     orchestrator.subagents?.syncConfig();
     const warnings = [];
@@ -726,7 +723,6 @@ export function registerConfigRoutes(router, deps = {}) {
       else configLog(text);
     };
 
-    personalityMemory?.syncConfig();
     deps.syncLifeReflection?.();
     orchestrator.subagents?.syncConfig();
     store.setMaxPerChat(next.store?.maxMessagesPerChat ?? 0);

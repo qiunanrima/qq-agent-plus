@@ -88,7 +88,7 @@ test('配置冲突保存：弹出三选一，取消后不写盘', async ({ page 
   await page.unroute('**/api/config');
 });
 
-test('18 个页签逐一切换，且没有 console error / pageerror', async ({ page }) => {
+test('可用页签逐一切换，且没有 console error / pageerror', async ({ page }) => {
   const errors = collectPageErrors(page);
   await login(page);
   await page.goto('/');
@@ -96,7 +96,10 @@ test('18 个页签逐一切换，且没有 console error / pageerror', async ({ 
 
   const tabs = await tabNames(page);
   expect(tabs).toContain('character-life');
-  expect(tabs).toHaveLength(18);
+  for (const retired of ['memory', 'people-memory', 'living-memory', 'hippocampus', 'personality-memory']) {
+    expect(tabs).not.toContain(retired);
+    await expect(page.locator(`#view-${retired}`)).toHaveCount(0);
+  }
 
   for (const tab of tabs) {
     await switchTo(page, tab);
@@ -306,97 +309,6 @@ test('会话页：搜索、状态和模式筛选可用', async ({ page }) => {
   await page.selectOption('#session-filter-status', 'done');
   await page.selectOption('#session-filter-mode', 'legacy');
   await expect(page.locator('#session-more')).toBeAttached();
-});
-
-test('人物记忆：控制台按关键词检索记忆', async ({ page }) => {
-  await login(page);
-  await page.goto('/');
-  await switchTo(page, 'people-memory');
-  await page.fill('#gm-search-query', '面馆');
-  await page.click('#gm-search-btn');
-  await expect(page.locator('#gm-search-results')).toContainText('面馆');
-});
-
-test('长期记忆页：四个页签、记忆详情与召回测试可用', async ({ page }) => {
-  await login(page);
-  await page.goto('/');
-  await switchTo(page, 'living-memory');
-  await expect(page.locator('#living-memory-page h2')).toHaveText('长期记忆');
-  await expect(page.locator('#lm-enabled')).toBeChecked();
-  await expect(page.locator('#lm-shadow-semantic')).toBeAttached();
-  await expect(page.locator('#lm-turn-retention')).toHaveValue('7');
-  await expect(page.locator('#lm-status-filter')).toBeAttached();
-
-  await page.click('[data-lm-tab="memories"]');
-  await expect(page.locator('#lm-memory-list')).toContainText('NAS 迁移计划');
-
-  // 键盘焦点在行内「归档」上时，Enter 应触发归档确认，而不是打开详情。
-  const archive = page.locator('.lm-memory-row [data-lm-archive]').first();
-  await archive.focus();
-  await page.keyboard.press('Enter');
-  await expect(page.locator('[data-confirm-accept]')).toBeVisible();
-  await page.click('[data-confirm-cancel]');
-  await expect(page.locator('.lm-detail-card')).toHaveCount(0);
-
-  await page.locator('.lm-memory-row', { hasText: 'NAS 迁移计划' }).click();
-  await expect(page.locator('.lm-detail-card h3')).toHaveText('NAS 迁移计划');
-  await page.click('[data-lm-back]');
-  await expect(page.locator('#lm-memory-list')).toContainText('NAS 迁移计划');
-
-  await page.click('[data-lm-tab="recall"]');
-  await expect(page.locator('#lm-test')).toHaveText('测试召回');
-  await page.fill('#lm-query', 'NAS 迁移备份');
-  await page.click('#lm-test');
-  await expect(page.locator('#lm-recall-result')).toContainText('NAS 迁移计划');
-
-  await page.click('[data-lm-tab="settings"]');
-  await expect(page.locator('#lm-enabled')).toBeVisible();
-});
-
-test('设置 → 实验功能：长期记忆卡片显示状态并可进入/取消固化', async ({ page }) => {
-  await login(page);
-  await page.goto('/');
-  await switchTo(page, 'settings');
-  await page.click('button[data-section="experiments"]');
-  await expect(page.locator('#experiment-living-memory')).toBeVisible();
-  await expect(page.locator('#living-memory-badge')).toHaveText('已固化');
-  await expect(page.locator('#living-memory-state')).toContainText('运行中');
-  await expect(page.locator('#lm-ungraduate')).toBeVisible();
-  await expect(page.locator('#launch-living-memory-feature')).toHaveCount(0);
-  await expect(page.locator('#lm-open-console')).toBeVisible();
-
-  // 开关不应触发整页重绘（否则卡片会消失再出现）：先记下节点，再切换两次。
-  await page.evaluate(() => { globalThis.__lmCard = document.querySelector('#experiment-living-memory'); });
-  const enabled = page.locator('#cfg-living-memory-enabled');
-  const readEnabled = async () => (await (await page.request.get('/api/config')).json()).livingMemory.enabled;
-  await enabled.click();
-  await expect.poll(readEnabled).toBe(false);
-  await expect(page.locator('#living-memory-state')).toContainText('已停用');
-  expect(await page.evaluate(() => globalThis.__lmCard === document.querySelector('#experiment-living-memory'))).toBe(true);
-  await enabled.click();
-  await expect.poll(readEnabled).toBe(true);
-  await expect(page.locator('#living-memory-state')).toContainText('运行中');
-  expect(await page.evaluate(() => globalThis.__lmCard === document.querySelector('#experiment-living-memory'))).toBe(true);
-
-  await page.click('#lm-open-console');
-  await expect(page.locator('#living-memory-page h2')).toHaveText('长期记忆');
-
-  // 取消固化：同时关闭开关并隐藏导航入口，记忆数据不清空。
-  await switchTo(page, 'settings');
-  await page.click('button[data-section="experiments"]');
-  await page.click('#lm-ungraduate');
-  await page.click('[data-confirm-accept]');
-  const readFlags = async () => {
-    const lm = (await (await page.request.get('/api/config')).json()).livingMemory;
-    return { enabled: lm.enabled, graduated: lm.graduated };
-  };
-  await expect.poll(async () => (await readFlags()).graduated).toBe(false);
-  await expect.poll(async () => (await readFlags()).enabled).toBe(false);
-  await expect(page.locator('#launch-living-memory-feature')).toHaveText('固化上线');
-  await expect(page.locator('#tabs .tab[data-tab="living-memory"]')).toHaveClass(/hidden/);
-
-  // 还原，避免影响同一服务器上的后续用例。
-  await page.request.post('/api/config', { data: { livingMemory: { enabled: true, graduated: true } } });
 });
 
 test('语音服务切换：豆包/MiMo 各自恢复上次保存的音色', async ({ page }) => {
@@ -795,13 +707,13 @@ test('窄屏设置：切到屏外分区后当前项仍在可视范围内', async
   expect(visible).toBe(true);
 });
 
-test('窄屏 390×844：18 个页签都没有横向溢出', async ({ page }) => {
+test('窄屏 390×844：可用页签都没有横向溢出', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await login(page);
   await page.goto('/');
   const tabs = await tabNames(page);
   expect(tabs).toContain('character-life');
-  expect(tabs).toHaveLength(18);
+  expect(tabs.length).toBeGreaterThan(0);
 
   for (const tab of tabs) {
     await switchTo(page, tab);

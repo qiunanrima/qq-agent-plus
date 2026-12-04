@@ -17,7 +17,6 @@ process.on('exit', () => { try { fs.rmSync(root, { recursive: true, force: true 
 
 const { DEFAULT_CONFIG, setRuntimeConfig } = await import('../src/core/config.js');
 const { ChatStore } = await import('../src/core/store.js');
-const { MemoryStore } = await import('../src/memory/memory.js');
 const { buildPastState, buildUserPrompt } = await import('../src/llm/prompt.js');
 const util = await import('../src/core/util.js');
 const { formatQuoteRef, isSelfSender, sanitizeUserText } = util;
@@ -145,10 +144,10 @@ function makeChat({ tag = '1', triggerText = '@测试机 你看下', triggerRepl
   store.appendIncoming(chatKey, {
     mid: base + 4, ts: ts - 5000, senderId: '20002', senderName: '阿卡林', text: triggerText, reply: triggerReply
   });
-  return { store, chatKey, ts, base, memory: new MemoryStore() };
+  return { store, chatKey, ts, base };
 }
 
-function promptOf({ store, chatKey, ts, memory }) {
+function promptOf({ store, chatKey, ts }) {
   const triggerEntries = store.drainUnread(chatKey);
   const past = buildPastState(store, chatKey, { excludeIds: triggerEntries.map((m) => m.id) });
   const session = {};
@@ -159,7 +158,6 @@ function promptOf({ store, chatKey, ts, memory }) {
     chatName: '测试群',
     triggerEntries,
     store,
-    memory,
     session,
     stickerEntries: [],
     selfNickname: '测试机',

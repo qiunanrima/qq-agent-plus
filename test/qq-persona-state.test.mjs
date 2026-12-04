@@ -13,7 +13,6 @@ const { setRuntimeConfig, DEFAULT_CONFIG } = await import('../src/core/config.js
 const {
   computePersonaState, notePersonaInteraction, personaStatePrompt, personaStateSnapshot
 } = await import('../src/core/persona-state.js');
-const { MemoryStore } = await import('../src/memory/memory.js');
 
 function cfgWithHumanize(over = {}) {
   const cfg = structuredClone(DEFAULT_CONFIG);
@@ -93,42 +92,4 @@ it('互动会抬心情、掉精力，并落盘', () => {
   assert.ok(after.mood >= before.mood, '有互动时心情不应下降');
   assert.ok(after.lastInteractionAt >= at);
   assert.ok(fs.existsSync(path.join(dir, 'persona-state.json')));
-});
-
-it('关系记忆：只更新已有印象的人，按互动次数分档', () => {
-  cfgWithHumanize();
-  const memory = new MemoryStore();
-  memory.append('group:1', 'memberImpression', '喜欢猫，说话直接', {
-    userId: '42',
-    target: '阿明'
-  });
-  for (let i = 0; i < 6; i += 1) memory.noteInteraction('42', { at: Date.now() });
-  const member = memory.getMember('group:1', '42');
-  assert.equal(member.relationship.interactions, 6);
-  assert.match(memory.formatForPrompt('group:1'), /关系：有点熟/);
-  assert.match(memory.formatForPrompt('group:1'), /今天聊过/);
-
-  // 记忆整理只改写印象，不能把关系计数清零
-  memory.replaceMemberForConsolidation('group:1', '42', '阿明', ['喜欢猫，说话直接']);
-  assert.equal(memory.getMember('group:1', '42').relationship.interactions, 6);
-  assert.equal(memory.noteInteraction('999', {}), null, '陌生人不建档案');
-});
-
-it('关系记忆关闭时，提示词与升级前一致', () => {
-  const cfg = cfgWithHumanize({ relationship: { enabled: false } });
-  setRuntimeConfig(cfg);
-  const memory = new MemoryStore();
-  memory.append('group:1', 'memberImpression', '喜欢猫', { userId: '42', target: '阿明' });
-  memory.noteInteraction('42');
-  assert.doesNotMatch(memory.formatForPrompt('group:1'), /关系：/);
-});
-
-it('角色卡优先时，关系标签也不覆盖卡定的关系', () => {
-  const cfg = cfgWithHumanize();
-  cfg.personaPerChat = { 'group:1': { behaviorProfile: 'card' } };
-  setRuntimeConfig(cfg);
-  const memory = new MemoryStore();
-  memory.append('group:1', 'memberImpression', '喜欢猫', { userId: '42', target: '阿明' });
-  for (let i = 0; i < 6; i += 1) memory.noteInteraction('42');
-  assert.doesNotMatch(memory.formatForPrompt('group:1'), /关系：/);
 });

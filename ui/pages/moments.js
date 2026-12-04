@@ -18,7 +18,6 @@ import { chatNameOf, fmtTime, formatChatTitle } from '../core/format.js';
 import { state } from '../core/state.js';
 import { saveConfig } from './settings-save.js';
 import { renderLifeExperiment } from './character-life.js';
-import { renderPersonalityMemoryExperiment } from './personality-memory.js';
 import { renderSubagentExperiment } from './subagents.js';
 import { renderWebFetchBrowserExperiment } from './web-fetch-browser.js';
 import { renderAgentWechatExperiment } from './agent-wechat.js';
@@ -26,7 +25,6 @@ import { renderAntigravityExperiment } from './antigravity-cli.js';
 function renderExperimentalSettingsSectionImpl(c) {
   const enabled = c.identityPilot?.enabled === true;
   const incident = c.incidentPilot || {};
-  const livingMemory = c.livingMemory || {};
   return `
     <section class="experimental-settings">
       <h3 id="settings-experiments">实验功能</h3>
@@ -73,26 +71,7 @@ function renderExperimentalSettingsSectionImpl(c) {
           </span>
         </div>
       </div>
-      <div class="experiment-card" id="experiment-living-memory">
-        <div class="experiment-card-main">
-          <div class="experiment-card-title">
-            <strong>长期语义记忆</strong>
-            <span class="experiment-badge ${livingMemory.graduated === true ? 'is-solid' : ''}" id="living-memory-badge">${livingMemory.graduated === true ? '已固化' : '实验中'}</span>
-          </div>
-          <p>把群聊里值得长期保留的事件、约定和项目记下来，回复前按会话范围召回。数据只存在本机 SQLite，默认按群/私聊隔离，不跨会话共享。</p>
-          <small id="living-memory-state">${livingMemory.enabled === true ? '已启用' : '已停用'} · ${livingMemory.mode === 'active' ? '注入模式' : '影子模式'}</small>
-        </div>
-        <div class="experiment-card-side">
-          <label class="skills-switch"><input type="checkbox" class="sw" id="cfg-living-memory-enabled" ${livingMemory.enabled === true ? 'checked' : ''} /><span>启用</span></label>
-          <div class="experiment-card-actions">
-            ${livingMemory.graduated === true
-              ? '<button type="button" class="btn btn-small" id="lm-open-console">打开记忆页</button><button type="button" class="btn btn-small" id="lm-ungraduate">取消固化</button>'
-              : '<button type="button" class="btn btn-small btn-primary" id="launch-living-memory-feature">固化上线</button>'}
-          </div>
-        </div>
-      </div>
       ${renderLifeExperiment(c)}
-      ${renderPersonalityMemoryExperiment(c)}
       ${renderSubagentExperiment(c)}
       ${renderWebFetchBrowserExperiment(c)}
       ${renderAntigravityExperiment(c)}
@@ -112,8 +91,6 @@ async function launchExperimentalFeature(feature) {
       ? $('#launch-auto-friend-feature')
       : feature === 'incidents'
         ? $('#launch-incident-feature')
-        : feature === 'living-memory'
-          ? $('#launch-living-memory-feature')
           : $('#launch-slang-feature');
   const result = $('#experiment-launch-result');
   let ownerUin = feature === 'slang'
@@ -141,8 +118,6 @@ async function launchExperimentalFeature(feature) {
       ? '固化上线自动好友添加？Agent 可提交好友候选，管理员批准后会立即发送申请；收到的好友申请仍需管理员审批。发送结果未知时不会自动重试。'
       : feature === 'incidents'
         ? '固化上线异常处理基础设施？上线后会记录异常、向管理员告警，并允许逐群控制自动、阻塞或继续。结果未知的旧写入不会自动重试。'
-        : feature === 'living-memory'
-          ? '固化上线长期语义记忆？上线后会显示独立管理页，并以影子模式开始收集与召回；不会立刻把记忆注入 QQ 回复。'
           : '固化上线黑话语料库？上线后会启用本地发现和审批流程，并显示独立页面。';
   if (!await askForConfirmation(message)) return;
   if (button) button.disabled = true;
@@ -163,8 +138,6 @@ async function launchExperimentalFeature(feature) {
           ? '自动好友添加已固化上线'
           : feature === 'incidents'
             ? '异常处理基础设施已固化上线'
-            : feature === 'living-memory'
-              ? '长期语义记忆已固化上线（影子模式）'
               : '黑话语料库已固化上线';
     }
     refreshStatus();
@@ -172,35 +145,6 @@ async function launchExperimentalFeature(feature) {
     if (button) button.disabled = false;
     if (result) result.textContent = `上线失败：${error.message}`;
     throw error;
-  }
-}
-
-async function cancelLivingMemoryGraduation() {
-  const button = $('#lm-ungraduate');
-  if (button?.disabled) return;
-  if (button) button.disabled = true;
-  if (!await askForConfirmation(
-    '取消固化长期语义记忆？会同时关闭开关并隐藏左侧入口；已保存的记忆不会删除，重新固化后可以继续使用。'
-  )) {
-    if (button) button.disabled = false;
-    return;
-  }
-  const result = $('#experiment-launch-result');
-  if (result) result.textContent = '正在取消固化…';
-  try {
-    const response = await api('/api/config', {
-      method: 'POST',
-      body: JSON.stringify({ livingMemory: { enabled: false, graduated: false } })
-    });
-    state.config = response.config || state.config;
-    syncGraduatedFeatureNavigation(state.config);
-    renderSettings();
-    const current = $('#experiment-launch-result');
-    if (current) current.textContent = '已取消固化；记忆保留，重新固化后可继续使用。';
-    refreshStatus();
-  } catch (error) {
-    if (button) button.disabled = false;
-    if (result) result.textContent = `取消失败：${error.message}`;
   }
 }
 
@@ -818,7 +762,7 @@ function bindAdminBriefingRunButton() {
 }
 
 export {
-  bindAdminBriefingRunButton, cancelLivingMemoryGraduation, launchExperimentalFeature, loadDailyMomentsStatus, loadGroupGameView, loadQzoneInteractionStatus,
+  bindAdminBriefingRunButton, launchExperimentalFeature, loadDailyMomentsStatus, loadGroupGameView, loadQzoneInteractionStatus,
   loadRemindersView, momentStatusLabel, renderDailyMomentsSection, renderExperimentalSettingsSectionImpl,
   renderGroupGameSection, renderMomentWindowRow, renderQzoneInteractionSection,
   renderRemindersSection

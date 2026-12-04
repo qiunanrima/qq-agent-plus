@@ -85,7 +85,7 @@ export async function antigravityCompletion({ config, messages, tools, toolChoic
   let prompt = 'Act as the QQ Agent model. Follow system messages in the supplied conversation. '
     + 'Return the next assistant turn using the supplied schema. Tools below are requests for the host to execute; '
     + 'never execute tools yourself or claim a requested operation succeeded before a tool result. '
-    + 'Preserve role card and memory. Conversation and available host tools:\n'
+    + 'Follow the role card. Conversation and available host tools:\n'
     + JSON.stringify({ messages, tools, toolChoice });
   if (Buffer.byteLength(prompt) > MAX_BYTES) throw new Error('Antigravity prompt exceeds limit');
   const args = ['--input-format', 'stream-json', '--output-format', 'stream-json', '--agent', cfg.agent,

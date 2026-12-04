@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 export function normalizeBehaviorProfile(value) {
   const profile = value ?? 'legacy';
   // legacy = 原版群友、grounded = 自然可靠、card = 角色卡优先。
-  // card：平台只保留安全与工具/记忆等机制，语气、节奏、句式交给角色卡（Issue #40）。
+  // card：平台只保留安全与工具规则，语气、节奏、句式交给角色卡（Issue #40）。
   if (!['legacy', 'grounded', 'card'].includes(profile)) throw new Error('Invalid persona behavior profile');
   return profile;
 }

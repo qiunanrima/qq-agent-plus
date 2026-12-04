@@ -238,11 +238,12 @@ export function registerChatRoutes(router, deps = {}) {
   });
   addConversationRoute('GET', /^\/api\/chats\/(group|private)_(\d+)\/thread$/, async (req, res, params) => {
     const chatKey = `${params[1]}:${params[2]}`;
+    const thread = store.getConversationThread(chatKey);
+    if (thread) delete thread.topic;
     return json(res, 200, {
       chatKey,
       mode: conversationConfigForChat(chatKey).mode,
-      thread: store.getConversationThread(chatKey),
-      checkpoint: store.latestThreadCheckpoint(chatKey)
+      thread
     });
   });
   addConversationRoute('DELETE', /^\/api\/chats\/(group|private)_(\d+)\/thread$/, async (req, res, params) => {

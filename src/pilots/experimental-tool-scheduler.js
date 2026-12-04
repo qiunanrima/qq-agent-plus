@@ -13,8 +13,6 @@ export const EXPERIMENTAL_READ_ONLY_TOOLS = new Set([
   'get_recent_messages',
   'get_message_detail',
   'get_active_members',
-  'memory_query',
-  'person_memory_lookup',
   'search_web',
   'fetch_url',
   'dice',         // 纯计算、无 IO 与副作用，可并行
@@ -60,9 +58,6 @@ export const EXPERIMENTAL_SAME_ROUND_ACTION_TOOLS = new Set([
   'send_face',
   'send_poke',
   'schedule_wake',
-  'memory_append',
-  'memory_remove',
-  'meme_remember', // 本地梗库写入
   'collect_sticker',
   'sticker_note',
   'report_feedback',
@@ -83,7 +78,6 @@ export const EXPERIMENTAL_SAME_ROUND_ACTION_TOOLS = new Set([
   'set_my_signature', // 对外写：改个性签名（有每日闸门）
   'set_my_status',    // 对外写：改在线状态（有每日闸门）
   'set_remark',       // 对外写：给好友/群设备注（有每日闸门）
-  'set_member_note',  // 本地持久化写入：设"称呼/代号"（不影响后续动作的参数）
   'send_group_file',  // 对外写：发文件到群
   'send_private_file', // 对外写：当前私聊的文本文件（默认关）
   'like_album_photo', // 对外写：相册点赞
@@ -160,7 +154,7 @@ const ORDERED_READ_RULE = [
  * - 结果依赖型读取继续维持原串行决策链。
  *
  * 这里只改变模型看到的 schema 文案，不改变 Orchestrator 主循环、工具执行顺序、
- * handoff/生命周期提交方式。关闭实验时直接返回原数组引用，prompt hash 也回到旧版本。
+ * 生命周期提交方式。关闭实验时直接返回原数组引用，prompt hash 也回到旧版本。
  */
 export function annotateExperimentalToolSchemas(tools, cfg = {}) {
   if (!experimentalToolSchedulerEnabled(cfg)) return tools;

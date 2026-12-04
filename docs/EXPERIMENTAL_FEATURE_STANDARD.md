@@ -68,13 +68,11 @@ For the current modules:
 | Model fallback | `modelFallback.enabled` | `modelFallback.graduated` | `model-fallback` / 模型回退 |
 | Codex CLI | `codexCli.enabled` | `codexCli.graduated` | `codex-cli` / Codex CLI |
 | WeChat channel | `agentWechat.enabled` | `agentWechat.graduated` | `agent-wechat` / 微信接入 |
-| Person impressions | `identityPilot.enabled` | `identityPilot.graduated` | `identity` / 人物印象 |
+| Person identity | `identityPilot.enabled` | `identityPilot.graduated` | `identity` / 人物印象 |
 | Automatic friend handling | retired 2026-09-25（整体退役，见 docs/KNOWN-ISSUES.md） | retired | `friends` / 好友管理（仅入站审批） |
 | Slang research | retired | retired | 黑话资产并入观测页 |
 | Incident handling | `incidentPilot.enabled` | `incidentPilot.graduated` | `incidents` / 异常处理 |
-| Long-term semantic memory | `livingMemory.enabled` | `livingMemory.graduated` | `living-memory` / 长期记忆 |
 | Character life | `characterLife.enabled` | `characterLife.graduated` | `character-life` / 角色生命系统 |
-| Personality growth memory | `personalityMemory.enabled` | `personalityMemory.graduated` | `personality-memory` / 人格成长 |
 | Restricted subagents | `subagent.enabled` | `subagent.graduated` | 生命周期卡片；调用记录沿用会话详情与日志 |
 | Obscura web fetch | `webFetchBrowser.enabled`（默认关） | `webFetchBrowser.graduated` | 生命周期卡片；沿用 `fetch_url` |
 | Group games | `groupGame.enabled`（默认关） | —（无固化开关） | `settings` / 设置页的「实验功能」开关与「群游戏」分区 |

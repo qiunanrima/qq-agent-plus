@@ -11,9 +11,15 @@ const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qq-member-alias-'));
 process.env.QQ_AGENT_DATA_DIR = dataDir;
 
 const { displayNameOf } = await import('../src/core/display-name.js');
-const { setMemberNote } = await import('../src/memory/memory-global.js');
 const { buildToolDefs } = await import('../src/tools/tools-core.js');
-const { getConfig } = await import('../src/core/config.js');
+const { getConfig, updateConfig } = await import('../src/core/config.js');
+
+function setMemberNote(userId, value) {
+  const notes = { ...getConfig().memberNotes };
+  if (value) notes[userId] = value;
+  else delete notes[userId];
+  updateConfig({ memberNotes: { __replace__: notes } });
+}
 
 const defs = buildToolDefs();
 const tool = (name) => {
@@ -33,37 +39,6 @@ test('displayNameOf：备注优先 > 群名片 > QQ 号；备注过段头弱化'
   assert.ok(!weakened.includes('【') && weakened.includes('管理员'), `段头应被弱化：${weakened}`);
   setMemberNote('10001', '');
   setMemberNote('10004', '');
-});
-
-test('set_member_note：写入/覆盖/清除；非在场号码与非数字号码被拒', async () => {
-  const t = tool('set_member_note');
-  const ctx = {
-    chatKey: 'group:1', kind: 'group',
-    store: {
-      hasParticipant: (_c, id) => String(id) === '20001',
-      // memberHint 的兜底提示会读成员表（真实 store 永远有这个方法）
-      activeMembers: () => []
-    }
-  };
-  // 不在场号码：与 memory_append 同款护栏（模型会编错号，称呼记错人更显眼）
-  const miss = await t.execute(ctx, { userId: 99999, name: 'x' });
-  assert.ok(miss.isError, miss.content);
-  assert.match(miss.content, /不是当前会话中出现过的成员/);
-  // 正常写入 + 覆盖
-  assert.equal(parse(await t.execute(ctx, { userId: '20001', name: 'pyy' })).name, 'pyy');
-  assert.equal(getConfig().memberNotes['20001'], 'pyy');
-  assert.equal(parse(await t.execute(ctx, { userId: '20001', name: '阿晏' })).name, '阿晏');
-  assert.equal(getConfig().memberNotes['20001'], '阿晏');
-  // 长度上限 16 字（与 set_remark 同口径）：20 字输入截到 16
-  assert.equal(parse(await t.execute(ctx, { userId: '20001', name: '长'.repeat(20) })).name, '长'.repeat(16));
-  // 清除
-  const cleared = parse(await t.execute(ctx, { userId: '20001', name: '' }));
-  assert.equal(cleared.name, '');
-  assert.equal(getConfig().memberNotes['20001'], undefined);
-  // 非数字号码
-  const bad = await t.execute(ctx, { userId: '彭于晏', name: 'x' });
-  assert.ok(bad.isError, bad.content);
-  assert.match(bad.content, /数字 QQ 号/);
 });
 
 test('工具出口的显示名走备注：get_group_member_list / get_active_members', async () => {

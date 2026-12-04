@@ -680,13 +680,6 @@ test('㉓ A5：discard 也要清节流时间戳（否则那个 Map 只涨不消�
     'discard 与 finish 同款：会话没了，节流时间戳也要跟着清（否则反复丢弃 waiting 会让 Map 无界）');
 });
 
-test('㉔ A3：整理写回前要并回「快照之后新增」的印象', async () => {
-  const src = fs.readFileSync('src/core/orchestrator.js', 'utf8');
-  assert.ok(src.includes('appendedDuring'), '整理期间新增的印象要被识别出来');
-  assert.ok(src.includes('replaceMember(chatKey, mem.userId, mem.name, merged)'),
-    '写回要用「并回之后」的列表，而不是模型那份整表覆盖');
-});
-
 test('㉕ B4：消息已送达后，记账失败不能改判成「发送失败」抛出去', async () => {
   const src = fs.readFileSync('src/onebot/sender.js', 'utf8');
   const at = src.indexOf('finishSend(id, { messageId: data?.message_id });');
@@ -848,16 +841,6 @@ test('㉝ P2：两个 load 函数的 catch 也要过 token 守卫（过期失败
       `${fn} 的 catch 分支同样要判序号：重叠加载时旧请求在新的渲染成功之后才失败，`
       + '「读取失败」会把后发的好结果整个盖掉');
   }
-});
-
-test('㉞ P3：记忆整理要先给"期间新增的"留配额（否则整批并不进去还虚报日志）', async () => {
-  const src = fs.readFileSync('src/core/orchestrator.js', 'utf8');
-  // 现在 fixed 还先装了手工印象（issue #55），所以配额基准是 fixed.length 而不是 appendedDuring.length。
-  assert.match(src, /const fixed = \[\.\.\.manualContents\];/,
-    '手工印象必须先占位，不能被模型输出挤掉');
-  assert.match(src, /const room = Math\.max\(0, maxKeep - fixed\.length\);/,
-    'clean 之前已 slice 到 maxKeep，先满再并一条都进不去（2026-10-04 复审 P3）');
-  assert.match(src, /mergedCount \+= 1;/, '日志要按实际并回数打，不能按 appendedDuring.length 虚报');
 });
 
 test('㉟ P2：前端"解析失败→原样回传视图"（非 __replace__）同样不许把 hasXxx 落盘', async (t) => {

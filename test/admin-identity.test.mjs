@@ -15,24 +15,7 @@ process.env.QQ_AGENT_DATA_DIR = dir;
 process.on('exit', () => fs.rmSync(dir, { recursive: true, force: true }));
 
 const { DEFAULT_CONFIG, updateConfig } = await import('../src/core/config.js');
-const { shouldAutoConsolidate } = await import('../src/core/orchestrator.js');
 const { buildSystemPrompt, buildUserPrompt } = await import('../src/llm/prompt.js');
-
-test('整理门槛：一条印象都没有时要允许跑第一次（否则永远不触发）', () => {
-  assert.equal(shouldAutoConsolidate({ impressionCount: 0, memberCounts: [] }), true,
-    '零印象必须放行，交给"发现新人"那条路');
-  assert.equal(shouldAutoConsolidate({ impressionCount: 0, memberCounts: [0, 0] }), true);
-});
-
-test('整理门槛：有印象时按阈值', () => {
-  // 默认：总数 > 4 或 某人 > 5
-  assert.equal(shouldAutoConsolidate({ impressionCount: 4, memberCounts: [1, 1, 1, 1] }), false);
-  assert.equal(shouldAutoConsolidate({ impressionCount: 5, memberCounts: [1, 1, 1, 1, 1] }), true);
-  assert.equal(shouldAutoConsolidate({ impressionCount: 2, memberCounts: [6] }), true, '某人超上限也触发');
-  assert.equal(shouldAutoConsolidate({ impressionCount: 3, memberCounts: [2, 2] }), false);
-  // 可配置阈值
-  assert.equal(shouldAutoConsolidate({ impressionCount: 2, memberCounts: [], minImpressions: 1 }), true);
-});
 
 test('管理员身份要写进系统提示词（角色卡里的"管理员/主人"才有指向）', () => {
   const cfg = structuredClone(DEFAULT_CONFIG);
@@ -57,7 +40,7 @@ test('角色设定的优先级要写给模型看（否则人设正文排在平�
   updateConfig(cfg);
   const sp = buildSystemPrompt({ persona: cfg.persona });
   assert.ok(sp.includes('【优先级】'), '缺少优先级段');
-  assert.match(sp, /安全规则 ＞ 工具\/记忆等机制 ＞【管理员附加规则】＞【角色设定】/, '要写清谁压谁');
+  assert.match(sp, /安全规则 ＞ 工具规则 ＞【管理员附加规则】＞【角色设定】/, '要写清谁压谁');
   assert.match(sp, /身份、性格、关系、称呼、口吻与节奏由当前角色设定决定/);
   // 管理员自己选的参与度不能被角色设定推翻（否则用户选"安静型"会被角色卡顶掉）
   assert.match(sp, /【该说\/不该说】/, '要豁免参与度那一节');

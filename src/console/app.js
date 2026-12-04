@@ -27,12 +27,7 @@ import { faceNameOf } from '../onebot/face-catalog.js';
 import { readForwardMessages, readForwardNodesById, forwardResIdFromSegment } from '../onebot/forward-reader.js';
 import { ChatStore } from '../core/store.js';
 import { EffectLedger } from '../core/effects.js';
-import { MemoryStore } from '../memory/memory.js';
-import { registerMemoryManagementRoutes } from './routes/memory-management.js';
-import { LivingMemoryRuntime } from '../living-memory/runtime.js';
 import { lifeStatus, reflectLife, reflectionChats, recordReflectionRun } from '../character-life/index.js';
-import { PersonalityMemory } from '../personality-memory/index.js';
-import { registerPersonalityMemoryRoutes } from '../personality-memory/routes.js';
 import { StickerManager } from '../onebot/sticker-manager.js';
 import { SendQueue } from '../onebot/sender.js';
 import { SessionRegistry, personaLabelOfPrompt, listSessionFiles, readSessionFile } from '../core/sessions.js';
@@ -52,7 +47,6 @@ import { registerKnowledgeRoutes } from './routes/knowledge.js';
 import { registerMemeRoutes } from './routes/memes.js';
 import { registerMcpRoutes } from './routes/mcp.js';
 import { registerSkillRoutes } from './routes/skills.js';
-import { registerLivingMemoryRoutes } from './routes/living-memory.js';
 import { registerLifeFeedRoutes } from './routes/life-feed.js';
 import { registerAutoUpdateRoutes } from './routes/auto-update.js';
 import { registerManagerRoutes } from './routes/managers.js';
@@ -67,7 +61,6 @@ import { AgentWechatChannel } from '../agent-wechat/runtime.js';
 import { registerAgentWechatRoutes, handleWechatAdminCommand } from '../agent-wechat/routes.js';
 import { registerAntigravityRoutes } from '../antigravity-cli/routes.js';
 import { registerConfigRoutes } from './routes/config.js';
-import { registerMemoryRoutes } from './routes/memory.js';
 import { registerMediaSettingsRoutes } from './routes/media-settings.js';
 import { registerPriceRoutes } from './routes/prices.js';
 import { registerOnebotRoutes } from './routes/onebot.js';
@@ -636,7 +629,6 @@ function buildApp({
   // 清扫放到 start() 成功监听之后（构造期清扫会误伤另一个正在运行的进程：
   // 第二个实例没抢到端口时，也会把第一个实例在途的 planned 标成 unknown）。
   const effects = new EffectLedger(store.db, { sweep: false });
-  const memory = new MemoryStore();
   const sessions = new SessionRegistry(cfg.store?.keepSessionFiles ?? 0, {
     persistIntervalMs: cfg.store?.sessionPersistMs,
     compressAfterDays: cfg.store?.sessionCompressAfterDays,
@@ -675,23 +667,6 @@ function buildApp({
       severity: 'error'
     });
   };
-  // 长期语义记忆是独立的实验模块：即使服务端未部署/未配置令牌，也只降级它自己，绝不影响聊天主链路。
-  const personalityMemory = new PersonalityMemory({ dataDir: DATA_DIR, getConfig, emit });
-  const livingMemory = new LivingMemoryRuntime({
-    getConfig,
-    dataDir: DATA_DIR,
-    log: moduleLog('living-memory'),
-    emit,
-    // 提炼调用不在会话回合里，必须单独计入今日用量；否则这笔钱在控制台完全看不见。
-    recordUsage: (response, model = '') => {
-      try {
-        const usage = emptyUsage();
-        addUsage(usage, response?.usage);
-        usage.calls = 1;
-        sessions.recordExternalUsage(usage, { model: response?.model || model, vendor: vendorOfBaseUrl(getConfig(), response?.originBaseUrl), source: 'semantic-memory' });
-      } catch { /* 记账失败不影响主流程 */ }
-    }
-  });
   const onebot = new OneBotClient({
     wsUrl: cfg.onebot?.wsUrl,
     httpUrl: cfg.onebot?.httpUrl,
@@ -797,9 +772,6 @@ function buildApp({
   });
   const orchestrator = new Orchestrator({
     store,
-    memory,
-    livingMemory,
-    personalityMemory,
     stickers,
     sender,
     sessions,
@@ -825,7 +797,6 @@ function buildApp({
     clearTimeout(lifeReflectionFirstTick);
     if (!getConfig().characterLife?.enabled) {
       lifeReflectionController?.abort();
-      if (lifeReflectionBusy) personalityMemory.cancelPending();
       return;
     }
     const runReflection = async () => {
@@ -839,8 +810,6 @@ function buildApp({
         const result = await orchestrator.reflectCharacterLife(chat, { signal: lifeReflectionController.signal });
         if (lifeReflectionController.signal.aborted) return;
         recordReflectionRun(chat, result);
-        if (result.merged) emit('living-memory-update', { chatKey: chat, phase: 'consolidate', ...result });
-        if (personalityMemory.applies(chat)) await orchestrator.collectPersonality(chat, { idle: true });
       } catch (error) { moduleLog('character-life')(error.message); }
       finally { lifeReflectionBusy = false; lifeReflectionController = undefined; }
     };
@@ -852,7 +821,6 @@ function buildApp({
   syncLifeReflection();
   const dailyMoments = new DailyMomentsManager({
     store,
-    memory,
     stickers,
     onebot,
     sessions,
@@ -995,7 +963,6 @@ function buildApp({
       // 每次最多压 100 个，避免每日任务占满事件循环；没压完的下一轮继续。
       { name: '留档压缩', run: () => sessions.compressSessions() },
       { name: '副作用账本', run: () => effects.prune() },
-      { name: '人物记忆', run: () => memory.maybePrune(Date.now()) }
     ];
   }
   async function sendIdentityAdminText(ownerUin, text, signal) {
@@ -1125,7 +1092,6 @@ function buildApp({
   }
   const assetObserver = new AssetObserver({
     stickers,
-    memory,
     getIdentityPilot: () => identityPilot,
     getIdentityStatus: identityPilotStatus
   });
@@ -2950,10 +2916,8 @@ function buildApp({
   // 技能路由（skills/market 必须先于 :id 注册，顺序由模块内部保证）
   registerSkillRoutes(router, { json, readBody, getConfig, updateConfig, auditWrite, emit });
 
-  registerMemoryRoutes(router, { json, readBody, getConfig, memory, orchestrator, emit });
 
   // 长期语义记忆（scope 归一化与路由都在模块内）
-  registerLivingMemoryRoutes(router, { json, readBody, getConfig, livingMemory, emit, auditWrite });
 
   registerProviderRoutes(router, {
     json, readBody, getConfig, auditWrite,
@@ -2962,11 +2926,9 @@ function buildApp({
     getAsrRunning: () => asrInstall.running, log
   });
 
-  registerMemoryManagementRoutes(router, { json, readBody, memory, livingMemory, personalityMemory, store, assets: assetObserver, orchestrator, dataDir: DATA_DIR, identityBusy: () => Boolean(identityPilot?.friendReviewTasks?.size), auditWrite, emit });
-  registerPersonalityMemoryRoutes({ router, memory: personalityMemory, collect: (key, options) => orchestrator.collectPersonality(key, options), readBody, json, emit, auditWrite });
   router.add('POST', '/api/vision/scan', async (req, res) => {
     // 读体放在守卫**之前**：检查与置位之间有 await 时，两个并发请求会双双通过 409 守卫、
-    // 把要花钱的模型探测跑两遍并交错覆盖结果（2026-10-03 全量审查）。顺序与 /api/memory-files/consolidate 一致。
+    // 把要花钱的模型探测跑两遍并交错覆盖结果（2026-10-03 全量审查）。
     const body = await readBody(req).catch(() => ({}));
     if (visionScan.running) return json(res, 409, { ok: false, error: '已有一次扫描正在进行' });
     const onlyProviderIds = Array.isArray(body?.providerIds) ? body.providerIds.map(String) : null;
@@ -2993,7 +2955,7 @@ function buildApp({
   registerOnebotRoutes(router, { json, getConfig, onebot });
 
   registerPersonaRoutes(router, {
-    json, readBody, getConfig, updateConfig, keyEndpointAllowed, store, memory, orchestrator, log
+    json, readBody, getConfig, updateConfig
   });
 
   registerSearchRoutes(router, { json, readBody, getConfig, updateConfig });
@@ -3034,7 +2996,7 @@ function buildApp({
     json, readBody, getConfig, updateConfig, auditWrite, emit, log,
     store, orchestrator, sessions, mcpManager, pluginRegistry,
     dailyMoments, lifeFeed, qzoneInteractions, groupDigest, adminBriefing,
-    safeConfigWithAsrStatus, personalityMemory, syncLifeReflection,
+    safeConfigWithAsrStatus, syncLifeReflection,
     syncIncidentPilot, syncIdentityPilot, syncSlangPilot, syncAgentWechat: () => agentWechat.sync(),
     getConfigConflict, getBoundServerHost: () => boundServerHost,
     dataDir: DATA_DIR, configLog: moduleLog('config'), mcpLog: moduleLog('mcp'), stableJson
@@ -3729,11 +3691,9 @@ function buildApp({
     slangPilot = null;
     await incidentPilot?.stop();
     incidentPilot = null;
-    livingMemory.stop();
     clearInterval(lifeReflectionTimer);
     clearTimeout(lifeReflectionFirstTick);
     lifeReflectionController?.abort();
-    personalityMemory.cancelPending();
     onebot.close();
     await orchestrator.abortAll();
     // 等待所有在途入站/富化收尾。用循环重新取集合而不是一次快照：正在收尾的 ingress
@@ -3761,7 +3721,6 @@ function buildApp({
       server.close(done);
       server.closeIdleConnections?.();
     });
-    memory.close();
       releaseUsageRecorder();
       store.close();
     } finally {
@@ -3775,9 +3734,6 @@ function buildApp({
     server,
     onebot,
     store,
-    memory,
-    livingMemory,
-    personalityMemory,
     stickers,
     sender,
     sessions,

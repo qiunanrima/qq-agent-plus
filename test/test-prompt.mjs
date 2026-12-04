@@ -7,7 +7,6 @@ const testDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qq-prompt-'));
 process.env.QQ_AGENT_DATA_DIR = testDir;
 process.on('exit', () => fs.rmSync(testDir, { recursive: true, force: true }));
 const { ChatStore } = await import('../src/core/store.js');
-const { MemoryStore } = await import('../src/memory/memory.js');
 const { buildSystemPrompt, buildUserPrompt, buildPastState } = await import('../src/llm/prompt.js');
 const { setRuntimeConfig, DEFAULT_CONFIG } = await import('../src/core/config.js');
 
@@ -52,7 +51,7 @@ function makeStore() {
 
 // ── 1. 系统提示包含保留的机制模块，且不包含已移除的沉睡/唤醒机制 ──
 const sys = buildSystemPrompt();
-for (const keyword of ['优先级', '安全规则', '工作方式', '诚实边界', '该说/不该说', '引用与点名', '记忆', '表情包策略']) {
+for (const keyword of ['优先级', '安全规则', '工作方式', '诚实边界', '该说/不该说', '引用与点名', '表情包策略']) {
   assert.ok(sys.includes(keyword), `系统提示缺少模块：${keyword}`);
 }
 // 匹配完整段头：开场白里有句指向【角色设定】的引导，短写法会永远成立
@@ -65,24 +64,6 @@ for (const banned of ['沉睡前观察', 'qq_wait_for_messages', 'qq_set_wake_co
 
 // ── 2. 用户提示：包含理想清单的全部段落，顺序正确 ──
 const store = makeStore();
-const memory = new MemoryStore();
-memory.append('group:123', 'memberImpression', '喜欢猫', { userId: 'u1', target: '群友1' });
-memory.setHandoff('group:123', {
-  topic: '继续确认周末安排',
-  summary: '群友1已经说明周六有空',
-  hypotheses: ['群友2可能也能参加'],
-  evidence: ['群友2尚未明确拒绝'],
-  facts: ['聚会地点还没有确定'],
-  decisions: ['优先考虑周六下午'],
-  rejectedDirections: ['不考虑周五晚上'],
-  openQuestions: ['具体在哪见面'],
-  nextStep: '等待群友2确认时间',
-  ttlMinutes: 60
-}, {
-  sourceSessionId: 'prompt-test',
-  participantIds: ['u1']
-});
-
 const unreadBefore = store.unreadCount('group:123');
 assert.strictEqual(unreadBefore, 3, '应有 3 条未读');
 
@@ -97,7 +78,6 @@ const userPrompt = buildUserPrompt({
   chatName: '测试群',
   triggerEntries,
   store,
-  memory,
   stickerEntries: [{ id: 's1', desc: '滑稽', useCount: 3 }],
   selfNickname: '测试机',
   selfLastMessageAt: Date.now() - 30000,
@@ -108,20 +88,11 @@ const userPrompt = buildUserPrompt({
   proactive: false
 });
 
-for (const section of ['【当前时间】', '【此刻状态】', '【上次会话交接】', '【过去状态】', '【本次唤醒】', '【记忆】']) {
+for (const section of ['【当前时间】', '【此刻状态】', '【过去状态】', '【本次唤醒】']) {
   assert.ok(userPrompt.includes(section), `用户提示缺少段落：${section}`);
 }
 assert.ok(!userPrompt.includes('【角色设定'), '动态用户提示不应重复角色卡');
 assert.ok(!userPrompt.includes('【引导说明】'), '固定引导不应留在动态用户提示');
-assert.ok(userPrompt.includes('继续确认周末安排'), '交接话题应注入提示词');
-assert.ok(userPrompt.includes('群友2可能也能参加'), '待验证假设应注入提示词');
-assert.ok(userPrompt.includes('不考虑周五晚上'), '已排除方向应注入提示词');
-assert.ok(userPrompt.includes('具体在哪见面'), '未解决问题应注入提示词');
-assert.ok(
-  userPrompt.indexOf('【上次会话交接】') > userPrompt.indexOf('【过去状态】')
-    && userPrompt.indexOf('【上次会话交接】') < userPrompt.indexOf('【本次唤醒】'),
-  '交接状态应靠近并位于最新消息之前'
-);
 for (const banned of ['沉睡前观察', 'qq_', '[SILENT]']) {
   assert.ok(!userPrompt.includes(banned), `用户提示不应包含：${banned}`);
 }
@@ -145,7 +116,7 @@ assert.ok(!userPrompt.includes('role'), '用户提示不应包含角色结构标
 // ── 6. 主动机会模式 ──
 const proactivePrompt = buildUserPrompt({
   chatKey: 'group:123', kind: 'group', chatId: '123', chatName: '测试群',
-  triggerEntries: [], store, memory, stickerEntries: [],
+  triggerEntries: [], store, stickerEntries: [],
   selfNickname: '测试机', selfLastMessageAt: 0, lastMessageAt: Date.now() - 3600000,
   recentCount: 0, runSeq: 8, moreUnreadDuringRun: false, proactive: true
 });
@@ -154,7 +125,7 @@ assert.ok(proactivePrompt.includes('【过去状态】'), '主动模式也带过
 // ── 7. 生命周期续接只发送增量，旧 transcript 由 orchestrator 放在上文 ──
 const lifecyclePrompt = buildUserPrompt({
   chatKey: 'group:123', kind: 'group', chatId: '123', chatName: '测试群',
-  triggerEntries, store, memory, stickerEntries: [],
+  triggerEntries, store, stickerEntries: [],
   selfNickname: '测试机', selfLastMessageAt: Date.now() - 30000,
   lastMessageAt: Date.now(), recentCount: 42, lifecycleContinuation: true,
   tierInfo: { reason: '生命周期：活跃状态' },
@@ -166,10 +137,10 @@ const lifecyclePrompt = buildUserPrompt({
 assert.ok(lifecyclePrompt.includes('【生命周期续接】'));
 assert.ok(lifecyclePrompt.includes('【当前对话线程】'));
 assert.ok(!lifecyclePrompt.includes('第100条消息'), '续接增量不应重复旧历史');
-assert.ok(lifecyclePrompt.indexOf('【上次会话交接】') < lifecyclePrompt.indexOf('【本次唤醒】'));
+assert.ok(!lifecyclePrompt.includes('【上次会话交接】'));
 const lifecycleStartPrompt = buildUserPrompt({
   chatKey: 'group:123', kind: 'group', chatId: '123', chatName: '测试群',
-  triggerEntries, store, memory, stickerEntries: [],
+  triggerEntries, store, stickerEntries: [],
   selfNickname: '测试机', selfLastMessageAt: 0, lastMessageAt: Date.now(),
   recentCount: 3, conversationMode: 'lifecycle'
 });
@@ -177,7 +148,6 @@ assert.ok(lifecycleStartPrompt.includes('本轮成功处理后开启新的生命
 const checkpointFallbackPrompt = buildUserPrompt({
   chatKey: 'group:123', kind: 'group', chatId: '123', chatName: '测试群',
   triggerEntries, store,
-  memory: { formatForPrompt: () => '', formatHandoffForPrompt: () => '' },
   stickerEntries: [], selfNickname: '测试机', selfLastMessageAt: 0,
   lastMessageAt: Date.now(), recentCount: 3, conversationMode: 'lifecycle',
   threadCheckpoint: {
@@ -189,9 +159,9 @@ const checkpointFallbackPrompt = buildUserPrompt({
     }
   }
 });
-assert.ok(checkpointFallbackPrompt.includes('【上次生命周期检查点】'));
-assert.ok(checkpointFallbackPrompt.includes('仍需验证缓存'));
-assert.ok(checkpointFallbackPrompt.includes('不再使用长轮询'));
+assert.ok(!checkpointFallbackPrompt.includes('【上次生命周期检查点】'));
+assert.ok(!checkpointFallbackPrompt.includes('仍需验证缓存'));
+assert.ok(!checkpointFallbackPrompt.includes('不再使用长轮询'));
 
 // ── 8. 默认人设 = 原版小鲸鱼角色卡（已适配新架构，不含旧机制指令） ──
 assert.ok(DEFAULT_CONFIG.persona.roleText.includes('DeepSeek 小鲸鱼'), '默认人设为原版小鲸鱼角色卡');

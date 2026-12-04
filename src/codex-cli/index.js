@@ -22,7 +22,7 @@ export async function codexCompletion({ config, messages, tools = [], toolChoice
   if (!cfg.enabled || !isEnabled()) throw new Error('Codex CLI disabled');
   if (!mcpRun?.chatKey || !mcpRun.runId || typeof mcpRun.execute !== 'function' || typeof mcpRun.allowed !== 'function') throw new Error('Codex requires an authorized host run');
   for (const message of messages || []) if (Array.isArray(message.content) && message.content.some(p => p.type !== 'text')) throw new Error('Codex CLI currently supports text only');
-  const prompt = 'Act as the supplied conversation role, respecting system messages, role card and memory. Use only qq_run MCP host tools. qq_send_message delivers to the current conversation; qq_finish ends this run. Never repeat successful or unknown external writes. Stop after finish. Do not use native tools. Conversation data:\n' + JSON.stringify({ messages, toolChoice });
+  const prompt = 'Act as the supplied conversation role, respecting system messages, the role card. Use only qq_run MCP host tools. qq_send_message delivers to the current conversation; qq_finish ends this run. Never repeat successful or unknown external writes. Stop after finish. Do not use native tools. Conversation data:\n' + JSON.stringify({ messages, toolChoice });
   if (Buffer.byteLength(prompt) > 4 * 1024 * 1024) throw new Error('Codex prompt exceeds limit');
   const release = await queue.acquire({ chatKey: mcpRun.chatKey, limit: cfg.maxConcurrent, signal,
     isEnabled: () => isEnabled() && mcpRun.allowed() && !mcpRun.isFinished?.() });

@@ -11,10 +11,9 @@ const { DEFAULT_CONFIG, setRuntimeConfig } = await import('../src/core/config.js
 const { buildSystemPrompt } = await import('../src/llm/prompt.js');
 const { resolvePersona } = await import('../src/personas.js');
 
-test('平台不覆盖角色关系；旧工具要求服从本轮能力与海马机制', () => {
+test('平台不覆盖角色关系；旧工具要求服从本轮能力', () => {
   const cfg = structuredClone(DEFAULT_CONFIG);
   cfg.admin = { ...cfg.admin, ownerUin: '100000001' };
-  cfg.memory.hippocampusEnabled = true;
   setRuntimeConfig(cfg);
   for (const behaviorProfile of ['legacy', 'grounded', 'card']) {
     const prompt = buildSystemPrompt({ persona: {
@@ -23,7 +22,7 @@ test('平台不覆盖角色关系；旧工具要求服从本轮能力与海马�
     assert.doesNotMatch(prompt, /不接表白|不搞恋爱设定|不叫"主人"|语气可以比对外人软/);
     assert.match(prompt, /管理权限与角色关系分开/);
     assert.match(prompt, /工具名、参数和权限以本轮工具表为准/);
-    assert.match(prompt, /memory_append 已停用/);
+    assert.doesNotMatch(prompt, /memory_append|memory_query/);
     assert.match(prompt, /实际搜索与阅读网页使用 search_web \/ fetch_url/);
     assert.match(prompt, /角色世界内的事实自然表达/);
   }

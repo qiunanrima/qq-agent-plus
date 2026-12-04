@@ -277,7 +277,7 @@ describe('ChatStore', () => {
     assert.equal(store.drainUnread('group:1').length, 1);
   });
 
-  it('persists conversation threads and append-only checkpoints', (t) => {
+  it('persists conversation threads', (t) => {
     const { store } = fixture(t);
     const first = store.upsertConversationThread('group:1', {
       participantIds: ['42'],
@@ -300,14 +300,6 @@ describe('ChatStore', () => {
     assert.equal(second.version, first.version + 1);
     assert.deepEqual(second.participantIds, ['42', '43']);
 
-    store.appendThreadCheckpoint('group:1', second.threadId, 'run-1', {
-      summary: '服务已恢复',
-      openQuestions: ['是否还会断线']
-    }, [10, 11]);
-    const checkpoint = store.latestThreadCheckpoint('group:1');
-    assert.equal(checkpoint.threadId, first.threadId);
-    assert.equal(checkpoint.state.summary, '服务已恢复');
-    assert.deepEqual(checkpoint.sourceMessageIds, [10, 11]);
 
     assert.equal(store.closeConversationThread('group:1', 'test-finished'), true);
     assert.equal(store.getConversationThread('group:1'), null);
@@ -518,14 +510,12 @@ describe('ChatStore', () => {
       leaseId: lease.id,
       runId: lease.id,
       threadOptions: { disposition: 'active', promptHash: 'v1' },
-      checkpointState: { summary: 'should roll back' },
       sourceMessageIds: [1],
       messages: [cyclic]
     }));
 
     assert.equal(store.findByMid('group:1', 1).state, 'leased');
     assert.equal(store.getConversationThread('group:1'), null);
-    assert.equal(store.latestThreadCheckpoint('group:1'), null);
   });
 
   it('exposes a lease probe for callers that must not dispatch while a lease is open', (t) => {

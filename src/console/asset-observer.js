@@ -6,16 +6,6 @@ import { DATA_DIR } from '../core/config.js';
 import { IdentityStore, identityDatabasePath } from '../identity/identity-store.js';
 import { normalizeStickerEntry } from '../onebot/stickers.js';
 
-function readJson(file, fallback) {
-  try {
-    let text = fs.readFileSync(file, 'utf8');
-    if (text.charCodeAt(0) === 0xFEFF) text = text.slice(1);
-    return JSON.parse(text);
-  } catch {
-    return fallback;
-  }
-}
-
 function cleanText(value, max = 300) {
   return String(value ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
 }
@@ -142,7 +132,6 @@ export function buildSlangContextForChat(
 }
 
 const ASSET_CACHE_TTL_MS = 5000;
-const memorySummaryCache = new Map();
 const identityAssetsCache = new Map();
 
 function cacheAsset(cache, key, data) {
@@ -157,93 +146,7 @@ function cacheAsset(cache, key, data) {
 
 /** 控制台写入记忆/人物后主动失效，避免 5 秒缓存让用户以为“保存没生效”。 */
 export function invalidateAssetCaches() {
-  memorySummaryCache.clear();
   identityAssetsCache.clear();
-}
-
-export function readMemoryAssetSummary(dataDir = DATA_DIR) {
-  const cached = memorySummaryCache.get(dataDir);
-  if (cached && Date.now() - cached.at < ASSET_CACHE_TTL_MS) return cached.data;
-  const memoryDir = path.join(dataDir, 'memory');
-  const peopleDir = path.join(memoryDir, 'people');
-  let names = [];
-  try { names = fs.readdirSync(memoryDir); } catch {
-    const empty = { chats: 0, people: 0, impressions: 0, handoffs: 0, items: [] };
-    cacheAsset(memorySummaryCache, dataDir, empty);
-    return empty;
-  }
-  const rows = new Map();
-  const touch = (chatKey) => {
-    if (!rows.has(chatKey)) rows.set(chatKey, { chatKey, people: 0, impressions: 0, hasHandoff: false, updatedAt: 0 });
-    return rows.get(chatKey);
-  };
-  // 人物印象自 v0.6.x 起按人存：memory/people/<QQ>.json（旧版按会话分目录，文件已被迁移归档）。
-  // 只按旧布局统计的话，人数与印象数永远是 0 —— 接口里看起来"没有数据"就是这个原因。
-  let globalFiles = [];
-  try { globalFiles = fs.readdirSync(peopleDir).filter((file) => file.endsWith('.json')); } catch { globalFiles = []; }
-  let people = 0;
-  let impressions = 0;
-  for (const file of globalFiles) {
-    const target = path.join(peopleDir, file);
-    const value = readJson(target, null);
-    if (!value) continue;
-    people += 1;
-    const list = Array.isArray(value.impressions) ? value.impressions : [];
-    impressions += list.length;
-    let updatedAt = Number(value.updatedAt) || 0;
-    try { updatedAt = Math.max(updatedAt, fs.statSync(target).mtimeMs); } catch { /* ignore */ }
-    const keys = new Set();
-    for (const key of Array.isArray(value.sourceChatKeys) ? value.sourceChatKeys : []) keys.add(String(key));
-    for (const item of list) for (const key of Array.isArray(item?.sourceChatKeys) ? item.sourceChatKeys : []) keys.add(String(key));
-    for (const key of keys) {
-      if (!/^(group|private):\d+$/.test(key)) continue;
-      const row = touch(key);
-      row.people += 1;
-      // 按条目自己的来源算：没写来源的旧条目，算在它会出现的每个会话里
-      row.impressions += list.filter((item) => {
-        const sources = Array.isArray(item?.sourceChatKeys) ? item.sourceChatKeys : [];
-        return !sources.length || sources.includes(key);
-      }).length;
-      row.updatedAt = Math.max(row.updatedAt, updatedAt);
-    }
-  }
-  for (const name of names) {
-    const full = path.join(memoryDir, name);
-    const match = /^(group|private)_(\d+)$/.exec(name);
-    if (!match) continue;
-    let stat;
-    try { stat = fs.statSync(full); } catch { continue; }
-    if (!stat.isDirectory()) continue;
-    let files = [];
-    try { files = fs.readdirSync(full); } catch { continue; }
-    const row = touch(`${match[1]}:${match[2]}`);
-    if (files.includes('_handoff.json')) {
-      row.hasHandoff = true;
-      try { row.updatedAt = Math.max(row.updatedAt, fs.statSync(path.join(full, '_handoff.json')).mtimeMs); } catch { /* ignore */ }
-    }
-    // 旧布局残留（还没跑过迁移的机器）：只在没有全局人物文件时兜底计数，避免同一份印象被算两遍
-    if (!globalFiles.length) {
-      for (const file of files) {
-        if (!/^\d{1,15}\.json$/.test(file)) continue;
-        const target = path.join(full, file);
-        const value = readJson(target, null);
-        if (!value) continue;
-        row.people += 1;
-        row.impressions += Array.isArray(value.impressions) ? value.impressions.length : 0;
-        try { row.updatedAt = Math.max(row.updatedAt, fs.statSync(target).mtimeMs); } catch { /* ignore */ }
-      }
-    }
-  }
-  const items = [...rows.values()].sort((a, b) => b.updatedAt - a.updatedAt);
-  const result = {
-    chats: items.length,
-    people: globalFiles.length ? people : items.reduce((sum, chat) => sum + chat.people, 0),
-    impressions: globalFiles.length ? impressions : items.reduce((sum, chat) => sum + chat.impressions, 0),
-    handoffs: items.filter((chat) => chat.hasHandoff).length,
-    items
-  };
-  cacheAsset(memorySummaryCache, dataDir, result);
-  return result;
 }
 
 export function readIdentityAssets(dataDir = DATA_DIR, limit = 500, query = '') {
@@ -274,7 +177,7 @@ export function readIdentityAssets(dataDir = DATA_DIR, limit = 500, query = '') 
     const pattern = `%${q}%`;
     const rows = db.prepare(hasOverrides ? `
       SELECT p.uin, p.primary_name, p.message_count, p.chat_count, p.is_friend,
-        p.legacy_memory_count, p.first_seen_at, p.last_seen_at, p.profile_json,
+        p.first_seen_at, p.last_seen_at, p.profile_json,
         CASE WHEN o.uin IS NULL THEN 0 ELSE 1 END AS manually_managed,
         COALESCE(
           NULLIF(o.source_chat_key, ''),
@@ -293,7 +196,7 @@ export function readIdentityAssets(dataDir = DATA_DIR, limit = 500, query = '') 
       ORDER BY p.last_seen_at DESC, p.message_count DESC, p.uin LIMIT ?
     ` : `
       SELECT uin, primary_name, message_count, chat_count, is_friend,
-        legacy_memory_count, first_seen_at, last_seen_at, profile_json,
+        first_seen_at, last_seen_at, profile_json,
         0 AS manually_managed,
         COALESCE(
           (SELECT s.chat_key FROM identity_sources s
@@ -328,7 +231,6 @@ export function readIdentityAssets(dataDir = DATA_DIR, limit = 500, query = '') 
         isFriend: Boolean(row.is_friend),
         manuallyManaged: Boolean(row.manually_managed),
         sourceChatKey: String(row.manual_source_chat_key || ''),
-        legacyMemoryCount: Number(row.legacy_memory_count) || 0,
         profileNote: (() => {
           try {
             return cleanText(JSON.parse(row.profile_json || '{}')?.note, 300);
@@ -385,13 +287,11 @@ function stickerView(entry) {
 export class AssetObserver {
   constructor({
     stickers,
-    memory,
     getIdentityPilot = () => null,
     getIdentityStatus = () => null,
     dataDir = DATA_DIR
   }) {
     this.stickers = stickers;
-    this.memory = memory;
     this.getIdentityPilot = getIdentityPilot;
     this.getIdentityStatus = getIdentityStatus;
     this.dataDir = dataDir;
@@ -623,7 +523,6 @@ export class AssetObserver {
   overview() {
     const stickers = this.stickerSnapshot();
     const slang = readSlangAssets(this.dataDir);
-    const memory = readMemoryAssetSummary(this.dataDir);
     const identityRuntime = this.getIdentityStatus?.() || {
       enabled: false,
       active: false,
@@ -654,99 +553,8 @@ export class AssetObserver {
         total: slang.total,
         counts: slang.counts
       },
-      memory: {
-        chats: memory.chats,
-        people: memory.people,
-        impressions: memory.impressions,
-        handoffs: memory.handoffs,
-        items: memory.items
-      },
       identity
     };
-  }
-
-  memorySummary({ query = '', limit = 0 } = {}) {
-    const summary = readMemoryAssetSummary(this.dataDir);
-    if (!this.memory) return summary;
-    const q = cleanText(query, 100).toLowerCase();
-    const members = [];
-    for (const chatKey of this.memory.listChats()) {
-      for (const member of this.memory.members(chatKey)) {
-        const entry = {
-          chatKey,
-          userId: String(member.userId || ''),
-          name: String(member.name || ''),
-          impressions: (member.impressions || []).map((item) => ({
-            content: cleanText(item.content, 300),
-            createdAt: Number(item.createdAt) || 0
-          })),
-          updatedAt: Number(member.updatedAt) || 0
-        };
-        if (
-          q
-          && ![
-            entry.chatKey,
-            entry.userId,
-            entry.name,
-            ...entry.impressions.map((item) => item.content)
-          ].join(' ').toLowerCase().includes(q)
-        ) continue;
-        members.push(entry);
-      }
-    }
-    members.sort((a, b) => b.updatedAt - a.updatedAt);
-    // limit>0 时只回最近更新的那些（这个接口是"每个会话 × 每个成员"的全量遍历，
-    // 多群实例能到上千行 —— 全量回给前端等于让它一次性渲染上千行表格）。
-    // 带上 total，界面才能说清楚"只列了最近 N 条"（2026-10-08 审查）。
-    const cap = Number(limit) > 0 ? Math.max(1, Math.min(2000, Math.round(Number(limit)))) : 0;
-    return {
-      ...summary,
-      entries: cap && members.length > cap ? members.slice(0, cap) : members,
-      total: members.length
-    };
-  }
-
-  addMemory({ chatKey, userId, name = '', content }) {
-    const source = String(chatKey || '');
-    if (!/^(group|private):\d+$/.test(source)) throw new Error('会话格式无效');
-    const uin = String(userId || '').trim();
-    const text = cleanText(content, 300);
-    if (!/^\d{1,15}$/.test(uin)) throw new Error('QQ 号必须为正整数');
-    if (!text) throw new Error('记忆内容不能为空');
-    const entry = this.memory?.append(source, 'memberImpression', text, {
-      userId: uin,
-      target: cleanText(name, 60),
-      origin: 'manual'   // 控制台手动新增的，不是模型自己记的
-    });
-    if (!entry) throw new Error('记忆存储不可用');
-    invalidateAssetCaches();
-    return { chatKey: source, userId: uin, ...entry };
-  }
-
-  updateMemory({ chatKey, userId, name = '', impressions = [] }) {
-    const source = String(chatKey || '');
-    if (!/^(group|private):\d+$/.test(source)) throw new Error('会话格式无效');
-    if (!this.memory) throw new Error('记忆存储不可用');
-    const entries = (Array.isArray(impressions) ? impressions : [impressions])
-      .map((entry) => cleanText(entry, 300))
-      .filter(Boolean);
-    if (!entries.length) throw new Error('至少保留一条记忆；删除请使用删除按钮');
-    // 控制台里人手改的：标成 manual，别让它在记忆页显示成"整理改写"
-    invalidateAssetCaches();
-    return this.memory.replaceMember(
-      source,
-      String(userId || '').trim(),
-      cleanText(name, 60),
-      entries,
-      { origin: 'manual' }
-    );
-  }
-
-  deleteMemory({ chatKey, userId }) {
-    const source = String(chatKey || '');
-    if (!/^(group|private):\d+$/.test(source)) throw new Error('会话格式无效');
-    invalidateAssetCaches();
-    return Boolean(this.memory?.removeMember(source, String(userId || '').trim()));
   }
 
   upsertIdentity(input) {
@@ -775,20 +583,5 @@ export class AssetObserver {
 
   identitySnapshot({ limit = 500, query = '' } = {}) {
     return readIdentityAssets(this.dataDir, limit, query);
-  }
-  memoryResetSnapshot() {
-    const active = this.getIdentityPilot?.()?.identityStore;
-    if (active) return active.memoryResetSnapshot();
-    if (!fs.existsSync(identityDatabasePath(this.dataDir))) return null;
-    const store = new IdentityStore({ dataDir: this.dataDir, recoverRuntimeState: false });
-    try { return store.memoryResetSnapshot(); } finally { store.close(); }
-  }
-  clearMemoryProfiles() {
-    invalidateAssetCaches();
-    const active = this.getIdentityPilot?.()?.identityStore;
-    if (active) return active.clearMemoryProfiles();
-    if (!fs.existsSync(identityDatabasePath(this.dataDir))) return { profiles: 0 };
-    const store = new IdentityStore({ dataDir: this.dataDir, recoverRuntimeState: false });
-    try { return store.clearMemoryProfiles(); } finally { store.close(); }
   }
 }

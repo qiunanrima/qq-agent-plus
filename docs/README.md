@@ -12,7 +12,8 @@
 | [OPS.md](OPS.md) | `src/ops.js` 运维入口（体检 / 扫描 / 加密备份与恢复演练 / 消息清理 / 部署 / 看门狗 / 健康巡检 / 指标 / 隧道）的环境变量与示例 |
 | [CONFIG-EXAMPLES.md](CONFIG-EXAMPLES.md) | 常用配置片段：思考模式、兜底模型、视觉、主动发言、表情包、节奏、拟人化表达、QQ 空间来源与周期提醒 |
 | [HUMANIZE.md](HUMANIZE.md) | 拟人化表达：运行时实现（气泡整形、角色声音、few-shot、诚实边界）、客观指标、盲评量表与调参顺序 |
-| [MCP.md](MCP.md) | MCP：客户端配置（stdio server、工具挂载）、只读资源服务（人物记忆/梗库/提醒）、安全边界与运维接口 |
+| [CHARACTER_LIFE.md](CHARACTER_LIFE.md) | 角色实时情绪与活动节律 |
+| [MCP.md](MCP.md) | MCP：客户端配置（stdio server、工具挂载）、只读资源服务（梗库/提醒）、安全边界与运维接口 |
 | [AGENT_WECHAT.md](AGENT_WECHAT.md) | 微信实验接入、独立会话与宿主权限 |
 | [BILIBILI-LITE.md](BILIBILI-LITE.md) | B 站轻量版插件与私信接入 |
 | [CODEX_CLI.md](CODEX_CLI.md) | Codex ACP 实验接入：独立登录目录、宿主 MCP、配置与回退 |
@@ -20,7 +21,6 @@
 | [ANTIGRAVITY_MCP.md](ANTIGRAVITY_MCP.md) | 将单次会话授权工具通过本地 MCP 暴露给 CLI，含隔离边界与离线验证 |
 | [MODERATION.md](MODERATION.md) | 群管理动作：管理员门槛、禁言/踢人/撤回/设管理员 |
 | [KNOWLEDGE.md](KNOWLEDGE.md) | 轻量知识库：目录、切片、关键词检索与边界（不是完整 RAG） |
-| [LIVING-MEMORY.md](LIVING-MEMORY.md) | 长期向量记忆：主进程内 SQLite 存储、语义召回、Embedding 环境变量与隐私边界 |
 | [AUTO_UPDATE.md](AUTO_UPDATE.md) | Release 驱动的自动更新：判定规则、两条下载通道（git / API+源码包）、失败策略与状态字段 |
 
 ## 功能说明
@@ -30,12 +30,8 @@
 | [CONVERSATION_MODES.md](CONVERSATION_MODES.md) | 对话引擎三模式（legacy / threaded / lifecycle）的差异与选择 |
 | [DAILY_MOMENTS.md](DAILY_MOMENTS.md) | QQ 空间动态：来源（人设自己 / 群聊 / 混合）、默认草稿与编辑、去重、计划与时间口径 |
 | [QZONE_INTERACTIONS.md](QZONE_INTERACTIONS.md) | 好友动态与评论回复的巡检节奏与退避 |
-| [MEMORY.md](MEMORY.md) | 人物印象与会话交接、FTS5 + 中文二元组检索、可见性、容量/保留期与召回基准 |
-| [HIPPOCAMPUS.md](HIPPOCAMPUS.md) | 海马与跨会话记忆：记录、摘要和记忆检索 |
-| [MEMORY_FORGETTING.md](MEMORY_FORGETTING.md) | 有限聊天上下文、历史检索与长期记忆遗忘和强化 |
 | [ON_DEMAND_TOOLS.md](ON_DEMAND_TOOLS.md) | 账号、文件、相册和管理工具的按需发现与调用 |
 | [MODEL_FALLBACK.md](MODEL_FALLBACK.md) | 模型自动回退实验的配置与运行边界 |
-| [PERSONALITY_MEMORY.md](PERSONALITY_MEMORY.md) | 人格成长记忆的配置、审核与运行边界 |
 | [PERSONA_BACKGROUND.md](PERSONA_BACKGROUND.md) | 角色背景知识的配置与按需召回 |
 | [ROLEPLAY.md](ROLEPLAY.md) | 角色扮演与真实感的提示词约定 |
 | [IMAGE-LINKS.md](IMAGE-LINKS.md) | 聊天中图片链接的识别与处理 |
@@ -64,7 +60,7 @@
 | [LIFE-FEED.md](LIFE-FEED.md) | 生活层（见闻）：B 站觅食、兴趣画像、候选队列、主动分享与插件 `feed` 数据源 |
 | [WAVE3-DESIGN.md](WAVE3-DESIGN.md) | 第三波设计：多来源 adapter、内容池、说说互通、群策略总览与统一确认 |
 | [UI-SMOKE.md](UI-SMOKE.md) | 改了 `ui/` 之后的手工烟测清单（自动化只覆盖「渲染不抛 + 钩子接上了」） |
-| [adr/](adr/) | 架构决策记录（已定决策 + 理由 + 后果）：无构建工具、人物记忆全局共享、systemd user 托管、跨文件接管走 QARegistry、ui/ 全量转 ES module |
+| [adr/](adr/) | 架构决策记录（已定决策 + 理由 + 后果）：无构建工具、systemd user 托管、跨文件接管走 QARegistry、ui/ 全量转 ES module |
 | [../AGENTS.md](../AGENTS.md) | 面向 AI 协作者的约定：代码风格、验证方式、提交要求 |
 
 ## 调研与方向稿
@@ -92,9 +88,7 @@
 
 本地扩展说明：
 
-- [HIPPOCAMPUS.md](HIPPOCAMPUS.md)
 - [IMAGE-LINKS.md](IMAGE-LINKS.md)
-- [PERSONALITY_MEMORY.md](PERSONALITY_MEMORY.md)
 - [PERSONA_BACKGROUND.md](PERSONA_BACKGROUND.md)
 - [ROLEPLAY.md](ROLEPLAY.md)
 - [SUBAGENTS.md](SUBAGENTS.md)

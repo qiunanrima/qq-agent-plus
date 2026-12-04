@@ -455,43 +455,6 @@ URL 里不能内嵌 `user:pass@`（safe-fetch 一律拒绝凭据），需要鉴�
   随依赖安装）在本地解成 16k 单声道 PCM，再交给所选服务转写。协议端的 `get_record` 不会替你转码
   （实测 NapCat：传 `out_format=mp3/wav` 仍返回同一个原始 URL），所以这一步必须自己做。
 
-## memory：记忆整理与可见性（可选）
-
-```json
-{
-  "memory": {
-    "consolidateEnabled": true,
-    "handoffEnabled": true,
-    "consolidateMinIntervalMs": 21600000,
-    "useChatModel": true,
-    "visibility": {
-      "mode": "global",
-      "hidePrivateInGroup": false
-    },
-    "maxImpressionsPerPerson": 50,
-    "impressionRetentionDays": 0
-  }
-}
-```
-
-- `visibility.mode`：`global`（默认，＝历史行为）＝所有会话观察到的印象都会注入提示词、
-  也都会被 `memory_query` 返回；`perChat` ＝只注入/返回「来源含当前会话」的印象
-  （印象按条记录来源，切到 perChat 后，群里看不到来自别的群与私聊的印象）。
-  **两个字段的默认值与历史完全一致，切换是需要显式操作的运营决定。**
-- `visibility.hidePrivateInGroup`：`true` 时**群聊里**不注入/返回来源含 `private:<QQ>` 的印象
-  （私聊里照常可见）——适合"不想让人觉得机器人把私聊内容带进群"的运营者。
-- `handoffEnabled`（默认 `true`）：允许模型在长会话里写「会话交接」，下次唤醒时带上。
-  关掉后 `finish` 不再生成交接草稿、`_handoff.json` 也不再注入（已有文件不删）；
-  lifecycle 模式的检查点仍会记录“本轮发了多少条/是否沉默”这类运行摘要，但不含模型写的交接字段。
-  控制台「设置 → 记忆 → 记忆整理」有勾选框。
-- 控制台「设置 → 记忆整理」有同样两个控件（下拉 + 勾选框），保存即生效，无需重启。
-- 控制台的人物记忆页不受影响：你始终能看到全部印象与来源；「来源」不交给模型
-  （`memory_query` 返回前会剥掉 `sourceChatKeys`）。
-- 记忆整理的其他字段（冷却时间、发现新人的门槛、专用模型）都在同一设置页里，逐个有提示。
-- `maxImpressionsPerPerson`（默认 50，范围 5–200）：每人最多保留多少条印象；手写 `manual` 条目永远不被这个上限删掉。
-- `impressionRetentionDays`（默认 0，范围 0–3650）：自动印象保留天数；0 = 不按时间过期。默认不设过期，
-  升级老库时不会把历史印象直接清掉。
-
 ## skills：技能包（可选，默认关）
 
 ```json
@@ -514,28 +477,6 @@ URL 里不能内嵌 `user:pass@`（safe-fetch 一律拒绝凭据），需要鉴�
 - 技能是只读 Markdown + 工具白名单，不能执行代码；给技能的工具只能**收窄**本轮工具，不能新增。
 - 控制台顶部「技能」页可以开关、按会话覆盖、重新扫描目录，并在「技能市场」子页从官方索引 `qq-agent-skills` 安装/卸载用户技能；格式见 [SKILLS.md](SKILLS.md)。
 - `indexUrl`：技能市场索引地址；留空 = 不显示市场。`allowPrivateIndex` 只给自建/局域网索引用，默认 `false`（市场只访问公网地址）。
-
-## livingMemory：长期向量记忆（实验性，默认关闭）
-
-```json
-{
-  "livingMemory": {
-    "enabled": false,
-    "mode": "shadow",
-    "allowPrivate": false,
-    "allowGlobal": false,
-    "maxRecallItems": 6,
-    "recallTimeoutMs": 1800,
-    "shadowSemantic": false,
-    "turnRetentionDays": 7
-  }
-}
-```
-
-- 数据和向量都保存在 Agent 数据目录的 `living-memory/living-memory.sqlite`，不需要额外容器或向量数据库。
-- `shadow` 会收集和审计关键词召回但不改变回复；确认质量后才切换 `active`。`shadowSemantic=true` 会让影子模式也调用 Embedding（更贵、更慢，只建议短时验证）。
-- `turnRetentionDays` 控制来源回合保留天数（默认 7）；删除记忆会同时删除它引用的来源文本。
-- 语义检索需要进程环境中的 `LIVING_MEMORY_EMBEDDING_BASE_URL`、`LIVING_MEMORY_EMBEDDING_API_KEY` 和 `LIVING_MEMORY_EMBEDDING_MODEL`；未配置时自动退回关键词检索。完整说明见 [LIVING-MEMORY.md](LIVING-MEMORY.md)。
 
 ## memberNotes：群友称呼（备注/代号，可选）
 

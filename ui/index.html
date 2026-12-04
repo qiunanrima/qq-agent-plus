@@ -139,13 +139,8 @@
         <button class="tab" data-icon="chat" data-tab="sessions" data-group-start data-page-node-id="QA2pcdHYdARJK2APBNKZmC"><span class="tab-label"><b>会话</b><i>逐条对话记录</i></span></button>
         <button class="tab" data-icon="archive" data-tab="chats" data-page-node-id="AdXD0D2NiWH5UBfpPQqzQ2"><span class="tab-label"><b>存档</b><i>分群聊天的长期归档</i></span></button>
         <button class="tab" data-icon="sliders" data-tab="control" data-page-node-id="qcontrolnav"><span class="tab-label"><b>控制</b><i>更新与运行开关</i></span></button>
-        <button class="tab" data-icon="database" data-tab="memory" data-group-start data-page-node-id="vXS9OY6wG4MkJlzQ2aLADZ"><span class="tab-label"><b>会话记忆</b><i>每条会话记了什么</i></span></button>
-        <button class="tab" data-icon="users" data-tab="people-memory" data-page-node-id="qpeoplememorynav"><span class="tab-label"><b>人物记忆</b><i>群友的长期画像</i></span></button>
-        <button class="tab hidden" data-icon="brain" data-tab="living-memory" data-feature-nav="living-memory"><span class="tab-label"><b>长期记忆</b><i>语义检索与知识图谱</i></span></button>
-        <button class="tab" data-icon="brain" data-tab="hippocampus"><span class="tab-label"><b>海马记忆</b><i>今日昨日与消化状态</i></span></button>
         <button class="tab hidden" data-icon="activity" data-tab="character-life" data-feature-nav="character-life"><span class="tab-label"><b>角色生命系统</b><i>情绪、动机与节律</i></span></button>
-        <button class="tab hidden" data-icon="brain" data-tab="personality-memory" data-feature-nav="personality-memory"><span class="tab-label"><b>人格成长</b><i>偏好、经历与关系</i></span></button>
-        <button class="tab" data-icon="idcard" data-tab="identity" data-feature-nav="identity"><span class="tab-label"><b>人物印象</b><i>印象与关系档案</i></span></button>
+        <button class="tab" data-icon="idcard" data-tab="identity" data-feature-nav="identity"><span class="tab-label"><b>人物资料</b><i>身份与别名</i></span></button>
         <button class="tab" data-icon="userplus" data-tab="friends" data-feature-nav="auto-friend"><span class="tab-label"><b>好友管理</b><i>好友申请与派发</i></span></button>
         <button class="tab" data-icon="activity" data-tab="assets" data-group-start data-page-node-id="qassetobserve"><span class="tab-label"><b>观测</b><i>素材与实验状态</i></span></button>
         <button class="tab" data-icon="coins" data-tab="usage" data-page-node-id="hcZzcXuMojNoiE7UcRVYfR"><span class="tab-label"><b>用量</b><i>花费与 token</i></span></button>
@@ -217,7 +212,7 @@
             <option value="all">全部模式</option>
             <option value="legacy">单轮</option>
             <option value="threaded">续接</option>
-            <option value="lifecycle">生命周期</option><option value="perception">感知唤醒</option>
+            <option value="lifecycle">生命周期</option>
           </select>
         </div>
         <div id="session-items" data-page-node-id="q9NIG3lrlhe4Pg8LqGJIuV"></div>
@@ -255,80 +250,7 @@
       </div>
     </section>
 
-    <!-- 会话记忆：只展示 chatKey 隔离的 handoff / 工作状态 -->
-    <section id="view-memory" class="view" data-page-node-id="leNhwCaiL4AF1vB9JaXEQw">
-      <aside id="memory-list" class="list-pane" data-page-node-id="bPnh3N5qAcbMSCpVxYthSd">
-        <div class="list-head muted" data-page-node-id="LVSsdebq14ic87yIdKe0k1">会话记忆</div>
-        <details><summary>共同经历</summary><div id="shared-experiences"></div></details>
-        <div id="memory-items" data-page-node-id="Nd0JwkZfmnInPLDO9AjVAD"></div>
-      </aside>
-      <div id="memory-detail" class="detail-pane" data-page-node-id="fXph3DU6yHzmzVZOtXuAii">
-        <div class="empty-hint" data-page-node-id="BSa8XGxI6gVbgsfrKC7QAq">← 选择会话查看 handoff</div>
-      </div>
-    </section>
-
-    <!-- 人物长期记忆：按 QQ 全局统一；群聊只作为 provenance -->
-    <section id="view-people-memory" class="view" data-page-node-id="qpeoplememoryview">
-      <aside id="global-memory-list" class="list-pane" data-page-node-id="qpeoplememorylist">
-        <div class="gm-head">
-          <strong>人物记忆</strong>
-          <button class="btn btn-small" type="button" id="gm-refresh">刷新</button>
-        </div>
-        <div class="gm-status" id="gm-memory-stats" style="padding:6px 12px 0"></div>
-        <div style="padding:8px 12px">
-          <button class="btn btn-small btn-danger" type="button" id="gm-reset-all" style="white-space:normal">清除所有记忆、群友印象与消息存档</button>
-          <p class="gm-status" id="gm-reset-status" role="status" aria-live="polite"></p>
-        </div>
-        <div class="gm-search">
-          <input type="search" id="gm-search-query" placeholder="找记忆：面馆 / 周会 / 谁提过爬山…" />
-          <button class="btn btn-small" type="button" id="gm-search-btn">搜索</button>
-          <button class="btn btn-small" type="button" id="gm-search-clear">清除</button>
-        </div>
-        <div id="gm-search-results" class="gm-search-results"></div>
-        <!-- 按 QQ 直接设备注：名单里只有"进过记忆库的人"（说过话的），
-             没说过话的群友在这里补一个入口，否则备注就永远写不上。 -->
-        <!-- 新建印象：长期印象按 QQ 全局存，但每条都要挂在某个来源会话上 —— 没有来源会话就写不进去。
-             名单只列"有印象的人"，还没有印象的人在这里补；下一行的「设备注」只写称呼、不建印象。 -->
-        <details class="gm-anynote" id="gm-newimp">
-          <summary>新建人物印象（先选来源会话）</summary>
-          <div class="gm-note-field">
-            <input type="text" id="gm-newimp-qq" inputmode="numeric" placeholder="QQ 号" />
-            <select id="gm-newimp-chat" aria-label="来源会话"></select>
-          </div>
-          <div class="gm-note-field">
-            <textarea id="gm-newimp-text" rows="3" placeholder="一行一条印象（如：爱钓鱼，周末常不在）"></textarea>
-          </div>
-          <div class="gm-note-field">
-            <button class="btn btn-small" type="button" id="gm-newimp-save">保存</button>
-            <span class="gm-status" id="gm-newimp-status"></span>
-          </div>
-          <div class="gm-status">保存会「整体替换」这个 QQ 的长期印象 —— 写入前会先读一次服务端现值，机器人刚记下的印象不会被覆盖掉。每位默认最多 50 条、每条 300 字以内，超出的部分不会写进去（会提示你）。想让机器人自己从聊天记录补，可以把设置 → 记忆里「发现新人的最少发言条数」调小后再整理。</div>
-        </details>
-        <details class="gm-anynote">
-          <summary>按 QQ 设备注（只改称呼，不会建印象）</summary>
-          <div class="gm-note-field">
-            <input type="text" id="gm-anynote-qq" inputmode="numeric" placeholder="QQ 号" />
-            <input type="text" id="gm-anynote-text" maxlength="200" placeholder="称呼/备注名（留空 = 删除）" />
-            <button class="btn btn-small" type="button" id="gm-anynote-save">保存</button>
-          </div>
-          <div class="gm-status">这里只保存“以后叫他什么”。要给他建印象（让他出现在上面的名单里）：用上面的「新建人物印象」。</div>
-          <div class="gm-status" id="gm-anynote-status"></div>
-        </details>
-        <div id="global-memory-items"></div>
-      </aside>
-      <div id="global-memory-detail" class="detail-pane" data-page-node-id="qpeoplememorydetail">
-        <div class="empty-hint">← 选择人物查看全局长期记忆</div>
-      </div>
-    </section>
-
-    <section id="view-living-memory" class="view">
-      <div id="living-memory-page" class="living-memory-page"></div>
-    </section>
-    <section id="view-hippocampus" class="view"><div id="hippocampus-page" class="hippocampus-page"></div></section>
     <section id="view-character-life" class="view"><div class="panel" id="character-life-page"></div></section>
-    <section id="view-personality-memory" class="view">
-      <div id="personality-memory-page"></div>
-    </section>
 
     <!-- 正式功能：固定随服务启动，不再由实验功能开关控制 -->
     <section id="view-identity" class="view">
@@ -466,13 +388,9 @@
   <script type="module" src="/pages/sessions.js"></script>
   <script type="module" src="/pages/chat.js"></script>
   <script type="module" src="/pages/chat-decisions.js"></script>
-  <script type="module" src="/pages/memory.js"></script>
-  <script type="module" src="/pages/living-memory.js"></script>
   <script type="module" src="/pages/character-life.js"></script>
-  <script type="module" src="/pages/personality-memory.js"></script>
   <script type="module" src="/pages/subagents.js"></script>
   <script type="module" src="/pages/web-fetch-browser.js"></script>
-  <script type="module" src="/pages/hippocampus.js"></script>
     <script type="module" src="/pages/plugin-settings.js"></script>
   <script type="module" src="/pages/plugin-pending.js"></script>
     <script type="module" src="/pages/plugin-pagination.js"></script>
@@ -505,11 +423,7 @@
   <script type="module" src="/app.js"></script>
   <script type="module" src="/stable-features.js"></script>
   <script type="module" src="/status-refresh.js"></script>
-  <script type="module" src="/session-memory-view.js"></script>
-  <script type="module" src="/global-memory.js"></script>
   <script type="module" src="/tool-scheduler-pilot.js"></script>
-  <script type="module" src="/multimodal-context-pilot.js"></script>
-  <script type="module" src="/relationship-pilot.js"></script>
   <script type="module" src="/auto-update-network.js"></script>
 </body>
 </html>

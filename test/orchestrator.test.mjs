@@ -30,8 +30,6 @@ const { setRuntimeConfig, DEFAULT_CONFIG } = await import('../src/core/config.js
 const { ReminderStore } = await import('../src/core/reminders.js');
 const { timeControlState } = await import('../src/core/time-control.js');
 const { canRun } = await import('../src/core/access.js');
-const { PersonalityMemory } = await import('../src/personality-memory/index.js');
-const { Hippocampus } = await import('../src/memory/hippocampus.js');
 const { resolvePersona } = await import('../src/personas.js');
 const { todayKey } = await import('../src/core/util.js');
 const { PersonaBackground } = await import('../src/persona-background/index.js');
@@ -109,7 +107,6 @@ describe('Orchestrator', () => {
     cfg.api.model = 'mock';
     cfg.api.baseUrl = 'https://model.invalid';
     cfg.sticker.enabled = false;
-    cfg.memory.consolidateEnabled = false;
     // 这组用例盯的是编排主流程本身：默认关掉「该回没发」的补救，避免它在只回正文的夹具上
     // 多出一次模型调用（该行为由 test/reply-guard.test.mjs 单独覆盖）
     cfg.conversation.replyGuardEnabled = false;
@@ -249,73 +246,19 @@ describe('Orchestrator', () => {
     assert.deepEqual(fs.readdirSync(workspace), [], 'run MCP config and token must be removed');
   });
 
-  it('感知专用模型缺失时不回退主模型，明确回复可直接唤醒', async (t) => {
-    const { runner, cfg, append, sessions } = fixture(t);
-    const { PerceptionWake } = await import('../src/memory/perception.js');
-    runner.perception = new PerceptionWake({ dataDir: fs.mkdtempSync(path.join(root, 'perception-missing-')) });
-    cfg.conversation.mode = 'perception';
-    cfg.memory = { ...cfg.memory, provider: '', model: '' };
-    let calls = 0;
-    globalThis.fetch = async () => {
-      calls++;
-      return Response.json({ choices: [{ message: { tool_calls: [{ id: 'direct-finish', type: 'function', function: { name: 'finish', arguments: '{"summary":"收到"}' } }] } }], usage: { total_tokens: 10 } });
-    };
-    append(1, '普通消息'); await runner.wake('group:1');
-    assert.equal(calls, 0);
-    assert.match(sessions.get(sessions.listSummaries(1)[0].id).error, /记忆整理专用模型未配置/);
-    append(2, '直接回复机器人', '42', { senderId: '888' }); await runner.wake('group:1');
-    assert.equal(calls, 1);
-  });
-
-  it('感知模式使用专用总结模型，弱注意不调用聊天，唤醒只注入标记', async (t) => {
-    const { runner, cfg, append, sessions } = fixture(t);
-    const { PerceptionWake } = await import('../src/memory/perception.js');
-    runner.perception = new PerceptionWake({ dataDir: fs.mkdtempSync(path.join(root, 'perception-')) });
-    cfg.conversation.mode = 'perception';
-    cfg.memory = { ...cfg.memory, useChatModel: true, provider: 'perception-test', model: 'small' };
-    cfg.providers = [{ id: 'perception-test', baseURL: 'https://perception.invalid', apiKey: 'test-small-key' }];
-    let scans = 0, chats = 0;
-    let markedId, lastBody;
-    globalThis.fetch = async (url, options) => {
-      const body = JSON.parse(options.body);
-      if (String(url).startsWith('https://perception.invalid')) {
-        scans++;
-        assert.equal(body.model, 'small'); assert.equal(body.tools, undefined);
-        const data = JSON.parse(body.messages[1].content);
-        markedId = data.messages[0].id;
-        return Response.json({ choices: [{ message: { content: JSON.stringify({ wake: scans > 1, markedMessageIds: [markedId], topic: '红豆' }) } }], usage: { total_tokens: 10 } });
-      }
-      chats++; lastBody = body;
-      assert.ok(body.max_tokens > 0 && body.max_tokens <= 8192);
-      return Response.json({ choices: [{ message: { tool_calls: [{ id: 'perception-finish', type: 'function', function: { name: 'finish', arguments: '{"summary":"讨论红豆"}' } }] } }], usage: { total_tokens: 10 } });
-    };
-    append(1, '相关红豆片段'); await runner.wake('group:1');
-    assert.equal(scans, 1); assert.equal(chats, 0);
-    append(2, '现在适合参与'); append(3, '无关片段不应注入'); await runner.wake('group:1');
-    assert.equal(scans, 2); assert.equal(chats, 1);
-    const input = JSON.stringify(lastBody.messages);
-    assert.match(input, /相关红豆片段/); assert.doesNotMatch(input, /无关片段不应注入/);
-    const session = sessions.get(sessions.listSummaries(1)[0].id);
-    assert.equal(session.conversationMode, 'perception');
-  });
-
-  it('角色核心常驻，记忆总结模型提词并注入背景，仍可主动查全文，换卡不串资料', async (t) => {
+      it('角色核心常驻，聊天模型辅助提词并注入背景，仍可主动查全文，换卡不串资料', async (t) => {
     const { runner, cfg, append, sessions } = fixture(t);
     const before = sessions.todayUsage(todayKey()).totalTokens;
     const background = new PersonaBackground({ dataDir: root });
     const role = resolvePersona(cfg, 'group:1');
     const saved = background.save(role, { ...background.read(role), content: '# 核心设定\n我是庭院主人。\n# 旧日朋友\n只有读取后才能知道的秘密旧事。' });
     t.after(() => background.save(role, { ...background.read(role), confirm: true }, true));
-    let body, round = 0, scans = 0, expectedMemoryModel = 'mock';
+    let body, round = 0, scans = 0;
     globalThis.fetch = async (_url, options) => {
       body = JSON.parse(options.body);
       if (body.messages[0].content.includes('你是角色背景检索的话题提取器')) {
         scans++;
-        assert.equal(body.model, expectedMemoryModel);
-        if (expectedMemoryModel !== 'mock') {
-          assert.match(String(_url), /^https:\/\/memory-model.invalid\//);
-          assert.equal(new Headers(options.headers).get('authorization'), 'Bearer test-memory-key');
-        }
+        assert.equal(body.model, 'mock');
         assert.equal(body.tools, undefined);
         assert.ok(body.max_tokens > 0 && body.max_tokens <= 2048);
         return Response.json({ choices: [{ message: { content: '{"topics":["旧日朋友"]}' } }], usage: { total_tokens: 10 } });
@@ -336,16 +279,6 @@ describe('Orchestrator', () => {
     assert.doesNotMatch(body.messages.find((m) => m.role === 'system').content, /只有读取后才能知道/);
     assert.ok(body.messages.some((m) => m.role === 'user' && m.content.includes('只有读取后才能知道')));
     assert.ok(body.messages.some((m) => m.role === 'tool' && String(m.content).includes('秘密旧事')));
-    cfg.memory = { ...cfg.memory, useChatModel: false, provider: 'memory-test', model: 'topic-scanner' };
-    cfg.providers = [{ id: 'memory-test', baseURL: 'https://memory-model.invalid', apiKey: 'test-memory-key' }];
-    expectedMemoryModel = 'topic-scanner';
-    append(2, '再说说那位旧友');
-    await runner.wake('group:1');
-    assert.equal(scans, 2, '独立记忆模型负责第二轮话题扫描');
-    assert.equal(sessions.get(sessions.listSummaries(1)[0].id).auxiliaryUsage.totalTokens, 10);
-    assert.equal(sessions.todayUsage(todayKey()).totalTokens - before, 50);
-    assert.equal(body.model, 'mock', '正常回复仍使用聊天模型');
-    assert.ok(body.messages.some((m) => m.role === 'user' && m.content.includes('秘密旧事')));
     cfg.persona = { ...role, templateId: 'different-background-role' };
     append(3);
     await runner.wake('group:1');
@@ -353,42 +286,7 @@ describe('Orchestrator', () => {
     assert.doesNotMatch(body.messages.find((m) => m.role === 'system').content, /当前扮演角色的背景资料索引/);
   });
 
-  it('人格核验受本轮预算限制，辅助用量阻止后续核验及聊天轮次，台账只计一次', async (t) => {
-    const { runner, cfg, store, append, sessions } = fixture(t);
-    cfg.api.maxRunTokens = 20000;
-    cfg.personalityMemory.enabled = true;
-    runner.personalityMemory = new PersonalityMemory({ dataDir: fs.mkdtempSync(path.join(root, 'budget-personality-')), getConfig: () => cfg });
-    const source = store.appendSelf('group:1', { text: '我更喜欢绿茶', ts: Date.now() });
-    let reviews = 0, chats = 0;
-    const before = sessions.todayUsage(todayKey()).totalTokens;
-    globalThis.fetch = async (_url, options) => {
-      const body = JSON.parse(options.body);
-      if (body.messages[0].content.includes('你是人格成长证据核验器')) {
-        reviews++;
-        assert.ok(body.max_tokens > 0 && body.max_tokens <= 2048);
-        return Response.json({ choices: [{ message: { content: '{"supported":true,"topic":"饮品","matchId":"","conflictIds":[]}' } }], usage: { total_tokens: 9900 } });
-      }
-      chats++;
-      return Response.json({ choices: [{ message: { tool_calls: [1, 2].map((n) => ({ id: `capture-${n}`, type: 'function', function: {
-        name: 'remember_personality', arguments: JSON.stringify({ kind: 'preference', topic: '饮品', content: '我更喜欢绿茶',
-          evidence: [{ localMessageId: source.id, quote: '我更喜欢绿茶' }] })
-      } })) } }], usage: { total_tokens: 10000 } });
-    };
-    append(1);
-    await runner.wake('group:1');
-    const session = sessions.get(sessions.listSummaries(1)[0].id);
-    assert.equal(reviews, 1, '第二次核验在请求前被预算拒绝');
-    assert.equal(chats, 1, '辅助用量也限制下一轮聊天');
-    assert.equal(session.auxiliaryUsage.totalTokens, 9900);
-    assert.equal(session.auxiliaryUsage.calls, 1);
-    assert.equal(session.auxiliaryReservedTokens, 0);
-    assert.equal(runTokenUsage(session), 19900);
-    assert.equal(session.budgetStopped, true);
-    assert.equal(sessions.todayUsage(todayKey()).totalTokens - before, 19900);
-    assert.equal(runner.personalityMemory.list().length, 1);
-  });
-
-  it('真实聊天使用search_web数量参数并统计联网，关闭搜索后新旧工具均不可用', async (t) => {
+    it('真实聊天使用search_web数量参数并统计联网，关闭搜索后新旧工具均不可用', async (t) => {
     const { runner, cfg, append, sessions } = fixture(t);
     cfg.webSearch = { ...cfg.webSearch, enabled: true, provider: 'deepseek',
       deepseek: { ...cfg.webSearch.deepseek, baseUrl: 'https://search.invalid', apiKey: 'mock-key' } };
@@ -478,110 +376,7 @@ describe('Orchestrator', () => {
     assert.equal(logs.length, 4);
   });
 
-  it('子代理沿用人格查询的会话可见性，无法以索引读取私聊证据', async (t) => {
-    const { runner, cfg, append, store } = fixture(t);
-    cfg.subagent = { enabled: true }; cfg.personalityMemory = { enabled: true, allowPrivate: true };
-    runner.personalityMemory = new PersonalityMemory({ dataDir: fs.mkdtempSync(path.join(root, 'subagent-private-')), getConfig: () => cfg });
-    const quote = '仅私聊可见的隐藏偏好';
-    const source = store.appendSelf('private:42', { text: quote, ts: Date.now() });
-    const saved = await runner.personalityMemory.capture({ chatKey: 'private:42', persona: resolvePersona(cfg, 'group:1'), store,
-      args: { kind: 'preference', topic: '隐私', content: quote, evidence: [{ messageId: source.id, quote }] },
-      review: async () => ({ supported: true, topic: '隐私', matchId: '', conflictIds: [] }) });
-    cfg.memory.visibility = { mode: 'perChat' };
-    let main = 0, child = 0;
-    globalThis.fetch = async (_url, options) => {
-      const body = JSON.parse(options.body);
-      assert.doesNotMatch(JSON.stringify(body.messages), new RegExp(quote));
-      if (body.messages[0].content.startsWith('你是受限资料检索子代理')) {
-        child++;
-        if (child === 2) {
-          assert.match(body.messages.at(-1).content, /不可见/);
-          return Response.json({ choices: [{ message: { content: '没有可见资料' } }], usage: { total_tokens: 10 } });
-        }
-        return Response.json({ choices: [{ message: { tool_calls: [{ id: 'lookup', type: 'function', function: {
-          name: 'personality_lookup', arguments: JSON.stringify({ id: saved.id })
-        } }] } }], usage: { total_tokens: 10 } });
-      }
-      main++;
-      return Response.json({ choices: [{ message: { tool_calls: [{ id: `main-${main}`, type: 'function', function: {
-        name: main === 1 ? 'delegate_research' : 'finish', arguments: JSON.stringify(main === 1
-          ? { task: '查此索引', context: saved.id } : { summary: '没有资料' })
-      } }] } }], usage: { total_tokens: 10 } });
-    };
-    append(1); await runner.wake('group:1');
-    assert.equal(child, 2);
-  });
-
-  it('海马在真实回合跨会话注入，finish写摘要；禁用后撤回工具且故障不阻断消息', async (t) => {
-    const { runner, cfg, memory, append, store } = fixture(t);
-    const role = resolvePersona(cfg, 'group:1');
-    memory.hippocampus = new Hippocampus({ dataDir: fs.mkdtempSync(path.join(root, 'hippocampus-')), getConfig: () => cfg });
-    memory.hippocampus.capture({ chatKey: 'group:99', persona: role,
-      session: { id: 'other-chat', episodeSummary: '昨天和甲一起讨论过服务器' },
-      triggerEntries: [{ eventKind: 'message', senderId: '42', senderName: '甲', text: '讨论服务器' }] });
-    let body;
-    globalThis.fetch = async (_url, options) => {
-      body = JSON.parse(options.body);
-      return Response.json({ choices: [{ message: { tool_calls: [{ id: 'done', type: 'function', function: {
-        name: 'finish', arguments: JSON.stringify({ summary: '结束', episodeSummary: '甲今天来问服务器进展' })
-      } }] } }], usage: { total_tokens: 10 } });
-    };
-    append(1);
-    await runner.wake('group:1');
-    assert.match(JSON.stringify(body.messages), /和甲一起讨论过服务器/);
-    assert.ok(body.tools.some((t) => t.function.name === 'hippocampus_lookup'));
-    assert.ok(!body.tools.some((t) => t.function.name === 'memory_append'));
-    assert.ok(memory.hippocampus.episodes().some((r) => r.chat === 'group:1' && r.summary === '甲今天来问服务器进展'));
-    cfg.memory.hippocampusEnabled = false;
-    append(2);
-    await runner.wake('group:1');
-    assert.ok(!body.tools.some((t) => t.function.name === 'hippocampus_lookup'));
-    assert.doesNotMatch(JSON.stringify(body.messages), /【海马：/);
-    cfg.memory.hippocampusEnabled = true;
-    memory.hippocampus.prompt = () => { throw new Error('broken hippocampus'); };
-    append(3);
-    await runner.wake('group:1');
-    assert.equal(store.findByMid('group:1', '3').state, 'acked');
-  });
-
-  it('人格记忆在真实回合中注入并提供采集工具，关闭后撤回；模块故障不阻断聊天', async (t) => {
-    const { runner, cfg, store, append } = fixture(t);
-    cfg.personalityMemory.enabled = true;
-    runner.personalityMemory = new PersonalityMemory({ dataDir: fs.mkdtempSync(path.join(root, 'personality-')), getConfig: () => cfg });
-    const source = store.appendSelf('group:1', { text: '我更喜欢绿茶', ts: Date.now() });
-    let body;
-    let calls = 0;
-    globalThis.fetch = async (_url, options) => {
-      const request = JSON.parse(options.body);
-      if (request.messages[0].content.includes('你是人格成长证据核验器')) {
-        return Response.json({ choices: [{ message: { content: '{"supported":true,"topic":"饮品","matchId":"","conflictIds":[]}' } }], usage: { total_tokens: 10 } });
-      }
-      body = request;
-      calls++;
-      const tools = calls === 1 ? [{ id: 'capture', type: 'function', function: { name: 'remember_personality', arguments: JSON.stringify({
-        kind: 'preference', topic: '饮品', content: '我更喜欢绿茶', evidence: [{ localMessageId: source.id, quote: '我更喜欢绿茶' }]
-      }) } }] : [];
-      tools.push({ id: `done-${calls}`, type: 'function', function: { name: 'finish', arguments: JSON.stringify({ summary: '已处理本轮消息' }) } });
-      return Response.json({ choices: [{ message: { tool_calls: tools } }], usage: { total_tokens: 10 } });
-    };
-    append(1);
-    await runner.wake('group:1');
-    assert.ok(body.tools.some((tool) => tool.function.name === 'remember_personality'));
-    assert.match(JSON.stringify(body.messages), /人格成长索引/);
-    assert.equal(runner.personalityMemory.list().length, 1);
-    cfg.personalityMemory.enabled = false;
-    append(2);
-    await runner.wake('group:1');
-    assert.equal(body.tools.some((tool) => tool.function.name === 'remember_personality'), false);
-    assert.doesNotMatch(JSON.stringify(body.messages), /【人格成长索引】/);
-    cfg.personalityMemory.enabled = true;
-    runner.personalityMemory.prompt = () => { throw new Error('broken personality database'); };
-    append(3);
-    await runner.wake('group:1');
-    assert.equal(store.findByMid('group:1', '3').state, 'acked');
-  });
-
-  it('非管理员私聊正常回复和明确提醒照常，不自动补话、不暴露自安排工具；旧计划取消', async (t) => {
+        it('非管理员私聊正常回复和明确提醒照常，不自动补话、不暴露自安排工具；旧计划取消', async (t) => {
     const { runner, cfg, store } = fixture(t, { reminders: new ReminderStore(path.join(root, 'quiet-private-reminders.json')) });
     cfg.admin.ownerUin = '900001'; cfg.allow.private = ['777777', '900001'];
     cfg.proactive.privateEnabled = true; cfg.proactive.followUpEnabled = true;
@@ -935,47 +730,7 @@ describe('Orchestrator', () => {
     assert.match(session.finishReason, /取消/); assert.equal(incidents.length, 0);
   });
 
-  it('commits an explicit finish handoff after a successful batch', async (t) => {
-    const { runner, store, handoffs, append } = fixture(t);
-    append(1);
-    globalThis.fetch = async () => Response.json({
-      choices: [{
-        message: {
-          tool_calls: [{
-            id: 'finish-1',
-            type: 'function',
-            function: {
-              name: 'finish',
-              arguments: JSON.stringify({
-                summary: '已经确认第一项',
-                topic: '继续排查',
-                hypotheses: ['第二项可能异常'],
-                evidence: ['第一项检查结果正常'],
-                facts: ['第一项正常'],
-                rejectedDirections: ['不是第一项导致'],
-                openQuestions: ['第二项是否正常'],
-                nextStep: '等待下一条结果'
-              })
-            }
-          }]
-        }
-      }],
-      usage: { total_tokens: 10 }
-    });
-
-    await runner.wake('group:1');
-
-    assert.equal(store.findByMid('group:1', 1).read, true);
-    assert.equal(handoffs.length, 1);
-    assert.equal(handoffs[0].state.topic, '继续排查');
-    assert.deepEqual(handoffs[0].state.hypotheses, ['第二项可能异常']);
-    assert.deepEqual(handoffs[0].state.rejectedDirections, ['不是第一项导致']);
-    assert.deepEqual(handoffs[0].state.openQuestions, ['第二项是否正常']);
-    assert.deepEqual(handoffs[0].meta.participantIds, ['42']);
-    assert.ok(handoffs[0].meta.sourceSessionId);
-  });
-
-  it('finish 排在 send_message 前面时也要先发消息再收尾（issue #58 复审）', async (t) => {
+    it('finish 排在 send_message 前面时也要先发消息再收尾（issue #58 复审）', async (t) => {
     const sent = [];
     const sender = {
       sendTextBatch: async (_chatKey, messages) => {
@@ -983,7 +738,7 @@ describe('Orchestrator', () => {
         return { sent: messages.map((text, i) => ({ text, at: Date.now(), messageId: i + 1 })), failed: [] };
       }
     };
-    const { runner, handoffs, append } = fixture(t, { sender });
+    const { runner, sessions, append } = fixture(t, { sender });
     append(1);
     let calls = 0;
     globalThis.fetch = async () => {
@@ -1004,8 +759,7 @@ describe('Orchestrator', () => {
     await runner.wake('group:1');
     assert.deepEqual(sent, ['你好'], 'finish 必须被排到最后，前面的 send_message 不能丢');
     assert.equal(calls, 1, '不需要为了补发再走一轮');
-    assert.equal(handoffs.length, 1);
-    assert.equal(handoffs[0].state.summary, '收尾');
+    assert.equal(sessions.get(sessions.listSummaries(1)[0].id).finishReason, '收尾');
   });
 
   it('部分发送失败时 finish 也必须被挡住（issue #58 复审）', async (t) => {
@@ -1015,7 +769,7 @@ describe('Orchestrator', () => {
         failed: [{ index: messages.length, text: '失败的一条', error: '模拟失败' }]
       })
     };
-    const { runner, handoffs, append } = fixture(t, { sender });
+    const { runner, sessions, append } = fixture(t, { sender });
     append(1);
     let calls = 0;
     globalThis.fetch = async () => {
@@ -1031,13 +785,12 @@ describe('Orchestrator', () => {
 
     await runner.wake('group:1');
     assert.equal(calls, 2, '部分发送失败也要让模型再走一轮补发，finish 不能提前提交');
-    assert.equal(handoffs.length, 1);
-    assert.equal(handoffs[0].state.summary, '第二条');
+    assert.equal(sessions.get(sessions.listSummaries(1)[0].id).finishReason, '第二条');
   });
 
   it('同批前置发送失败时不允许 finish 提交（issue #58）', async (t) => {
     const failingSender = { sendTextBatch: async () => { throw new Error('send failed'); } };
-    const { runner, handoffs, append } = fixture(t, { sender: failingSender });
+    const { runner, sessions, append } = fixture(t, { sender: failingSender });
     append(1);
     let calls = 0;
     globalThis.fetch = async () => {
@@ -1053,93 +806,10 @@ describe('Orchestrator', () => {
 
     await runner.wake('group:1');
     assert.equal(calls, 2, '失败批次里的 finish 必须被挡住，让模型再走一轮');
-    assert.equal(handoffs.length, 1);
-    assert.equal(handoffs[0].state.summary, '第二条', '只有第二轮（没有前置失败）的 finish 能提交');
+    assert.equal(sessions.get(sessions.listSummaries(1)[0].id).finishReason, '第二条');
   });
 
-  it('creates a conservative handoff when a successful reply ends without finish', async (t) => {
-    const { runner, handoffs, append } = fixture(t);
-    append(1);
-    let calls = 0;
-    globalThis.fetch = async () => {
-      calls += 1;
-      if (calls === 1) {
-        return Response.json({
-          choices: [{
-            message: {
-              tool_calls: [{
-                id: 'send-1',
-                type: 'function',
-                function: {
-                  name: 'send_message',
-                  arguments: JSON.stringify({ messages: ['请继续发结果'] })
-                }
-              }]
-            }
-          }],
-          usage: { total_tokens: 10 }
-        });
-      }
-      return Response.json({
-        choices: [{ message: { content: 'done' } }],
-        usage: { total_tokens: 10 }
-      });
-    };
-
-    await runner.wake('group:1');
-
-    assert.equal(handoffs.length, 1);
-    assert.match(handoffs[0].state.summary, /本轮收到/);
-    assert.match(handoffs[0].state.summary, /请继续发结果/);
-  });
-
-  it('injects the previous run handoff into the next stateless session', async (t) => {
-    const { runner, append } = fixture(t);
-    const requests = [];
-    globalThis.fetch = async (_url, options) => {
-      const body = JSON.parse(options.body);
-      requests.push(body);
-      if (requests.length === 1) {
-        return Response.json({
-          choices: [{
-            message: {
-              tool_calls: [{
-                id: 'finish-1',
-                type: 'function',
-                function: {
-                  name: 'finish',
-                  arguments: JSON.stringify({
-                    summary: '第一轮确认了连接正常',
-                    topic: '继续检查附件',
-                    openQuestions: ['附件是否成功落盘'],
-                    nextStep: '等待第二轮结果'
-                  })
-                }
-              }]
-            }
-          }],
-          usage: { total_tokens: 10 }
-        });
-      }
-      return Response.json({
-        choices: [{ message: { content: 'done' } }],
-        usage: { total_tokens: 10 }
-      });
-    };
-
-    append(1);
-    await runner.wake('group:1');
-    append(2);
-    await runner.wake('group:1');
-
-    assert.equal(requests.length, 2);
-    const secondPrompt = String(requests[1].messages?.[1]?.content || '');
-    assert.match(secondPrompt, /【上次会话交接】/);
-    assert.match(secondPrompt, /继续检查附件/);
-    assert.match(secondPrompt, /第一轮确认了连接正常/);
-  });
-
-  it('passes provider reasoning content into the next tool round', async (t) => {
+      it('passes provider reasoning content into the next tool round', async (t) => {
     const { runner, append } = fixture(t);
     const requests = [];
     globalThis.fetch = async (_url, options) => {
@@ -1183,99 +853,7 @@ describe('Orchestrator', () => {
     assert.ok(session.inputPayloadChars > 0);
   });
 
-  for (const broken of [false, true]) it(`人物查询${broken ? '真实数据库故障仍告警' : '无可见记录不进入异常告警，模型可继续处理'}`, async (t) => {
-    const { cfg, runner, append } = fixture(t);
-    cfg.identityPilot.enabled = true;
-    runner.getIdentityPilot = () => ({ active: true, lookupPerson: () => {
-      if (broken) throw new Error('database disk image is malformed');
-      return null;
-    } });
-    const incidents = [];
-    runner.getIncidentPilot = () => ({ capture: (...args) => incidents.push(args) });
-    let calls = 0;
-    globalThis.fetch = async (_url, options) => {
-      if (calls++) {
-        const body = JSON.parse(options.body);
-        assert.match(body.messages.find((m) => m.name === 'person_memory_lookup').content,
-          broken ? /database disk image/ : /没有可查询的身份记录/);
-        return Response.json({ choices: [{ message: { content: '已处理' } }], usage: { total_tokens: 10 } });
-      }
-      return Response.json({ choices: [{ message: { tool_calls: [{ id: 'person-error', type: 'function', function: {
-        name: 'person_memory_lookup', arguments: '{"userId":"12345"}'
-      } }] } }], usage: { total_tokens: 10 } });
-    };
-    append(1, '查一下人物'); await runner.wake('group:1');
-    assert.equal(calls, 2);
-    assert.equal(incidents.length, broken ? 1 : 0);
-  });
-
-  it('exposes and executes the unified person lookup only while the pilot is active', async (t) => {
-    const { cfg, runner, append } = fixture(t);
-    cfg.identityPilot.enabled = true;
-    const lookups = [];
-    runner.getIdentityPilot = () => ({
-      active: true,
-      lookupPerson: (userId, options) => {
-        lookups.push({ userId, ...options });
-        return {
-          userId,
-          primaryName: '成员42',
-          aliases: ['成员42', '旧昵称'],
-          isFriend: true,
-          messageCount: 80,
-          chatCount: 2,
-          currentChatMessageCount: 50,
-          currentContextMemories: [{ content: '喜欢讨论架构', observedAt: 1 }],
-          otherContextMemoryCount: 1,
-          safeProfile: {}
-        };
-      }
-    });
-    const requests = [];
-    globalThis.fetch = async (_url, options) => {
-      const body = JSON.parse(options.body);
-      requests.push(body);
-      if (requests.length === 1) {
-        assert.ok(body.tools.some((tool) =>
-          tool.function.name === 'person_memory_lookup'));
-        assert.match(body.messages[0].content, /person_memory_lookup/);
-        return Response.json({
-          choices: [{
-            message: {
-              tool_calls: [{
-                id: 'person-1',
-                type: 'function',
-                function: {
-                  name: 'person_memory_lookup',
-                  arguments: JSON.stringify({ userId: '42' })
-                }
-              }]
-            }
-          }],
-          usage: { prompt_tokens: 100, total_tokens: 110 }
-        });
-      }
-      const toolResult = body.messages.find((message) =>
-        message.role === 'tool' && message.name === 'person_memory_lookup');
-      assert.match(String(toolResult?.content || ''), /喜欢讨论架构/);
-      assert.match(String(toolResult?.content || ''), /"chatCount": 2/);
-      return Response.json({
-        choices: [{ message: { content: 'done' } }],
-        usage: { prompt_tokens: 120, total_tokens: 130 }
-      });
-    };
-
-    append(1, '你还记得我吗', '42');
-    await runner.wake('group:1');
-
-    assert.equal(requests.length, 2);
-    assert.deepEqual(lookups, [{ userId: '42', chatKey: 'group:1' }]);
-    const session = runner.sessions.get(runner.sessions.listSummaries(1)[0].id);
-    assert.ok(session.messages.some((message) =>
-      message.toolCall?.name === 'person_memory_lookup'));
-  });
-
-  it('friend proposal retirement keeps tool and prompt section out of every mode', async (t) => {
+    it('friend proposal retirement keeps tool and prompt section out of every mode', async (t) => {
     const { cfg, runner, append } = fixture(t);
     // 存量配置里最"想复活"的形态：enabled:true + mode:'prompt'。整体退役后两个开关都不再生效，
     // 提案工具与提示词里的好友候选段都不允许出现（docs/KNOWN-ISSUES.md 2026-09-25）。
@@ -1923,7 +1501,6 @@ describe('Orchestrator', () => {
     const thread = store.getConversationThread('group:1');
     assert.ok(thread);
     assert.deepEqual(thread.participantIds, ['42']);
-    assert.ok(store.latestThreadCheckpoint('group:1'));
 
     cfg.store.contextTier = 1;
     cfg.store.randomPercent = 0;
@@ -2063,14 +1640,11 @@ describe('Orchestrator', () => {
     );
   });
 
-  it('生命周期连续三次只带最新记忆快照，历史发言和工具结果不丢', async (t) => {
-    const { cfg, runner, store, memory, append, sessions } = fixture(t);
+  it('生命周期连续三次保留历史发言和工具结果', async (t) => {
+    const { cfg, runner, store, append } = fixture(t);
     cfg.conversation.mode = 'lifecycle';
     cfg.humanize.enabled = false;
     let version = 1;
-    memory.formatIndexForPrompt = () => `【在场人物的长期印象索引】印象快照版本${version}`;
-    memory.hippocampus = { prompt: () => `【海马：今日与昨日的共同经历】海马快照版本${version}`,
-      toolDefs: () => [], capture: () => {} };
     const requests = [];
     globalThis.fetch = async (_url, options) => {
       requests.push(JSON.parse(options.body));
@@ -2083,19 +1657,13 @@ describe('Orchestrator', () => {
       await runner.wake('group:1');
       const request = requests.at(-1);
       const users = request.messages.filter((m) => m.role === 'user').map((m) => m.content).join('\n');
-      assert.equal(users.match(/【海马：今日与昨日的共同经历】/g)?.length, 1);
-      assert.equal(users.match(/【在场人物的长期印象索引】/g)?.length, 1);
-      assert.match(users, new RegExp(`海马快照版本${version}`));
       for (let previous = 1; previous < version; previous++) {
-        assert.ok(!users.includes(`海马快照版本${previous}`));
         assert.match(users, new RegExp(`真实聊天第${previous}条`));
       }
       const thread = store.getConversationThread('group:1');
       const turns = store.getThreadTurns(thread.threadId);
       assert.ok(turns.some((m) => m.role === 'tool'), '保留真实工具结果');
       assert.doesNotMatch(JSON.stringify(turns), /海马快照版本|印象快照版本/);
-      const session = sessions.get(sessions.listSummaries(1)[0].id);
-      assert.match(session.userPrompt, new RegExp(`海马快照版本${version}`), '审计显示实际注入快照');
     }
   });
 
@@ -2145,7 +1713,7 @@ describe('Orchestrator', () => {
     assert.notEqual(secondThread.threadId, firstThread.threadId);
     assert.equal(secondThread.promptTokens, 15000);
     assert.equal(requests[1].messages.length, 2, '换代后的请求不应携带旧 provider transcript');
-    assert.match(requests[1].messages[1].content, /上次生命周期检查点/);
+    assert.doesNotMatch(requests[1].messages.at(-1).content, /上次生命周期检查点/);
     const latest = sessions.get(sessions.listSummaries(1)[0].id);
     assert.equal(latest.contextRollover.reason, 'input-token-budget');
     assert.equal(latest.contextRollover.promptTokens, 32000);
@@ -2258,41 +1826,9 @@ describe('Orchestrator', () => {
     const thread = store.getConversationThread('group:1');
     assert.equal(thread.state, 'active');
     assert.ok(thread.idleDeadline - thread.updatedAt >= 19 * 60000);
-    assert.equal(store.latestThreadCheckpoint('group:1').state.nextStep, '等待日志');
   });
 
-  it('clears handoff memory without closing a listening lifecycle', async (t) => {
-    const { cfg, runner, store, memory, append } = fixture(t);
-    cfg.conversation.mode = 'lifecycle';
-    memory.setHandoff('group:1', { topic: '旧话题', summary: '应当清除' });
-    globalThis.fetch = async () => Response.json({
-      choices: [{
-        message: {
-          tool_calls: [{
-            id: 'finish-clear-memory',
-            type: 'function',
-            function: {
-              name: 'finish',
-              arguments: JSON.stringify({
-                summary: '旧话题结束，但继续监听新消息',
-                threadDisposition: 'listening',
-                clearHandoff: true
-              })
-            }
-          }]
-        }
-      }],
-      usage: { total_tokens: 10 }
-    });
-
-    append(1, '@bot 换个话题', '42');
-    await runner.wake('group:1');
-
-    assert.equal(memory.getHandoff('group:1'), null);
-    assert.equal(store.getConversationThread('group:1')?.state, 'listening');
-  });
-
-  it('keeps the lifecycle thread id on the Session that closes it', async (t) => {
+    it('keeps the lifecycle thread id on the Session that closes it', async (t) => {
     const { cfg, runner, store, append } = fixture(t);
     cfg.conversation.mode = 'lifecycle';
     let calls = 0;

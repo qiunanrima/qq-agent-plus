@@ -54,7 +54,6 @@ function fixture(t, { group = false, maxRounds = 3, guard = true, stickers = fal
   cfg.sticker.enabled = stickers;
   // 动作策略（表情冷却）只在 humanize 开启时生效
   cfg.humanize.enabled = stickers;
-  cfg.memory.consolidateEnabled = false;
   cfg.conversation.replyGuardEnabled = guard;
   cfg.wakeDelayMs = 30;
   cfg.wakeDelayMinMs = 30;

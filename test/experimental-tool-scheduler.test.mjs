@@ -159,7 +159,7 @@ test('parallel read concurrency respects configured limit', async () => {
   const calls = [
     call('a', 'search_web'),
     call('b', 'fetch_url'),
-    call('c', 'memory_query')
+    call('c', 'knowledge_search')
   ];
   let active = 0;
   let peak = 0;

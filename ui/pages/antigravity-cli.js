@@ -8,7 +8,7 @@ function renderAntigravitySection(c = {}) {
   const a = c.antigravityCli || {};
   const field = (key, label, value, type = 'text', extra = '') => `<div class="field"><label for="agy-${key}">${label}</label><input id="agy-${key}" type="${type}" value="${esc(String(value))}" ${extra}></div>`;
   return `<h3>Antigravity CLI</h3>
-    <p>接管普通文字聊天；角色卡、记忆、工具权限和 QQ 发送由 QQ Agent 管理。辅助请求及专用模型覆盖仍走原 API。</p>
+    <p>接管普通文字聊天；角色卡、工具权限和 QQ 发送由 QQ Agent 管理。辅助请求及专用模型覆盖仍走原 API。</p>
     <p class="hint">辅助 API 模型：${esc(c.api?.model || '未设置')}。启用 CLI 后仍需保留 API 配置。</p>
     <div class="hint" id="agy-runtime-status">正在读取本机状态…</div>
     <p><button type="button" class="btn" id="agy-toggle">${a.enabled ? '停用 CLI，切回 API' : '启用 CLI 聊天'}</button>

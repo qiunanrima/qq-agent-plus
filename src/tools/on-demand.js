@@ -1,7 +1,7 @@
 import { skillGateMessage } from '../skills/registry.js';
 
 export const ON_DEMAND_TOOL_GROUPS = {
-  account: ['set_my_signature', 'set_my_status', 'set_my_avatar', 'set_my_profile', 'set_remark', 'set_member_note'],
+  account: ['set_my_signature', 'set_my_status', 'set_my_avatar', 'set_my_profile', 'set_remark'],
   files: ['list_group_files', 'group_file_url', 'send_group_file', 'send_private_file'],
   albums: ['list_group_album', 'like_album_photo', 'comment_album_photo', 'upload_to_group_album'],
   management: ['get_group_profile', 'group_sign', 'set_group_todo', 'set_group_card', 'set_group_ban', 'kick_group_member', 'recall_message', 'set_group_admin', 'get_group_member_list']

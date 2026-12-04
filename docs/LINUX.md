@@ -330,7 +330,7 @@ over plain HTTP to a host you do not control.
 
 The top selector changes observe/active mode. Observe stores messages but makes
 no automatic model calls and blocks text, stickers, pokes and test sends.
-Explicit administrator actions such as model testing or memory consolidation
+Explicit administrator actions such as model testing
 may still use the API. Activation skips the observe backlog by default.
 
 The console Token can be rotated under **Settings → System（系统） → Console Security（控制台安全）**.
@@ -424,8 +424,8 @@ intentionally skip unmatched messages before calling the model.
 ## Daily Qzone Moments
 
 The optional daily-moments scheduler runs on an `Asia/Shanghai` wall-clock time.
-It builds an internal summary from each eligible group's messages, member memory
-and handoff state. The model may use a restricted search/fetch tool loop, inspect
+It builds an internal summary from each eligible group's messages.
+The model may use a restricted search/fetch tool loop, inspect
 recent group images or saved stickers, and then explicitly choose `publish` or
 `skip`. Qzone writes use SnowLuma's `send_qzone_msg` action; text and image
 publishing requires SnowLuma `1.14.15-node` or newer.
@@ -477,10 +477,6 @@ retried automatically. Details are in
 - `store.batchLimit=100`, `store.batchMaxChars=32000`.
 - History <=300 messages and <=24000 characters; each message excerpt <=2000 characters.
 - Full messages remain on disk and can be inspected via detail/history tools.
-- Member memory is limited to related members and <=6000 prompt characters.
-- Per-chat handoff state stores confirmed facts, decisions, open questions, the
-  next step and last actual reply. It expires after 24 hours by default, is
-  capped at 4000 prompt characters, and can be edited or cleared in Memory.
 - API request timeout defaults to 60 seconds including the response body.
 - Run deadline defaults to 180 seconds, at most 12 rounds and 160000 cumulative tokens.
 - Before each additional tool round, the next input is estimated from the preceding
@@ -494,8 +490,8 @@ retried automatically. Details are in
   timestamp, prompt tokens, cached prompt tokens and completion tokens. Calendar-day
   ranges use `Asia/Shanghai` regardless of the Linux host timezone.
 
-Legacy and threaded Agent Sessions use bounded reconstructed context plus the
-structured handoff. Lifecycle mode additionally carries the active thread's
+Legacy and threaded Agent Sessions use bounded context from archived messages.
+Lifecycle mode additionally carries the active thread's
 provider transcript, including tool traces and provider-returned
 `reasoning_content`, into later runs with the same `threadId`. The console exposes
 the injected transcript, latest complete model request and per-round provider
@@ -519,7 +515,7 @@ following day. Empty custom windows mean no active hours.
 
 Inactive inputs are recorded as acknowledged history, not queued for catch-up.
 Normal conversations retain their legacy/threaded/lifecycle policy during active
-hours. Model requests and retries, memory consolidation, token-producing search,
+hours. Model requests and retries, token-producing search,
 vision/model probes and sends are gated before dispatch. In-flight requests are
 aborted at the closing boundary or a configuration change; upstream processing
 already accepted by a provider can still incur charges. Unknown deliveries retain
@@ -532,7 +528,7 @@ Settings -> Time Control. Status is available at `/api/time-control/status`.
 ## Data And Backup
 
 The data directory contains `config.json` with mode 0600, `messages.sqlite` plus
-WAL/SHM, member memory files, per-chat `memory/*/_handoff.json`,
+WAL/SHM, retained legacy data files,
 `daily-moments.json`, `sessions/` and sticker metadata. systemd uses UMask=0077.
 Legacy `messages/group_123.json` files migrate once transactionally and are left
 unchanged. Corrupt archives abort migration rather than being treated as empty.

@@ -3,9 +3,6 @@
 import { getConfig } from '../core/config.js';
 import { skillGateMessage } from '../skills/registry.js';
 import {
-  recordMultimodalToolResult
-} from '../pilots/experimental-multimodal-context-core.js';
-import {
   annotateExperimentalToolSchemas,
   experimentalBatchKey,
   experimentalToolSchedulerConfig,
@@ -90,46 +87,32 @@ function runtimeBatch(defs, ctx, settings) {
   return batch;
 }
 
+/**
+ * 实验关闭：直接进入旧 executeTool，连批次解析都不做。
+ * 实验开启：宿主依旧逐个 await 本函数；仅连续只读工具会被后台并行预启动。
+ */
 function safeToolArgs(raw) {
   if (raw && typeof raw === 'object') return raw;
   try { return JSON.parse(String(raw ?? '{}')); } catch { return {}; }
 }
 
-function observeMultimodalResult(ctx, name, argsJson, result, cfg) {
-  if (cfg?.multimodalContextPilot?.enabled !== true) return result;
-  return recordMultimodalToolResult(
-    ctx?.session,
-    name,
-    safeToolArgs(argsJson),
-    result,
-    cfg
-  );
-}
-
-/**
- * 实验关闭：直接进入旧 executeTool，连批次解析都不做。
- * 实验开启：宿主依旧逐个 await 本函数；仅连续只读工具会被后台并行预启动。
- */
 export async function executeTool(defs, ctx, name, argsJson) {
   const cfg = getConfig();
   const settings = experimentalToolSchedulerConfig(cfg);
   if (!settings.enabled) {
-    const result = await coreExecuteTool(defs, ctx, name, argsJson);
-    return observeMultimodalResult(ctx, name, argsJson, result, cfg);
+    return coreExecuteTool(defs, ctx, name, argsJson);
   }
 
   const batch = runtimeBatch(defs, ctx, settings);
   if (!batch) {
-    const result = await coreExecuteTool(defs, ctx, name, argsJson);
-    return observeMultimodalResult(ctx, name, argsJson, result, cfg);
+    return coreExecuteTool(defs, ctx, name, argsJson);
   }
 
   const scheduled = await batch.next(name, argsJson);
   if (!scheduled.handled) {
     // Session 审计结构与宿主调用顺序出现任何不一致时，宁可退回旧串行路径。
-    const result = await coreExecuteTool(defs, ctx, name, argsJson);
-    return observeMultimodalResult(ctx, name, argsJson, result, cfg);
+    return coreExecuteTool(defs, ctx, name, argsJson);
   }
   schedulerMetrics(ctx?.session, batch, settings);
-  return observeMultimodalResult(ctx, name, argsJson, scheduled.result, cfg);
+  return scheduled.result;
 }

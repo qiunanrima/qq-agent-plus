@@ -30,7 +30,6 @@ it('预算线卡在最小值 + 满历史时，第一轮仍然要真的调用一�
   cfg.api.maxRunTokens = 20000;      // 允许的最小值
   cfg.store.allCount = 300;          // 读满历史，把估算顶上去
   cfg.sticker.enabled = false;
-  cfg.memory.consolidateEnabled = false;
   setRuntimeConfig(cfg);
 
   const store = new ChatStore(0, { dataDir: dir });

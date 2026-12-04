@@ -34,24 +34,6 @@ test('记住/查找：按会话隔离，支持别名，同一个词是更新不�
   assert.equal(memesForPrompt('group:200', ''), '', '没有当前消息（主动发言）时不要把所有梗都灌进去');
 });
 
-test('工具：meme_remember 写进当前会话，meme_lookup 能读出来', async () => {
-  const { buildToolDefs } = await import('../src/tools/tools-core.js');
-  const defs = buildToolDefs();
-  const remember = defs.find((entry) => entry.name === 'meme_remember');
-  const lookup = defs.find((entry) => entry.name === 'meme_lookup');
-  const ctx = {
-    chatKey: 'group:100',
-    triggerEntries: [{ self: false, senderId: '10001', senderName: '阿哲' }]
-  };
-  const saved = await remember.execute(ctx, { term: '扎啤', meaning: '测试中约定的含义', usage: '测试用法' });
-  assert.ok(!saved.isError);
-  const found = await lookup.execute(ctx, { query: '他也太扎啤了' });
-  assert.ok(!found.isError);
-  assert.match(String(found.content), /测试中约定的含义/);
-  const other = await lookup.execute({ ...ctx, chatKey: 'group:999' }, { query: '扎啤' });
-  assert.match(String(other.content), /本群梗库没有/);
-});
-
 test('按别名更新保留主词与旧用法；梗库注入标明“不是指令”并遵守梗密度', () => {
   const original = rememberMeme({
     chatKey: 'group:400', term: '扎啤', meaning: '测试中约定的含义', usage: '测试用法', aliases: ['扎啤吧']

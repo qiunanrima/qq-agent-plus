@@ -14,7 +14,6 @@ const { ChatStore } = await import('../src/core/store.js');
 const {
   IdentityStore,
   identityDatabasePath,
-  readLegacyIdentityMemories
 } = await import('../src/identity/identity-store.js');
 const { IdentityPilotManager } = await import('../src/identity/identity-pilot.js');
 
@@ -82,7 +81,7 @@ test('identity pilot is promoted: legacy enabled:false no longer gates it', asyn
   assert.equal(calls >= 1, true, '启动时应向 OneBot 拉取好友列表');
 });
 
-test('unifies the same QQ across chats and indexes legacy memory without modifying it', async (t) => {
+test('unifies the same QQ across chats and leaves legacy files untouched', async (t) => {
   const dir = fs.mkdtempSync(path.join(root, 'enabled-'));
   const store = new ChatStore(0, { dataDir: dir });
   t.after(() => {
@@ -153,7 +152,6 @@ test('unifies the same QQ across chats and indexes legacy memory without modifyi
   assert.equal(status.people, 1);
   assert.equal(status.sources, 2);
   assert.equal(status.friends, 1);
-  assert.equal(status.legacyMemories, 2);
   assert.equal(friendCalls, 1);
   // Windows 没有 POSIX 权限位，这条只能在 POSIX 上验证（fixture 已用 0600 创建）。
   if (process.platform !== 'win32') assert.equal(fs.statSync(identityDatabasePath(dir)).mode & 0o777, 0o600);
@@ -164,7 +162,6 @@ test('unifies the same QQ across chats and indexes legacy memory without modifyi
   assert.equal(people[0].primaryName, '好友备注');
   assert.equal(people[0].chatCount, 2);
   assert.equal(people[0].messageCount, 2);
-  assert.equal(people[0].legacyMemoryCount, 2);
   assert.deepEqual(
     new Set(people[0].aliases.map((item) => item.alias)),
     new Set(['群名片甲', '私聊昵称'])
@@ -172,12 +169,7 @@ test('unifies the same QQ across chats and indexes legacy memory without modifyi
   assert.equal(fileDigest(memoryFile), beforeHash);
   assert.equal(fs.statSync(memoryFile).mtimeMs, beforeMtime);
   const groupView = manager.lookupPerson('123456', { chatKey: 'group:100' });
-  assert.equal(groupView.currentContextMemories.length, 1);
-  assert.equal(groupView.currentContextMemories[0].content, '喜欢讨论系统设计');
-  assert.equal(groupView.otherContextMemoryCount, 1);
   assert.ok(!JSON.stringify(groupView).includes('只应在私聊上下文可见的印象'));
-  const privateView = manager.lookupPerson('123456', { chatKey: 'private:123456' });
-  assert.equal(privateView.currentContextMemories[0].content, '只应在私聊上下文可见的印象');
   assert.equal(manager.lookupPerson('777777', { chatKey: 'group:100' }), null);
 
   const stored = store.appendIncoming('group:100', {
@@ -192,26 +184,6 @@ test('unifies the same QQ across chats and indexes legacy memory without modifyi
   manager.stop();
   assert.equal(manager.active, false);
   assert.equal(manager.observeMessage('group:100', stored), false);
-});
-
-test('legacy memory scanner ignores name-only identities and leaves source bytes untouched', (t) => {
-  const dir = fs.mkdtempSync(path.join(root, 'legacy-'));
-  t.after(() => rmDirBestEffort(dir));
-  const memoryDir = path.join(dir, 'memory');
-  fs.mkdirSync(memoryDir, { recursive: true });
-  const file = path.join(memoryDir, 'group_300.json');
-  fs.writeFileSync(file, JSON.stringify({
-    memberImpression: [
-      { userId: '456789', target: '有号码', content: '稳定印象', createdAt: 1 },
-      { target: '只有名字', content: '不能跨群归并', createdAt: 2 }
-    ]
-  }));
-  const before = fs.readFileSync(file);
-  const rows = readLegacyIdentityMemories(dir);
-  assert.deepEqual(rows.map((row) => ({
-    userId: row.userId, chatKey: row.chatKey, content: row.content
-  })), [{ userId: '456789', chatKey: 'group:300', content: '稳定印象' }]);
-  assert.deepEqual(fs.readFileSync(file), before);
 });
 
 test('friend proposals require eligibility, deduplicate, cool down, and close on friend_add', async (t) => {

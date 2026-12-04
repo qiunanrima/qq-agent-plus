@@ -457,11 +457,6 @@ function renderPersonaLibrary(c) {
         <button class="btn btn-small" id="persona-expand-btn">全部收起</button>
         <button class="btn btn-small" id="new-persona-btn">＋ 新建自定义卡</button>
         <button class="btn btn-small btn-danger hidden" id="del-persona-btn">删除当前自定义卡</button>
-        <button class="btn btn-small" id="persona-reset-handoff-btn" title="换完人设后点一下：清掉所有群的会话交接与线程状态，避免它继续沿用上一张卡的口癖/自称">换人设后清空交接</button>
-      </div>
-      <div class="hint" style="margin:2px 0 8px" id="persona-reset-handoff-hint">
-        换了角色卡之后，它历史里还留着自己上一张卡的发言和"交接"，容易继续用旧口癖（我们实测换卡一天后仍在喵）。
-        正文/优先级已经写明"以当前卡为准"，点上面那个按钮可以再彻底一点：清空各群的会话交接与线程状态（<strong>不动聊天记录、不动记忆</strong>）。
       </div>
       <div class="persona-grid" id="persona-grid">${renderPersonaGrid(c)}</div>
     </div>
@@ -514,14 +509,14 @@ function renderPersonaSection(c) {
     </div>
     <div class="hint persona-identity-hint">
       <div><strong>机器人名字</strong>：账号名字，<strong>不随角色卡切换</strong>（换卡只换上面的正文）；群里显示的是「群内展示名」或 QQ 群名片。</div>
-      <div><strong>交流策略</strong>：「原版群友」允许装傻、随口应付、不有求必应；「自然可靠」不装傻、说话有据；<strong>「角色卡优先」</strong>只保留安全与工具/记忆机制，语气、口吻、节奏完全交给角色设定 —— 换了几张卡味道还是一样时选它。原版/自然可靠两档里，角色设定写了相反脾气时以角色设定为准；参与度（安静/普通/活跃）在角色卡优先档只决定开口频率，不规定语气。</div>
+      <div><strong>交流策略</strong>：「原版群友」允许装傻、随口应付、不有求必应；「自然可靠」不装傻、说话有据；<strong>「角色卡优先」</strong>只保留安全与工具机制，语气、口吻、节奏完全交给角色设定 —— 换了几张卡味道还是一样时选它。原版/自然可靠两档里，角色设定写了相反脾气时以角色设定为准；参与度（安静/普通/活跃）在角色卡优先档只决定开口频率，不规定语气。</div>
     </div>
     <div class="field"><label>管理员附加规则（可选；排在安全规则之后 —— 补充角色卡没写到的边界与机制）</label>
       <div class="pd-tags" id="persona-rule-chips">
         ${PERSONA_RULE_EXAMPLES.map((rule) => `<button type="button" class="pd-tag rule-chip" data-rule="${esc(rule)}">＋ ${esc(rule)}</button>`).join('')}
       </div>
       <textarea id="cfg-customrules" class="persona-role-text" style="min-height:100px" placeholder="例如：别装傻、别反问，不接话就安静；称呼固定用「老板」；被怼只淡淡带过">${esc(c.persona.customRules || '')}</textarea>
-      <div class="hint">优先级：安全规则始终最高。其余按「交流策略」：原版群友 / 自然可靠下是 这里 &gt; 角色设定 &gt; 平台默认风格；角色卡优先下是 工具/记忆等机制 &gt; 这里 &gt; 角色设定（没有平台默认风格）。角色的口吻/称呼/脾气写在「角色设定」里就行。上面几个例子点一下就加进去，可以再改。</div></div>
+      <div class="hint">优先级：安全规则始终最高。其余按「交流策略」：原版群友 / 自然可靠下是 这里 &gt; 角色设定 &gt; 平台默认风格；角色卡优先下是 工具规则 &gt; 这里 &gt; 角色设定（没有平台默认风格）。角色的口吻/称呼/脾气写在「角色设定」里就行。上面几个例子点一下就加进去，可以再改。</div></div>
     ${renderPersonaBackground(c)}
     ${renderPersonaPerChat(c)}
     <div class="hint">改完记得点页面最下面那条<strong>「保存设置」</strong>（一直悬在底部）——它保存的就是这一页的人设。</div>`;
@@ -542,8 +537,7 @@ function renderPersonaPerChat(c) {
   const labelOf = (key) => (key.startsWith('group:') ? `群 ${key.slice(6)}` : `私聊 ${key.slice(8)}`);
   return `
     <h3 id="persona-per-chat">按群人设</h3>
-    <div class="hint">每个群 / 私聊可以单独选一张卡；不选 = 跟随上面的全局人设。<b>人物记忆是全局的</b>——
-      同一个群友在不同群共用一份印象，只是当前用哪套口吻不同。想给新的群设置，先在「聊天白名单」里加上它。</div>
+    <div class="hint">每个群 / 私聊可以单独选一张卡；不选则使用全局人设。为新群设置人设前，先将它加入聊天白名单。</div>
     <div class="per-chat-list">
       ${rows.length ? rows.map((key) => `
         <div class="per-chat-row" data-per-chat="${esc(key)}">

@@ -13,7 +13,7 @@ test('默认场景规则控制在900字符，保留搜索和图片链接关键�
   const text = scene(structuredClone(DEFAULT_CONFIG));
   assert.ok(text.length <= 900, `场景规则过长：${text.length}`);
   for (const value of ['search_web', 'fetch_url', '不声称已读全文',
-    '图片直链', 'get_message_images', 'read_forward', 'meme=true', 'meme_lookup', 'meme_remember']) {
+    '图片直链', 'get_message_images', 'read_forward', 'meme=true', 'meme_lookup']) {
     assert.ok(text.includes(value), value);
   }
   assert.match(text, /按实际需要选择/);

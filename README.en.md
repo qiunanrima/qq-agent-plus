@@ -4,7 +4,7 @@
 
 # QQ Agent Plus
 
-A QQ group-chat agent for Linux servers, with split-bubble replies, sticker support, long-term memory and a built-in operations CLI.
+A QQ group-chat agent for Linux servers, with split-bubble replies, sticker support and a built-in operations CLI.
 
 [![CI](https://github.com/sakurawwwxh/qq-agent-plus/actions/workflows/ci.yml/badge.svg)](https://github.com/sakurawwwxh/qq-agent-plus/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/license-MIT-3da639.svg)](LICENSE)
@@ -104,20 +104,13 @@ mode and its resolution are recorded in [CHANGES](docs/CHANGES.md).
   video digest, comment analysis. The Skills page also has a Market sub-tab: it previews a skill's
   SKILL.md, tool allowlist and per-file sha256, installs into `data/skills/`, and can uninstall user
   skills (built-ins are protected). See [SKILLS](docs/SKILLS.md).
-- **Long-term semantic memory (experimental, off by default)** — per-scope memory cards plus local
-  vectors in SQLite; shadow mode audits keyword recall without touching replies, and active mode injects
-  scope-filtered memories as untrusted background. Source turns are kept 7 days and deleted with the
-  memory. See [LIVING-MEMORY](docs/LIVING-MEMORY.md).
-- **Long-term memory & retrieval** — beyond people impressions and session handoffs, `memory_query`
-  searches keywords and short phrases with SQLite FTS5 and Chinese bigrams. Defaults: 50 impressions per person, manual
-  entries never pruned, no time-based expiry by default (0–3650 days configurable). See [MEMORY](docs/MEMORY.md).
 - **Operations & observability** — backups are AES-256-GCM encrypted by default, with restore and
   drill support; message APIs use cursor pagination and support JSONL/CSV export plus `ops prune`;
   `/api/metrics` returns JSON or Prometheus text, and logs can be emitted as structured JSON.
 - **Qzone moments** — source can be the persona's own interests (default; no group-log collection),
   group observations, or persona-first with a light group touch. Scheduled runs only produce a
   draft by default; you review or edit it in the console before publishing.
-- **MCP read-only resources** — `node src/mcp/resource-server.js` exposes global people memory, the
+- **MCP read-only resources** — `node src/mcp/resource-server.js` exposes the
   group meme library and pending reminders to any MCP client. Output is sanitised, and there is no
   access to conversations, config or credentials, and no write path.
 
@@ -613,8 +606,6 @@ effective value for every item.
 | History read on keyword / random tier | ≤50 / ≤30 | ≤30 / ≤20 |
 | Tool rounds per run | ≤8 | ≤5 |
 | Cumulative tokens per run | ≤80k | ≤50k |
-| Session handoff injected (chars) | ≤2000 | ≤1200 |
-| Global impressions injected (chars) | ≤3000 | ≤1500 |
 | Sticker list in the prompt | ≤5 | ≤3 |
 
 Context: the **fixed floor** of every model call (system prompt + twenty-odd tool schemas depending on toggles) is about
@@ -637,7 +628,7 @@ means never active.
 Messages and pokes received outside an active window are archived only: they do not trigger the
 model and are not queued for a later reply. After the window opens, new messages are processed
 according to the configured mode, and archived messages remain available as history. Model
-requests, tool rounds, retries, memory work and sending are all gated. Daily summaries and the
+requests, tool rounds, retries and sending are all gated. Daily summaries and the
 console model test follow the global schedule, and the daily summary excludes chats that are
 currently inactive; scheduled posts blocked by the schedule are postponed to the next active window.
 Persistent reminders and model-scheduled wake-ups due in a quiet window are likewise postponed (not
@@ -659,7 +650,6 @@ Data is stored in the `data` directory passed to the deploy scripts:
   total size is capped at 1024MB by default (oldest finished archives are pruned earlier if the
   budget is hit, possibly before the keep-2000/90-day limits), and the index lives at
   `sessions/.sessions-index.jsonl`;
-- `memory/` — long-term impressions and cross-session handoff state;
 - `identity-pilot.sqlite` — unified QQ identity index and friend-request approval ledger;
 - `slang-pilot.sqlite` — the slang pilot is retired and will never be created;
 - `daily-moments.json` — daily summaries, post decisions and publication results;

@@ -10,7 +10,7 @@ function fixture() {
   const cfg = { subagent: { enabled: true } }, logs = [];
   const module = new RestrictedSubagents({ getConfig: () => cfg, logger: { info: (line) => logs.push(line) } });
   const ctx = { chatKey: 'group:1', kind: 'group', chatId: '1', session: { id: 'parent', messages: [{ content: '不应继承的历史' }] }, sender: { secret: true } };
-  const defs = [{ name: 'memory_query', parameters: {}, execute: () => ({ content: '资料正文' }) }];
+  const defs = [{ name: 'knowledge_search', parameters: {}, execute: () => ({ content: '资料正文' }) }];
   return { module, cfg, logs, ctx, defs };
 }
 
@@ -32,7 +32,7 @@ test('独立上下文、硬白名单、最小工具上下文及结果截断；�
   f.defs[0].execute = (ctx) => {
     assert.equal(ctx.sender, undefined);
     assert.notEqual(ctx.session, f.ctx.session);
-    assert.deepEqual(Object.keys(ctx.session).sort(), ['memoryRecallIds', 'pastStateCount']);
+    assert.deepEqual(Object.keys(ctx.session).sort(), ['pastStateCount']);
     assert.equal(ctx.store.db, undefined);
     assert.equal(ctx.store.appendIncoming, undefined);
     assert.equal(ctx.chatKey, 'group:1');
@@ -41,11 +41,11 @@ test('独立上下文、硬白名单、最小工具上下文及结果截断；�
   const result = await f.module.run(f.ctx, { task: '查询背景', context: '只给这一条索引' }, {
     getTools: () => f.defs,
     complete: async (messages, options) => {
-      assert.deepEqual(options.tools.map((t) => t.function.name), ['memory_query']);
+      assert.deepEqual(options.tools.map((t) => t.function.name), ['knowledge_search']);
       assert.equal(JSON.stringify(messages).includes('不应继承的历史'), false);
       assert.equal(JSON.stringify(f.ctx.session).includes('session":"parent'), false, '审计没有循环引用');
       assert.ok(options.tokenLimit <= 16000);
-      if (!rounds++) return response(null, [call('memory_query')]);
+      if (!rounds++) return response(null, [call('knowledge_search')]);
       assert.equal(messages.at(-1).content.length, 6000);
       return response('结论'.repeat(3000));
     }
@@ -71,7 +71,7 @@ test('伪造发送、写记忆、递归与未知工具均无法执行', async ()
 test('工具权限每次重查，收紧后拒绝在途模型返回的旧工具', async () => {
   const f = fixture();
   const result = await f.module.run(f.ctx, { task: '查资料' }, { getTools: () => f.defs,
-    complete: async () => { f.defs.length = 0; return response(null, [call('memory_query')]); } });
+    complete: async () => { f.defs.length = 0; return response(null, [call('knowledge_search')]); } });
   assert.equal(result.isError, true);
   assert.match(result.content, /未授权/);
 });
@@ -85,7 +85,7 @@ test('调用次数、输入、轮数、工具次数和子预算限制均由宿�
   for (const [calls, tokens, pattern] of [[5, 10, /工具调用上限/], [1, 10, /轮数上限/], [1, 16000, /Token预算上限/]]) {
     const g = fixture();
     const result = await g.module.run(g.ctx, { task: '循环检索' }, { getTools: () => g.defs,
-      complete: async () => response(null, Array.from({ length: calls }, () => call('memory_query')), tokens) });
+      complete: async () => response(null, Array.from({ length: calls }, () => call('knowledge_search')), tokens) });
     assert.match(result.content, pattern);
     assert.equal(g.module.pending.size, 0);
   }
@@ -101,9 +101,9 @@ test('全局最多2并发、每个父运行最多1个；关闭会取消请求并
   assert.match((await f.module.run({ ...f.ctx, session: { id: 'third' } }, { task: '查询四' }, options)).content, /并发已达上限/);
   f.cfg.subagent.enabled = false;
   f.module.syncConfig();
-  for (const release of releases) release(response(null, [call('memory_query')]));
+  for (const release of releases) release(response(null, [call('knowledge_search')]));
   for (const result of await Promise.all([first, second])) assert.equal(result.isError, true);
-  assert.equal(f.logs.some((line) => line.includes('name=memory_query')), false);
+  assert.equal(f.logs.some((line) => line.includes('name=knowledge_search')), false);
   assert.equal(f.module.pending.size, 0);
   assert.equal(f.ctx.session.subagentRuns[0].status, 'cancelled');
 });

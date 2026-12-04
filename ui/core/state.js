@@ -7,10 +7,7 @@
 import { updateProgressElapsed } from '../app.js';
 import { $, $$ } from './dom.js';
 import { lifecycleRemainingText } from './lifecycle-labels.js';
-import { renderMemoryList } from '../pages/memory.js';
 const state = {
-  hippocampusRequest: 0,
-  hippocampus: { tab: 'episodes', offsets: { episodes: 0, cards: 0 } },
   personaBackgroundDrafts: {},
   tab: 'overview',   // 首屏落地页：与 index.html 里标了 active 的 tab 保持一致（2026-10-08 总览页）
   integrationStatus: null,
@@ -29,8 +26,6 @@ const state = {
   paused: false,
   autoFollowRunning: true,
   settingsSection: 'api',
-  memoryView: 'events',
-  currentMemoryChatKey: null,
   identityFeatureQuery: '',
   incidentState: 'open',
   incidentSeverity: '',
@@ -46,30 +41,6 @@ const state = {
   assetLoadSeq: 0,
   groupMembers: [],
   groupMembersLoaded: false,
-  // 记忆整理状态：按 chatKey 存，不依赖 DOM。
-  // 切页签会导致记忆页 DOM 重建，状态若只存在按钮/文本节点里就会丢失，
-  // 用户切回来时看不出整理是在跑还是已经结束了。
-  consolidating: {},      // chatKey -> { startedAt }
-  consolidateResult: {},   // chatKey -> { note, at, failed? }
-  livingMemory: {
-    status: null,
-    chats: [],
-    tab: 'overview',
-    selectedScope: '',
-    query: '',
-    search: '',
-    view: 'list',
-    page: 1,
-    createOpen: false,
-    selectedMemoryId: '',
-    detail: null,
-    recallResult: null,
-    list: null,
-    overviewList: null,
-    graph: null,
-    statusFilter: '',
-    pageError: ''
-  }
 };
 
 // ── 跨文件共享的可变单元 ──
@@ -239,32 +210,6 @@ state.incidentLoadToken = 0;
 
 state.usageLastData = null;        // 上一次加载成功的数据：{ range, stats, st, prices }
 
-// 整理中的计时刷新：让"已 Ns"持续走动，并在没有活跃任务时自动停掉。
-// 整理可能持续几十秒，用户切走再切回时靠它维持可见状态。
-let consolidateTicker = null;
-
-function startConsolidateTicker() {
-  if (consolidateTicker) return;
-  consolidateTicker = setInterval(() => {
-    const active = Object.keys(state.consolidating);
-    if (!active.length) {
-      clearInterval(consolidateTicker);
-      consolidateTicker = null;
-      if (state.tab === 'memory') renderMemoryList();
-      return;
-    }
-    if (state.tab !== 'memory') return;
-    // 只更新计时文本，不重建整个详情页（避免打断用户阅读/滚动）
-    const key = state.currentMemoryChatKey;
-    const el = $('#mem-consolidate-status');
-    if (key && state.consolidating[key] && el) {
-      const sec = Math.max(0, Math.round((Date.now() - (state.consolidating[key].startedAt || Date.now())) / 1000));
-      el.textContent = `整理中…（已 ${sec}s）`;
-    }
-    renderMemoryList();
-  }, 1000);
-}
-
 /** 定价弹窗当前编辑的对象：{ model, vendor }。 */
 state.priceDialogState = null;
 
@@ -287,10 +232,9 @@ state.personaParseCache = { text: null, card: null };
 
 /** 卡库里的一张卡：草稿中的那张会高亮，真正生效且绑着卡文件的那张挂「使用中」。 */
 /** 卡库简介（取自「你是谁」第一段）按卡正文缓存 —— 卡库每次重画都要用 5 次。 */
-state.personalityMemory = { loading: false, data: null, scope: '' };
 const personaDescCache = new Map();
 
 export {
   loadingLogs, loadingStatus, pendingSessionDetail, personaDescCache, refreshIntervalMs,
-  startConsolidateTicker, startLifecycleTicker, startUpdateProgressTicker, startWaitTicker, state
+  startLifecycleTicker, startUpdateProgressTicker, startWaitTicker, state
 };

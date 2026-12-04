@@ -151,9 +151,6 @@ test('提示词里的每个段头都能被弱化（清洗白名单不许落后�
     'src/llm/moment-prompt.js',
     'src/llm/qzone-interaction-prompt.js',
     'src/llm/friend-review-prompt.js',
-    'src/memory/memory-global.js',
-    'src/memory/hippocampus.js',
-    'src/personality-memory/index.js',
     'src/persona-background/index.js',
     'src/core/persona-state.js',
     'src/llm/humanize.js',
@@ -173,7 +170,6 @@ test('提示词里的每个段头都能被弱化（清洗白名单不许落后�
     'src/features/qzone-interactions.js',
     'src/features/games/werewolf.js',
     'src/features/games/undercover.js',
-    'src/llm/relationship-pilot-prompt.js',
     'src/onebot/qzone-feed.js'
   ];
   // 只豁免"我们自己生成、且不授予任何权限"的普通标记

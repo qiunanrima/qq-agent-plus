@@ -51,7 +51,6 @@ const SECTION_SEARCH_TERMS = {
   chat: '聊天 回复 主动 话题 拟人化 自然 活跃 安静 陪聊 预设 风格 延迟 状态 关系 表情 发送 节奏 数据 保留 冷场',
   messageTypes: '消息 类型 图片 视频 语音 合并转发',
   allow: '白名单 群 私聊 屏蔽 黑名单',
-  memory: '记忆 印象 交接 人物',
   api: '模型 API Key 温度 上下文 预算 提供商',
   'antigravity-cli': '反重力 Antigravity CLI Agent MCP 模型 调用',
   search: '搜索 联网 Key',
@@ -107,7 +106,7 @@ function renderSettingsSidebar() {
   // 系统"五组归位，每组一个小标题。分组只影响侧栏观感，分区 id 与行为一个都没动
   // （ui-smoke 断言 .settings-menu-item[data-section=...] 仍在，锚点不受影响）。
   const menu = [
-    ['对话与人格', [['persona', '人设'], ['chat', '聊天设置'], ['messageTypes', '消息类型'], ['allow', '聊天白名单'], ['memory', '记忆']]],
+    ['对话与人格', [['persona', '人设'], ['chat', '聊天设置'], ['messageTypes', '消息类型'], ['allow', '聊天白名单']]],
     ['模型与服务', [['api', '模型 API'], ...(state.config?.modelFallback?.graduated ? [['model-fallback', '模型回退']] : []), ...(state.config?.codexCli?.graduated ? [['codex-cli', 'Codex CLI']] : []), ...(state.config?.antigravityCli?.graduated ? [['antigravity-cli', 'Antigravity CLI']] : []), ['search', '搜索服务'], ['asr', '语音转文字'], ['token-saver', 'Token 节省']]],
     ['自动行为', [['moments', '每日动态'], ['qzone-interactions', '动态互动'], ['reminders', '定时提醒'], ['life-feed', '见闻'], ['groupGame', '群游戏'], ['time-control', '时间控制'], ['experiments', '实验功能']]],
     ['平台', [['platform', '平台能力'], ['onebot', 'OneBot'], ...(state.config?.agentWechat?.graduated ? [['agent-wechat', '微信接入']] : []), ['mcp', 'MCP'], ['knowledge', '知识库'], ['memes', '梗库'], ['moderation', '群管理']]],
@@ -356,7 +355,6 @@ function renderSettingsSection(c) {
     api: () => renderApiSection(c),
     search: () => renderSearchSection(c),
     asr: () => renderAsrSection(c),
-    memory: () => renderMemorySettingsSection(c),
     experiments: () => renderExperimentalSettingsSection(c),
     groupGame: () => renderGroupGameSection(c),
     moments: () => renderDailyMomentsSection(c),
@@ -771,68 +769,6 @@ function renderSearchSection(c) {
   `;
 }
 
-function renderMemorySettingsSection(c) {
-  const mem = c.memory || {};
-  const vis = mem.visibility || {};   // #13 可见性策略（默认 global + 不隐藏）
-  const providers = state.providers || [];
-  const useChat = mem.useChatModel !== false;
-  const selP = providers.find((p) => p.id === mem.provider);
-  const currentDisplay = selP ? `${selP.displayName || selP.id} · ${mem.model || '未选模型'}` : (mem.model || '未选模型');
-  return `
-    <h3 id="settings-memory">记忆整理</h3>
-    <div class="checkbox-row"><input type="checkbox" id="cfg-mem-forgetting" ${mem.forgettingEnabled !== false ? 'checked' : ''} />
-      <label for="cfg-mem-forgetting">长期记忆自然遗忘与使用强化</label></div>
-    <div class="hint">R=exp(-t/S)，初始S=1.84天。实际采用的记忆每24小时最多强化一次；低于5%不再自动展示索引，主动查询仍可找回，不删除正文。今日/昨日海马不衰减。关闭后保留强化记录。</div>
-    <div class="checkbox-row"><input type="checkbox" id="cfg-mem-consolidate" ${mem.consolidateEnabled !== false ? 'checked' : ''} />
-      <label for="cfg-mem-consolidate">启用记忆自动整理</label></div>
-    <div class="checkbox-row"><input type="checkbox" id="cfg-mem-handoff" ${mem.handoffEnabled !== false ? 'checked' : ''} />
-      <label for="cfg-mem-handoff">允许模型自动写「会话交接」（下次唤醒时带上）</label></div>
-    <div class="checkbox-row"><input type="checkbox" id="cfg-mem-usechat" ${useChat ? 'checked' : ''} />
-      <label for="cfg-mem-usechat">使用与聊天机器人相同的模型</label></div>
-    <div id="mem-model-box" style="${useChat ? 'display:none' : ''}">
-      <div class="field"><label>记忆整理模型（点击选择）</label>
-        <div style="display:flex;gap:8px">
-          <input type="text" id="cfg-mem-model-pick" readonly placeholder="点击选择模型" value="${esc(currentDisplay)}" style="flex:1;cursor:pointer" />
-        </div>
-        <div class="hint" id="mem-model-hint">${selP ? `当前：${esc(selP.displayName)} @ ${esc(selP.baseURL)}` : '尚未选择专用模型'}</div>
-        <input type="hidden" id="cfg-mem-provider" value="${esc(mem.provider || '')}" />
-        <input type="hidden" id="cfg-mem-model" value="${esc(mem.model || '')}" />
-      </div>
-    </div>
-    <div class="field"><label>整理冷却时间（毫秒）</label><input type="number" id="cfg-mem-interval" min="1800000" step="600000" value="${esc(mem.consolidateMinIntervalMs ?? 21600000)}" /></div>
-    <div class="hint">条数超过阈值且距上次整理超过该冷却时间后，才会在运行结束后后台整理。默认 6 小时（21600000 毫秒）。</div>
-    <div class="field-row" style="align-items:start">
-      <div class="field"><label>发现新人的最少发言条数</label>
-        <input type="number" id="cfg-mem-discover-min" min="1" max="500" value="${esc(mem.discoverMinMessages ?? 20)}" /></div>
-      <div class="field"><label>单次最多发现几人</label>
-        <input type="number" id="cfg-mem-discover-max" min="1" max="20" value="${esc(mem.discoverMaxMembers ?? 3)}" /></div>
-    </div>
-    <div class="hint">整理（含自动整理与「整理本群记忆」）时，把"最近 2000 条里发言达到这个条数、且还没有任何印象"的群友挑出来，读他的发言提炼新印象（单次最多挑上面那个人数）。<b>门槛越高，新人越难进入记忆</b>：高于群里多数人的发言量时，这些人可能永远不会有印象。模型自己很少主动记，这里是主要入口。默认 20 条 / 3 人。</div>
-    <div class="field"><label>记忆可见性</label>
-      <select id="cfg-mem-visibility">
-        <option value="global" ${vis.mode === 'global' ? 'selected' : ''}>全局（默认）：所有会话的印象都注入</option>
-        <option value="perChat" ${vis.mode === 'perChat' ? 'selected' : ''}>仅本会话：只注入来源含当前会话的印象</option>
-      </select>
-      <div class="hint">改成「仅本会话」后，模型在群里只看得到这个群里观察到的印象；控制台人物记忆页仍可查全部（来源不交给模型）。</div>
-    </div>
-    <div class="checkbox-row"><input type="checkbox" id="cfg-mem-hideprivate" ${vis.hidePrivateInGroup ? 'checked' : ''} />
-      <label for="cfg-mem-hideprivate">群聊里隐藏「私聊来源」的印象</label></div>
-    <div class="checkbox-row"><input type="checkbox" id="cfg-mem-private-shared" ${mem.privateSharedContext === true ? 'checked' : ''} />
-      <label for="cfg-mem-private-shared">所有私聊共用最近消息与交接（默认关）</label></div>
-    <div class="hint">打开后，机器人跟不同好友聊天时会看到彼此的最近私聊内容（消息会标「与 &lt;QQ&gt;」），更像同一个“人”；代价是不同好友的上下文会混在一起、更费 token，也可能把 A 的话带到 B 的对话里。写入和发送目标不变，群聊不受影响。</div>
-    <div class="checkbox-row"><input type="checkbox" id="cfg-mem-cross-scope-shared" ${mem.crossScopeSharedContext === true ? 'checked' : ''} />
-      <label for="cfg-mem-cross-scope-shared">群聊与私聊共用最近上下文（默认关）</label></div>
-    <div class="hint">打开后，机器人在任意群或私聊里都能看到其他群/好友的最近消息与最多 3 份交接（消息会标「群 &lt;群号&gt;」或「与 &lt;QQ&gt;」）。这会把 A 群/好友的话带到 B 的对话里，隐私边界最大、也更费 token；写入、发送目标和人物印象可见性都不变。打开这个后，上面的「所有私聊共用」已经包含在内，不必再开。</div>
-    <div class="field-row" style="align-items:start">
-      <div class="field"><label for="cfg-mem-max-per-person">每人最多保留印象（条）</label>
-        <input type="number" id="cfg-mem-max-per-person" min="5" max="200" value="${esc(mem.maxImpressionsPerPerson ?? 50)}" />
-        <div class="hint">5–200，默认 50；控制台手写的印象永远保留，不会被这个上限删掉。</div></div>
-      <div class="field"><label for="cfg-mem-retention-days">自动印象保留（天）</label>
-        <input type="number" id="cfg-mem-retention-days" min="0" max="3650" value="${esc(mem.impressionRetentionDays ?? 0)}" />
-        <div class="hint">0 = 不按时间过期（默认）；可设 1–3650 天。手写印象不受影响。</div></div>
-    </div>`;
-}
-
 function renderTimeControlSection(c) {
   if (state.timeControlConfig !== c) {
     state.timeControlConfig = c;
@@ -1034,7 +970,7 @@ function thinkingHintText(c) {
       ? `渠道未识别：档位来自你的「自定义档位映射」（${Object.keys(c.api.thinkingParams).join('/')}）。`
       : '渠道未识别：在下面「自定义档位映射」里填 {\"low\":{\"reasoning_effort\":\"low\"}, …} 就能用档位条；或用「额外请求参数」整体自定义。'));
   bits.push('每个供应商各自一条设置：这里改的只对当前这家生效。');
-  bits.push('勾「按任务分别设档」：聊天（含其中的工具调用）/ 判断 · 总结（记忆整理、身份与关系评估、收不收表情）/ 写作（每日动态、空间互动文案）/ 其他任务，各选各的档；每行选「默认」= 跟随服务商默认。');
+  bits.push('勾「按任务分别设档」：聊天（含其中的工具调用）/ 判断 · 总结（身份评估、是否收藏表情）/ 写作（每日动态、空间互动文案）/ 其他任务，各选各的档；每行选「默认」= 跟随服务商默认。');
   if (probe) {
     const when = probe.checkedAt ? new Date(probe.checkedAt).toLocaleDateString() : '';
     bits.push(probe.canDisable === true ? `已实测（${when}）：可关闭。`
@@ -1087,7 +1023,7 @@ function renderTokenSaverSection(c) {
     const k = caps[m];
     if (!k) return '';
     return `档位读 ${k.atCount}/${k.keywordCount}/${k.randomCount} 条，轮数 ≤${k.maxRounds}、单次预算 ≤${Math.round(k.maxRunTokens / 10000)} 万 token，`
-      + `交接 ≤${k.handoffMaxChars} 字符、印象 ≤${k.memoryBlockChars} 字符、表情清单 ≤${k.promptMaxStickers} 条`;
+      + `表情清单 ≤${k.promptMaxStickers} 条`;
   };
   const rows = (saver?.rows || []).map((row) => `<tr>
       <td>${esc(row.label)}</td>
@@ -1106,7 +1042,7 @@ function renderTokenSaverSection(c) {
     <label class="radio-row"><input type="radio" name="token-saver-mode" value="off" ${mode === 'off' ? 'checked' : ''} />
       <span>关闭：完全按你自己的设置</span></label>
     <label class="radio-row"><input type="radio" name="token-saver-mode" value="balanced" ${mode === 'balanced' ? 'checked' : ''} />
-      <span>省：${esc(summarize('balanced') || '档位条数、轮数、预算、交接/印象、表情清单都收一档')}</span></label>
+      <span>省：${esc(summarize('balanced') || '档位条数、轮数、预算、表情清单都收一档')}</span></label>
     <label class="radio-row"><input type="radio" name="token-saver-mode" value="aggressive" ${mode === 'aggressive' ? 'checked' : ''} />
       <span>很省：${esc(summarize('aggressive') || '再收一档，接话更省但读的历史更少')}</span></label>
     <div class="settings-divider"></div>

@@ -30,7 +30,6 @@ const { SendQueue } = await import('../src/onebot/sender.js');
 const { OneBotClient } = await import('../src/onebot/onebot.js');
 const { Orchestrator } = await import('../src/core/orchestrator.js');
 const { SessionRegistry } = await import('../src/core/sessions.js');
-const { MemoryStore } = await import('../src/memory/memory.js');
 const { ReminderStore } = await import('../src/core/reminders.js');
 const { createQuota } = await import('../src/core/quota.js');
 const { buildToolDefs, resetPlatformQuotasForTest } = await import('../src/tools/tools-core.js');
@@ -59,9 +58,6 @@ function baseConfig() {
   cfg.api.model = 'test';
   cfg.api.baseUrl = 'https://model.invalid';
   cfg.sticker.enabled = false;
-  // 自动整理会额外调一次模型、把"模型调用次数"搅浑：本文件不测它，统一关掉
-  cfg.memory.consolidateEnabled = false;
-  cfg.memory.hippocampusEnabled = false; // 本文件验证旧 memory_append 工具的会话隔离。
   return cfg;
 }
 
@@ -270,16 +266,13 @@ it('工具循环·一轮多工具：两个工具结果按调用顺序回填，�
 it('工具循环·工具报错：错误回给模型、运行继续、用户仍收到回复且无重复外发', async () => {
   setRuntimeConfig(baseConfig());
   const dataDir = makeCaseDir();
-  const memory = new MemoryStore();
   const bodies = [];
   await runSim({
     dataDir,
-    memory,
     fetchHandler: (init, n) => {
       bodies.push(JSON.parse(init?.body || '{}'));
       if (n === 1) {
-        // 业务校验会拒：这个 QQ 号没在当前会话出现过
-        return replyTools([{ id: 'e1', name: 'memory_append', args: { category: 'memberImpression', userId: '999999', content: '编出来的人' } }]);
+         return replyTools([{ id: 'e1', name: 'memory_append', args: {} }]);
       }
       if (n === 2) return replyTools([{ id: 's1', name: 'send_message', args: { messages: '收到' } }]);
       return replyText('');
@@ -294,8 +287,6 @@ it('工具循环·工具报错：错误回给模型、运行继续、用户仍�
     assert.match(String(toolMsg.content), /^错误：/, '工具错误以"错误："文案回给模型');
     assert.equal(toolMsg.tool_call_id, 'e1');
 
-    // 错的人没被记进记忆（业务校验真的拦住了）
-    assert.equal(memory.members('group:1').some((m) => m.userId === '999999'), false);
 
     // 运行继续、用户仍拿到回复，且只有一条（没有因报错而重发）
     assert.equal(latestSession(sessions, 'group:1').status, 'done');
@@ -371,23 +362,20 @@ it('工具循环·轮数上限：maxRounds 用尽即安全收尾，已说的话�
 });
 
 // ═════════════ ⑤ 双群并发：会话 / 记忆隔离 ═════════════
-it('会话隔离·双群并发：回复各落各群，记忆写回带正确来源、不串群', async () => {
+it('会话隔离·双群并发：回复各落各群', async () => {
   const cfg = baseConfig();
   cfg.allow.groups = ['501', '502'];
   cfg.maxConcurrentRuns = 2;
   setRuntimeConfig(cfg);
   const dataDir = makeCaseDir();
-  const memory = new MemoryStore();
   await runSim({
     dataDir,
-    memory,
     fetchHandler: (init) => {
       const body = JSON.parse(init?.body || '{}');
       if ((body.messages || []).some((m) => m.role === 'tool')) return replyText('好');
       const joined = (body.messages || []).map((m) => (typeof m.content === 'string' ? m.content : '')).join('\n');
       const one = joined.includes('群一的暗号');
       return replyTools([
-        { id: 'a', name: 'memory_append', args: { category: 'memberImpression', userId: one ? '41' : '42', target: one ? '甲' : '乙', content: one ? '甲爱聊群一的话题' : '乙爱聊群二的话题' } },
         { id: 'b', name: 'send_message', args: { messages: one ? '群一收到' : '群二收到' } }
       ]);
     }
@@ -403,12 +391,6 @@ it('会话隔离·双群并发：回复各落各群，记忆写回带正确来�
     assert.deepEqual(wireTexts(sim, 501), ['群一收到']);
     assert.deepEqual(wireTexts(sim, 502), ['群二收到']);
 
-    // 记忆写回带正确来源：各自的印象只挂在自己的会话名下
-    assert.deepEqual(memory.getMember('', '41').impressions.map((e) => e.content), ['甲爱聊群一的话题']);
-    assert.deepEqual(memory.getMember('', '41').impressions[0].sourceChatKeys, ['group:501']);
-    assert.deepEqual(memory.getMember('', '42').impressions[0].sourceChatKeys, ['group:502']);
-    assert.deepEqual(memory.members('group:501').map((m) => m.userId), ['41'], '群 501 只该看到 41 的印象');
-    assert.deepEqual(memory.members('group:502').map((m) => m.userId), ['42'], '群 502 只该看到 42 的印象');
 
     // 两个独立会话各记各的 chatKey
     const mine = sessions.listSummaries(500).filter((s) => s.chatKey === 'group:501' || s.chatKey === 'group:502');
@@ -418,36 +400,6 @@ it('会话隔离·双群并发：回复各落各群，记忆写回带正确来�
 });
 
 // ═════════════ ⑥ 记忆写回：会话交接归属 ═════════════
-it('记忆写回·会话交接：按 chatKey 归属，另一群既不凭空出现也不串内容', async () => {
-  const cfg = baseConfig();
-  cfg.allow.groups = ['601', '602'];
-  setRuntimeConfig(cfg);
-  const dataDir = makeCaseDir();
-  const memory = new MemoryStore();
-  await runSim({
-    dataDir,
-    memory,
-    fetchHandler: (init) => {
-      const body = JSON.parse(init?.body || '{}');
-      if ((body.messages || []).some((m) => m.role === 'tool')) return replyText('好');
-      const one = (body.messages || []).some((m) => typeof m.content === 'string' && m.content.includes('只属于601'));
-      return replyTools([{ id: 'h', name: 'send_message', args: { messages: one ? '601的回复' : '602的回复' } }]);
-    }
-  }, async ({ store, runner }) => {
-    store.appendIncoming('group:601', { mid: 31, text: '只属于601的秘密', senderId: '61', senderName: '甲' });
-    await runner.wake('group:601', { manual: true });
-
-    // 发过言的会话留下交接，交接内容属于它自己
-    const h601 = memory.getHandoff('group:601');
-    assert.ok(h601, '发过言的会话要留下交接');
-    assert.match(String(h601.summary), /只属于601/);
-    assert.match(String(h601.lastReply), /601的回复/);
-    // 另一群从没跑过：不该凭空出现交接，更不该串进 601 的内容
-    assert.equal(memory.getHandoff('group:602'), null);
-    assert.equal(memory.formatHandoffForPrompt('group:602'), '', '别群的会话不该被注入 601 的交接');
-  });
-});
-
 // ═════════════ ⑦ 运行中来消息：排队不交错、不丢 ═════════════
 it('会话隔离·运行中来消息：本轮不交错，消息不丢、下一轮处理', async () => {
   const cfg = baseConfig();

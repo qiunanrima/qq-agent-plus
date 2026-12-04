@@ -234,7 +234,6 @@ test('人物印象的表头与数据同向对齐（数字列右、操作列右�
   // 实测生产：thead 的「会话/消息」左对齐、对应 td 是 .r 右对齐，数字贴在列右缘、标题留在列左缘。
   assert.match(features, /<th class="r">会话<\/th><th class="r">消息<\/th>/);
   assert.match(features, /<th>画像备注<\/th><th class="actions-col">操作<\/th>/);
-  assert.match(features, /<th>最近更新<\/th><th class="actions-col">操作<\/th>/, '旧印象表的操作列也要跟按钮同向');
   // 黑话/黑话研究表的数字列与操作列同样要同向
   assert.match(features, /<th class="r">出现<\/th><th class="r">证据<\/th><th class="actions-col">操作<\/th>/);
   assert.match(features, /<th>状态<\/th><th class="actions-col">操作<\/th>/);
@@ -250,7 +249,7 @@ test('亮色玻璃里有边界的盒子要看得见：--card-line', () => {
   for (const sel of ['.asset-table-wrap', '.context-call-table-wrap', '.control-service', '.control-key-list',
     '.usage-table', '.usage-card', '.usage-note', '.tool-card', '.kpi-grid', '.plugin-card', '.opt-card',
     '.plat-card', '.price-card', '.conversation-mode-option', '.persona-card', '.persona-detail',
-    '.scheme-card', '.memory-summary', '.memory-advanced', '.memory-handoff', '.modal', '.model-modal', '.empty-hint']) {
+    '.scheme-card', '.modal', '.model-modal', '.empty-hint']) {
     assert.ok(block[0].includes(sel), `${sel} 也要有可见描边`);
   }
   assert.match(css, /--ctl-line: color-mix\(in srgb, var\(--text\) 30%, var\(--border\)\);/,
@@ -299,17 +298,6 @@ test('表情包卡片：动作区贴底，描述长度不再顶开按钮', () =>
   assert.match(css, /\.asset-sticker-body strong \{[\s\S]*?-webkit-line-clamp: 2;/);
   const features = fs.readFileSync(new URL('../ui/pages/features.js', import.meta.url), 'utf8');
   assert.match(features, /<span title="\$\{esc\(entry\.desc\)\}">/, '截断后全文要留在 title 里');
-});
-
-test('会话记忆详情：先给状态与摘要，结构化字段收进二级折叠', () => {
-  const memory = fs.readFileSync(new URL('../ui/pages/memory.js', import.meta.url), 'utf8');
-  assert.match(memory, /class="memory-state \$\{handoff \? 'is-live' : ''\}"/);
-  assert.match(memory, /class="memory-summary/);
-  assert.match(memory, /当前没有交接/);
-  assert.match(memory, /<details class="memory-advanced"/);
-  assert.match(memory, /会话级 handoff \/ 工作状态/);
-  assert.match(css, /\.memory-summary \{/);
-  assert.match(css, /\.memory-handoff \.field-row \{ grid-template-columns: repeat\(2, minmax\(0, 1fr\)\); \}/);
 });
 
 test('窄屏的「列表 + 详情」视图上下堆叠，不把详情压成竖排文字', () => {
@@ -362,7 +350,6 @@ test('人物印象与异常处理按功能块分卡', () => {
     features.indexOf('function renderFriendFeaturePageImpl')
   );
   assert.match(identity, /<section class="settings-card">\s*<h3>统一人物<\/h3>/);
-  assert.match(identity, /<section class="settings-card">\s*<h3>旧印象（历史 \/ 手工）<\/h3>/);
   const incident = features.slice(
     features.indexOf('function renderIncidentFeaturePageImpl'),
     features.indexOf('async function saveIncidentFeatureConfig')

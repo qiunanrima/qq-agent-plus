@@ -43,11 +43,7 @@ import {
   loadIncomingFriendRequests, loadSlangFeaturePage, renderAssetObservatory, renderFriendFeaturePageImpl,
   renderIdentityFeaturePageImpl, renderIncidentFeaturePageImpl
 } from './pages/features.js';
-import { loadMemoryView, renderMemoryList } from './pages/memory.js';
-import { loadLivingMemoryPage } from './pages/living-memory.js';
 import { loadCharacterLife } from './pages/character-life.js';
-import { loadPersonalityMemoryPage, loadSharedExperiences } from './pages/personality-memory.js';
-import { loadHippocampusPage } from './pages/hippocampus.js';
 import { loadPluginsPage } from './pages/plugins.js';
 import { stopQrPoll } from './pages/plugin-settings.js';
 import { refreshPendingBadge } from './pages/plugin-pending.js';
@@ -240,7 +236,6 @@ async function bootLoop() {
   // 启动时 DOM 上已经标好 active 类，不会自己加载）
   if (state.tab === 'overview') loadOverview();
   if (state.tab === 'sessions') loadSessions();
-  if (state.tab === 'memory') loadMemoryView();
 }
 
 // ── 就绪度体检（傻瓜式引导的核心） ──
@@ -300,11 +295,7 @@ function switchTab(name) {
   if (name === 'control') loadControlHub();
   if (name === 'sessions') loadSessions();
   if (name === 'chats') loadChats();
-  if (name === 'memory') { loadMemoryView(); void loadSharedExperiences(); }
-  if (name === 'hippocampus') loadHippocampusPage();
-  if (name === 'living-memory') loadLivingMemoryPage({ force: true });
   if (name === 'character-life') void loadCharacterLife();
-  if (name === 'personality-memory') loadPersonalityMemoryPage();
   if (name === 'identity') loadIdentityFeaturePage();
   if (name === 'friends') loadFriendFeaturePage();
   if (name === 'slang') loadSlangFeaturePage();
@@ -1183,70 +1174,6 @@ function connectSSE() {
     if (state.tab === 'chats') scheduleChatsRefresh();
     scheduleStatusRefresh();
   });
-  es.addEventListener('personality-memory-update', () => {
-    if (state.tab === 'personality-memory') void loadPersonalityMemoryPage();
-    if (state.tab === 'memory') void loadSharedExperiences();
-  });
-  es.addEventListener('memory-update', (ev) => {
-    let data = {};
-    try { data = JSON.parse(ev.data); } catch { data = { phase: 'refresh' }; }
-    const phase = data.phase || '';
-    const chatKey = data.chatKey || '';
-
-    // 状态一律记进 state（不依赖当前 DOM），这样切走页签再切回也能恢复显示。
-    // 原先只操作 DOM 且 tab 不对就 return，导致切回来完全看不出整理是否还在跑。
-    if (phase === 'consolidate-start') {
-      if (chatKey) state.consolidating[chatKey] = { startedAt: Date.now() };
-    } else if (phase === 'consolidate-done') {
-      if (chatKey) delete state.consolidating[chatKey];
-      if (chatKey) state.consolidateResult[chatKey] = { note: data.note || '整理完成', at: Date.now() };
-    } else if (phase === 'consolidate-error') {
-      if (chatKey) delete state.consolidating[chatKey];
-      if (chatKey) {
-        state.consolidateResult[chatKey] = { note: `整理失败：${data.error || '未知错误'}`, at: Date.now(), failed: true };
-      }
-    }
-
-    // 只有停在记忆页时才操作 DOM / 刷新列表
-    if (state.tab !== 'memory') return;
-
-    if (phase === 'consolidate-start') {
-      const btn = $('#mem-consolidate-btn');
-      const status = $('#mem-consolidate-status');
-      if (btn) btn.disabled = true;
-      if (status) status.textContent = '整理中…';
-      renderMemoryList();
-    } else if (phase === 'consolidate-done') {
-      const btn = $('#mem-consolidate-btn');
-      const status = $('#mem-consolidate-status');
-      if (btn) btn.disabled = false;
-      if (status) status.textContent = data.note || '整理完成';
-      loadMemoryView();
-    } else if (phase === 'consolidate-error') {
-      const btn = $('#mem-consolidate-btn');
-      const status = $('#mem-consolidate-status');
-      if (btn) btn.disabled = false;
-      if (status) status.textContent = `整理失败：${data.error || '未知错误'}`;
-      renderMemoryList();
-    } else {
-      // 用户正在详情里编辑（交接/备注输入框有焦点）时不要整块重绘：SSE 由模型写回触发，
-      // loadMemoryDetail 会先写"加载中"再重建，把未保存的输入冲掉。只刷左侧列表。
-      const detail = $('#memory-detail');
-      const active = document.activeElement;
-      const editing = Boolean(detail && active && detail.contains(active)
-        && (/^(INPUT|TEXTAREA|SELECT)$/.test(active.tagName || '') || active.isContentEditable));
-      if (editing) renderMemoryList();
-      else loadMemoryView();
-    }
-  });
-  es.addEventListener('living-memory-update', (event) => {
-    if (state.tab !== 'living-memory') return;
-    // 每条消息都会产生 recall 事件；把它也当成整页刷新会让页面在聊天时不停重绘、丢焦点。
-    let phase = '';
-    try { phase = JSON.parse(event.data)?.phase || ''; } catch { /* 忽略坏帧 */ }
-    if (phase === 'recall' || phase === 'recall-error') return;
-    loadLivingMemoryPage({ force: true });
-  });
   es.addEventListener('onebot-status', () => {
     refreshStatus();
     // 扫码登录后首启清单/控制页的 QQ 状态要立刻跟着变，不要等下一次 15s 轮询。
@@ -1299,7 +1226,7 @@ function connectSSE() {
   });
   es.addEventListener('identity-pilot-update', () => {
     // 本地身份/记忆的保存或删除在途：这条多半是自己请求的回声（服务端 /api/assets/identities
-    // 写库、/api/assets/memory 经 refreshIdentityAfterAssetMutation 都会广播该事件）——
+    // 写库后会广播该事件）——
     // 跳过重拉，交给保存流程的 finishAssetMutation / 删除收尾自己刷新；不挡的话同一份数据
     // 拉两遍、页面闪两下（2026-10-02 复审 P1：资产页保存修好后，身份/记忆两处仍被这条回声穿透）。
     if (state.assetWriteInFlight || state.assetDeleteInFlight) return;
@@ -1396,23 +1323,21 @@ async function loadIdentityFeaturePage(options = {}) {
   if (!box) return;
   // 竞态：连点两次筛选时，先发的请求后到会把后发的结果盖回去（2026-10-04 复审 P3）
   const token = ++state.identityLoadToken;
-  if (!box.__renderedHtml) box.innerHTML = '<div class="empty-hint">正在读取人物与旧印象…</div>';
+  if (!box.__renderedHtml) box.innerHTML = '<div class="empty-hint">正在读取人物资料…</div>';
   try {
     const query = encodeURIComponent(state.identityFeatureQuery || '');
-    const [cfg, status, identities, memories, chats, automatic] = await Promise.all([
+     const [cfg, status, identities, chats] = await Promise.all([
       api('/api/config'),
       api('/api/identity-pilot/status'),
       api(`/api/assets/identities?limit=500&query=${query}`),
-      api(`/api/assets/memory?query=${query}&limit=500`),
       api('/api/chats').catch(() => ({ chats: [] })),
-      api('/api/memory/hippocampus/people').catch(() => ({ error: true, entries: [] }))
     ]);
     if (token !== state.identityLoadToken) return;
     if (state.tab !== 'identity') return;
     state.config = cfg;
     state.chats = chats.chats || state.chats;
     syncGraduatedFeatureNavigation(cfg);
-    renderIdentityFeaturePage(status, identities, memories, { ...options, automatic });
+     renderIdentityFeaturePage(status, identities, options);
   } catch (error) {
     // 序号守卫不能只护成功分支：重叠加载时**旧的那份**在新的已经渲染之后才失败，
     // 不挡的话「读取失败」会把后发的好结果整个盖掉（2026-10-04 复审 P2）。
@@ -1711,7 +1636,6 @@ async function init() {
   // 配置就绪后重新校准一次轮询间隔
   startListPoller();
   loadSessions();
-  loadMemoryView();
   initSessionScrollLoader();
 }
 
