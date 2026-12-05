@@ -347,7 +347,7 @@ test('real shared Agent handles WeChat then QQ with their own tool catalogs and 
   await runner.wake('private:12345'); assert.deepEqual(qqSent, ['你好呀']); assert.equal(requests.length, 4);
 });
 
-test('WeChat character life reminds only on a relevant new cue and keeps bound QQ separate', async t => {
+test('WeChat character life keeps bound QQ separate and honors revocation after legacy agreement removal', async t => {
   const f = fixture(t, { enabled: true, bindings: { wxid_test: '12345' }, groups: ['123@chatroom'] });
   f.cfg.characterLife.enabled = true;
   f.cfg.api.model = 'mock'; f.cfg.api.baseUrl = 'https://model.invalid'; f.cfg.api.maxRounds = 3;
@@ -367,7 +367,7 @@ test('WeChat character life reminds only on a relevant new cue and keeps bound Q
   globalThis.fetch = async (_url, options) => {
     const { messages } = JSON.parse(options.body);
     requests.push(messages.map(row => row.content).filter(Boolean).join('\n'));
-    if (messages[0].content.includes('你分析虚构角色的状态')) {
+    if (messages[0].content.includes('分析虚构角色的状态')) {
       const input = JSON.parse(messages[1].content);
       return Response.json({ choices: [{ message: { content: JSON.stringify({ events: input.messages.map(row => ({
         index: row.index, quote: row.text,
@@ -395,12 +395,12 @@ test('WeChat character life reminds only on a relevant new cue and keeps bound Q
   const wxGroup = wechatChatKey('test', '123@chatroom');
   assert.doesNotMatch(await turn(wxGroup, 'wxid_test', '那首歌呢'), /相关的历史约定/);
   assert.doesNotMatch(await turn(wxGroup, 'wxid_test', '下次我们一起追番'), /相关的历史约定/);
-  assert.match(await turn(wxGroup, 'wxid_test', '说的那部动漫呢'), /相关的历史约定.*一起追番/);
-  assert.match(await wx('那首歌呢'), /相关的历史约定.*明天把那首歌发我/);
+  assert.doesNotMatch(await turn(wxGroup, 'wxid_test', '说的那部动漫呢'), /相关的历史约定|明天把那首歌发我/);
+  assert.doesNotMatch(await wx('那首歌呢'), /相关的历史约定|下次我们一起追番/);
   assert.doesNotMatch(await wx('那首歌呢'), /相关的历史约定/);
   await wx('明天我打算整理乐谱');
   assert.ok((await runner.reflectCharacterLife(f.key)).analyzed > 0, 'allowed WeChat is included in idle analysis');
-  assert.match(await wx('乐谱呢'), /相关的历史约定.*整理乐谱/);
+  assert.doesNotMatch(await wx('乐谱呢'), /相关的历史约定/);
   f.cfg.agentWechat.allow = [];
   setRuntimeConfig(f.cfg);
   const before = requests.length;
