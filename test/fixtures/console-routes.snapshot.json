@@ -1200,6 +1200,36 @@
     "keyEndpoint": false
   },
   {
+    "method": "POST",
+    "path": "/api/memory-v2/work/records",
+    "auth": true,
+    "keyEndpoint": false
+  },
+  {
+    "method": "POST",
+    "path": "/api/memory-v2/work/operate",
+    "auth": true,
+    "keyEndpoint": false
+  },
+  {
+    "method": "POST",
+    "path": "/api/memory-v2/work/forget/plan",
+    "auth": true,
+    "keyEndpoint": false
+  },
+  {
+    "method": "POST",
+    "path": "/api/memory-v2/work/forget/commit",
+    "auth": true,
+    "keyEndpoint": false
+  },
+  {
+    "method": "POST",
+    "path": "/api/memory-v2/work/forget/cancel",
+    "auth": true,
+    "keyEndpoint": false
+  },
+  {
     "method": "GET",
     "path": "/api/memory-v2/status",
     "auth": true,
@@ -1280,6 +1310,42 @@
   {
     "method": "POST",
     "path": "/api/memory-v2/reminders/reconcile",
+    "auth": true,
+    "keyEndpoint": false
+  },
+  {
+    "method": "POST",
+    "path": "/api/memory-v2/evolution/records",
+    "auth": true,
+    "keyEndpoint": false
+  },
+  {
+    "method": "POST",
+    "path": "/api/memory-v2/evolution/source",
+    "auth": true,
+    "keyEndpoint": false
+  },
+  {
+    "method": "POST",
+    "path": "/api/memory-v2/evolution/operate",
+    "auth": true,
+    "keyEndpoint": false
+  },
+  {
+    "method": "POST",
+    "path": "/api/memory-v2/evolution/forget/plan",
+    "auth": true,
+    "keyEndpoint": false
+  },
+  {
+    "method": "POST",
+    "path": "/api/memory-v2/evolution/forget/commit",
+    "auth": true,
+    "keyEndpoint": false
+  },
+  {
+    "method": "POST",
+    "path": "/api/memory-v2/evolution/forget/cancel",
     "auth": true,
     "keyEndpoint": false
   },
