@@ -1,3 +1,4 @@
+/* global location */
 import { test, expect } from '@playwright/test';
 import http from 'node:http';
 import { once } from 'node:events';

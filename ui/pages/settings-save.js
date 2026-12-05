@@ -14,7 +14,7 @@ import {
 } from '../core/dom-util.js';
 import { $, $$ } from '../core/dom.js';
 import {
-  IO_PROFILES, asrHostOf, chatModelLabel, clampInt, hasOwnPrice, hostOfUrl, memThreshold, mulOf, normalizeAsrMax, normalizeImageGenMax,
+  IO_PROFILES, asrHostOf, chatModelLabel, clampInt, hasOwnPrice, hostOfUrl, mulOf, normalizeAsrMax, normalizeImageGenMax,
   normalizeStickerCollectMax, normalizeStickerMax, parseList, sliderToTierUI
 } from '../core/format.js';
 import { state } from '../core/state.js';
@@ -37,7 +37,7 @@ import { syncThinkingUi } from './settings.js';
  * （贪心解码）保存后，存回去的却是 1200 / 0.25 / 0.8，界面上看着像"没保存"。
  * 这几个控件的 min 本来就写着 0，0 是文档化的合法值（2026-10-08 审查）。
  *
- * 语义：清空 / 非法 → 保持原值（再退回 fallback，与 memThreshold 的口径一致）；
+ * 语义：清空 / 非法 → 保持原值（再退回默认值）；
  *       合法值 → 按 [min,max] 收口。
  */
 function numKeep(raw, current, min, max, fallback) {
@@ -158,30 +158,6 @@ async function saveConfig({ quiet = false } = {}) {
     };
   }
 
-  if (sec === 'memory') {
-    patch.memory = {
-      ...(c.memory || {}),
-      consolidateEnabled: chk('#cfg-mem-consolidate', c.memory?.consolidateEnabled !== false),
-      forgettingEnabled: chk('#cfg-mem-forgetting', c.memory?.forgettingEnabled !== false),
-      handoffEnabled: chk('#cfg-mem-handoff', c.memory?.handoffEnabled !== false),
-      useChatModel: chk('#cfg-mem-usechat', c.memory?.useChatModel !== false),
-      provider: val('#cfg-mem-provider', c.memory?.provider || '').trim(),
-      model: val('#cfg-mem-model', c.memory?.model || '').trim(),
-      consolidateMinIntervalMs: Number(val('#cfg-mem-interval', c.memory?.consolidateMinIntervalMs ?? 21600000)) || 21600000,
-      // 发现新人的门槛：这两项决定"聊天多但零印象"的人能不能进记忆
-      discoverMinMessages: memThreshold(val('#cfg-mem-discover-min', c.memory?.discoverMinMessages ?? 20), c.memory?.discoverMinMessages, 500, 20),
-      discoverMaxMembers: memThreshold(val('#cfg-mem-discover-max', c.memory?.discoverMaxMembers ?? 3), c.memory?.discoverMaxMembers, 20, 3),
-      maxImpressionsPerPerson: Math.max(5, Math.min(200, Number(val('#cfg-mem-max-per-person', c.memory?.maxImpressionsPerPerson ?? 50)) || 50)),
-      impressionRetentionDays: Math.max(0, Math.min(3650, Number(val('#cfg-mem-retention-days', c.memory?.impressionRetentionDays ?? 0)) || 0)),
-      // #13 记忆可见性：默认 global + 不隐藏 = 历史行为
-      visibility: {
-        mode: val('#cfg-mem-visibility', c.memory?.visibility?.mode === 'perChat' ? 'perChat' : 'global'),
-        hidePrivateInGroup: chk('#cfg-mem-hideprivate', c.memory?.visibility?.hidePrivateInGroup === true)
-      },
-      privateSharedContext: chk('#cfg-mem-private-shared', c.memory?.privateSharedContext === true),
-      crossScopeSharedContext: chk('#cfg-mem-cross-scope-shared', c.memory?.crossScopeSharedContext === true)
-    };
-  }
 
   if (sec === 'experiments') {
     const autoFriendEnabled = chk(
@@ -209,10 +185,6 @@ async function saveConfig({ quiet = false } = {}) {
     patch.incidentPilot = {
       ...(c.incidentPilot || {}),
       enabled: chk('#cfg-incident-pilot-enabled', c.incidentPilot?.enabled === true)
-    };
-    patch.livingMemory = {
-      ...(c.livingMemory || {}),
-      enabled: chk('#cfg-living-memory-enabled', c.livingMemory?.enabled === true)
     };
     // 群游戏在本页只保留生命周期开关；详细配置与「正在进行的局」在「设置 → 群游戏」。
     // 两个页面各写一半 patch 段容易漏字段，所以这里只写 enabled 一个字段。
@@ -1007,10 +979,6 @@ async function saveConfig({ quiet = false } = {}) {
         ...(c.humanize?.personaState || {}),
         enabled: chk('#cfg-humanize-state-enabled', c.humanize?.personaState?.enabled !== false)
       },
-      relationship: {
-        ...(c.humanize?.relationship || {}),
-        enabled: chk('#cfg-humanize-relationship-enabled', c.humanize?.relationship?.enabled !== false)
-      },
       memeUse: {
         ...(c.humanize?.memeUse || {}),
         level: (() => {
@@ -1199,8 +1167,7 @@ async function saveConfig({ quiet = false } = {}) {
       refreshMs: Math.max(1000, Number(val('#cfg-refreshms', c.ui?.refreshMs ?? 15000)) || 15000)
     };
     delete patch.ui.mode;
-    // 不再回传 memberNotes：备注有自己的写入口（人物记忆页 saveMemberNote 的 __replace__ /
-    // 模型工具 set_member_note），这里拿可能过期的快照做深合并，会把别处已删的备注合并复活
+    // 跳过已有联系人备注，避免旧 UI 快照覆盖已保存的配置。
     //（2026-10-10 复核：深合并删不掉键，但能把控制台快照里还留着的键加回来）。
   }
 

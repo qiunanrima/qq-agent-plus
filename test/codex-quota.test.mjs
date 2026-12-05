@@ -34,6 +34,7 @@ test('Codex quota only runs on explicit read, coalesces, caches for a minute and
 });
 
 test('Codex quota uses only advertised /status without MCP and refuses unsupported adapters before prompting', async t => {
+  await fs.mkdir(path.resolve('.codex'), { recursive: true });
   const workspace = await fs.mkdtemp(path.resolve('.codex/codex-quota-'));
   await fs.mkdir(path.join(workspace, 'codex-home'));
   t.after(() => fs.rm(workspace, { recursive: true, force: true }));

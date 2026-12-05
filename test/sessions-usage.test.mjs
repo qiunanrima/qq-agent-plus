@@ -22,7 +22,7 @@ test('历史未分类、后台来源和在途聊天按功能分摊且不丢原�
   reg.recordExternalUsage({ promptTokens: 200, completionTokens: 20, totalTokens: 220, calls: 1 }, { source: 'group-digest', model: 'deepseek-chat' });
   reg.current.set('in-flight', { usage: { promptTokens: 300, completionTokens: 30, totalTokens: 330, calls: 3 }, model: 'deepseek-chat' });
   const usage = reg.todayUsage(todayKey());
-  assert.equal(usage.byFeature['personality-review'].tokens, 110);
+  assert.equal(usage.byFeature.external.tokens, 110);
   assert.equal(usage.byFeature['group-digest'].tokens, 220);
   assert.equal(usage.byFeature.chat.calls, 3);
   assert.equal(Object.values(usage.byFeature).reduce((sum, row) => sum + row.tokens, 0), usage.totalTokens);

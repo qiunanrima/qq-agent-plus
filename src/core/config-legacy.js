@@ -18,13 +18,13 @@ import { DEFAULT_TIME_CONTROL, normalizeTimeControl } from './time-control.js';
 import { normalizeTokenSaverMode } from './token-saver.js';   // 零依赖模块，避免循环依赖
 import { normalizeMomentWindows } from '../features/moment-schedule.js';
 import { PLATFORM_GATE_KEYS, PRIVATE_FILE_DEFAULT_MAX_KIB, privateFileMaxKiB } from './platform-gates.js';
-import { LIVING_MEMORY_DEFAULTS, normalizeLivingMemoryConfig } from '../living-memory/config.js';
-import { PERSONALITY_MEMORY_DEFAULTS, normalizePersonalityMemoryConfig } from '../personality-memory/config.js';
 import { SUBAGENT_DEFAULTS, normalizeSubagentConfig } from '../subagents/config.js';
 import { privateCacheConfig } from '../private-cache/window.js';
+import { removeRetiredMemoryConfig } from './config-retired-memory.js';
 import { WEB_FETCH_BROWSER_DEFAULTS, normalizeWebFetchBrowserConfig } from '../web-fetch-browser/config.js';
 import { WECHAT_DEFAULTS, normalizeWechatConfig } from '../agent-wechat/config.js';
 import { ANTIGRAVITY_DEFAULTS } from '../antigravity-cli/config.js';
+import { MEMORY_V2_DEFAULTS, normalizeMemoryV2Config } from '../memory-v2/config.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 // 控制台把 updateConfig 的校验失败映射成 400：用显式标记，不靠匹配错误文案
@@ -56,6 +56,7 @@ export function getConfigConflict() {
 }
 
 export const DEFAULT_CONFIG = {
+  memoryV2: { ...MEMORY_V2_DEFAULTS },
   modelFallback: { ...MODEL_FALLBACK_DEFAULTS, order: [...MODEL_FALLBACK_DEFAULTS.order] },
   antigravityCli: { ...ANTIGRAVITY_DEFAULTS },
   codexCli: { ...CODEX_DEFAULTS },
@@ -374,9 +375,9 @@ export const DEFAULT_CONFIG = {
   maxConcurrentRuns: 2,     // 全局同时进行的 agent 运行数
   // 对话线程试点：默认关闭，可从控制台动态切换，不影响旧触发模式。
   conversation: {
-    mode: 'legacy',                  // legacy | threaded | lifecycle | perception
+    mode: 'legacy',                  // legacy | threaded | lifecycle
     unifiedMode: true,               // false 时允许 groupModes 按群覆盖
-    groupModes: {},                  // { [groupId]: legacy | threaded | lifecycle | perception }
+    groupModes: {},                  // { [groupId]: legacy | threaded | lifecycle }
     continuationWindowMs: 180000,    // 机器人发言后，同一参与者确定性续接窗口
     threadTtlMs: 1800000,            // 线程空闲多久后关闭
     continuationContextCount: 100,   // threaded 续接唤醒时携带的历史消息条数
@@ -433,10 +434,6 @@ export const DEFAULT_CONFIG = {
       enabled: true,
       sleepStart: '00:00',
       sleepEnd: '07:00'
-    },
-    // 记住和每个人的互动次数，格式化成"关系：刚认识/有点熟/熟/很熟"。
-    relationship: {
-      enabled: true
     },
     // 梗密度：off=不主动用梗；light=只接对方用过的梗；normal=贴合时用一次；heavy=闲聊里更主动。
     // 技术/学习/情绪严肃场景仍由平台规则压住，不受这里影响。
@@ -909,40 +906,7 @@ export const DEFAULT_CONFIG = {
   // 被屏蔽群员的消息在入口处直接丢弃——不存档、不触发会话、不作为提示词背景。
   // 机器人自己的消息不受影响。仅群聊有意义（私聊要屏蔽请直接用白名单/黑名单）。
   blocklist: {},
-  // 记忆自动整理：条数超阈值且距上次超过冷却时间时，在运行结束后后台合并/去重/删过时
-  memory: {
-    // 核心两层记忆：全局今日/昨日海马 + 长期记忆按索引取正文。
-    unifiedGraduated: false,
-    unifiedEnabled: false,
-    hippocampusEnabled: true,
-    forgettingEnabled: true,
-    consolidateEnabled: true,
-    consolidateMinIntervalMs: 21600000,  // 默认 6 小时
-    handoffEnabled: true,
-    handoffTtlMinutes: 1440,
-    handoffMaxChars: 4000,
-    // 每条人物印象最长 300 字；每人最多保留多少条、自动印象保留多少天。
-    // manual（控制台手写）永远不因这两项被删除；默认 0 天 = 不按时间过期（只受条数上限约束）。
-    // 不默认按时间删，是为了升级老库时不把几年前的历史印象当成“过期垃圾”直接清掉；
-    // 需要自动过期时由管理员显式设 1–3650 天。
-    maxImpressionsPerPerson: 50,
-    impressionRetentionDays: 0,
-    useChatModel: true,                   // true = 整理模型跟随聊天模型；false = 使用下方专用模型
-    provider: '',                         // 专用模型所属提供商 id（useChatModel=false 时生效）
-    model: '',                            // 专用模型 id（useChatModel=false 时生效）
-    // 记忆可见性（#13）：默认与历史行为逐字一致（global + 不隐藏），切换必须显式操作
-    visibility: { mode: 'global', hidePrivateInGroup: false },
-    // 私聊上下文共享（issue #14）：默认关，保持每个私聊各自的历史/交接。
-    // 打开后只在**读取**侧把最近私聊消息与交接合并；写入、发送目标、群聊都不变。
-    privateSharedContext: false,
-    // 群聊与私聊共用最近上下文（issue #14 第二项）：默认关。打开后只在读取侧把群聊/私聊
-    // 的最近消息与交接合并，消息标明来源；写入、发送目标、长记忆可见性都不变。
-    crossScopeSharedContext: false
-  },
-  // 长期语义记忆：独立服务 + 向量库，默认关闭且先走 shadow，不改变既有 MemoryStore 行为。
-  livingMemory: structuredClone(LIVING_MEMORY_DEFAULTS),
   characterLife: { enabled: false, graduated: false },
-  personalityMemory: structuredClone(PERSONALITY_MEMORY_DEFAULTS),
   subagent: structuredClone(SUBAGENT_DEFAULTS),
   privateCache: privateCacheConfig(),
   webFetchBrowser: structuredClone(WEB_FETCH_BROWSER_DEFAULTS),
@@ -1421,7 +1385,9 @@ function migrateConfig(parsed) {
   if (!isPlainObject(parsed)) parsed = {};
   const out = structuredClone(parsed);
   out.privateCache = privateCacheConfig(out.privateCache);
+  removeRetiredMemoryConfig(out);
   out.webFetchBrowser = normalizeWebFetchBrowserConfig(out.webFetchBrowser);
+  out.memoryV2 = normalizeMemoryV2Config(out.memoryV2);
   // 名单/数组段统一归一化：手改或 API 传成字符串/对象时，入站路径的 .map、
   // 模型请求的 .find、设置页的 .join 会直接抛，机器人静默不回复。
   // 这里按"空名单/空数组"恢复，而不是把类型错误带进运行期。
@@ -1465,15 +1431,6 @@ function migrateConfig(parsed) {
   }
   out.skills.allowPrivateIndex = out.skills.allowPrivateIndex === true;
   // 记忆容量/保留期：夹在可解释范围内；手写条目不受影响。
-  if (isPlainObject(out.memory)) {
-    for (const key of ['unifiedEnabled', 'unifiedGraduated', 'hippocampusEnabled', 'forgettingEnabled']) {
-      if (out.memory[key] !== undefined && typeof out.memory[key] !== 'boolean') throw new Error(`memory.${key} 必须是布尔值`);
-    }
-    const max = Math.round(Number(out.memory.maxImpressionsPerPerson));
-    if (Number.isFinite(max)) out.memory.maxImpressionsPerPerson = Math.max(5, Math.min(200, max));
-    const days = Math.round(Number(out.memory.impressionRetentionDays));
-    if (Number.isFinite(days)) out.memory.impressionRetentionDays = Math.max(0, Math.min(3650, days));
-  }
   // store 段缺失或形状坏掉时整段丢掉，交给默认值合并：补一个空对象会让后面的概率迁移
   // 以为"用户明确写了 0%"，把默认的全响应改成不响应。
   if (out.store !== undefined && !isPlainObject(out.store)) delete out.store;
@@ -2242,20 +2199,13 @@ export function updateConfig(patch, { force = false } = {}) {
   }
   next.tokenSaver = { ...(next.tokenSaver || {}), mode: normalizeTokenSaverMode(next.tokenSaver?.mode) };
   next.timeControl = normalizeTimeControl(next.timeControl);
-  next.livingMemory = normalizeLivingMemoryConfig(next.livingMemory);
   const life = next.characterLife || {};
   const validTime = value => typeof value === 'string' && /^([01]\d|2[0-3]):[0-5]\d$/.test(value);
   const schedule = validTime(life.sleepStart) && validTime(life.sleepEnd) && life.sleepStart !== life.sleepEnd;
   next.characterLife = {
     enabled: life.enabled === true, graduated: life.graduated === true, adaptive: life.adaptive !== false,
-    sleepStart: schedule ? life.sleepStart : '', sleepEnd: schedule ? life.sleepEnd : '',
-    aliases: Object.fromEntries(Object.entries(life.aliases || {}).filter(([key, values]) =>
-      /^(group|private):\d+$/.test(key) && Array.isArray(values)).slice(0, 100).map(([key, values]) => [key,
-      values.slice(0, 75).filter(pair => Array.isArray(pair) && pair.length === 2
-        && pair.every(value => typeof value === 'string' && value.trim() && value.length <= 80))
-        .map(pair => pair.map(value => value.trim()))]))
+    sleepStart: schedule ? life.sleepStart : '', sleepEnd: schedule ? life.sleepEnd : ''
   };
-  next.personalityMemory = normalizePersonalityMemoryConfig(next.personalityMemory);
   try { next.agentWechat = normalizeWechatConfig(next.agentWechat); }
   catch (error) { throw invalidConfig(error.message); }
   next.subagent = normalizeSubagentConfig(next.subagent);
@@ -2272,11 +2222,11 @@ export function updateConfig(patch, { force = false } = {}) {
   validateCliConfigs(next, safePatch, invalidConfig);
   next.dailyMoments.scheduleWindows = normalizeMomentWindows(next.dailyMoments.scheduleWindows);
   if (!['observe', 'active'].includes(next.runtime?.mode)) throw invalidConfig('Invalid runtime mode');
-  if (!['legacy', 'threaded', 'lifecycle', 'perception'].includes(next.conversation?.mode)) {
+  if (!['legacy', 'threaded', 'lifecycle'].includes(next.conversation?.mode)) {
     throw invalidConfig('Invalid conversation mode');
   }
   for (const mode of Object.values(next.conversation?.groupModes || {})) {
-    if (!['legacy', 'threaded', 'lifecycle', 'perception'].includes(mode)) {
+    if (!['legacy', 'threaded', 'lifecycle'].includes(mode)) {
       throw invalidConfig('Invalid group conversation mode');
     }
   }
@@ -2679,7 +2629,7 @@ export function conversationConfigForChat(chatKey) {
   const [kind, id] = String(chatKey || '').split(':');
   if (kind !== 'group' || !id) return conversation;
   const mode = conversation.groupModes?.[id];
-  return ['legacy', 'threaded', 'lifecycle', 'perception'].includes(mode)
+  return ['legacy', 'threaded', 'lifecycle'].includes(mode)
     ? { ...conversation, mode }
     : conversation;
 }

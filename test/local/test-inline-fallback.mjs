@@ -1,4 +1,4 @@
-// 本地回归：内联工具调用兜底 —— 解析器本身 + 三个模块的解析函数 + 空间互动整条链路。
+// 本地回归：内联工具调用兜底 —— 解析器本身 + 两个模块的解析函数 + 空间互动整条链路。
 //
 // 用法：
 //   T=$(mktemp -d); QQ_AGENT_DATA_DIR=$T node test/local/test-inline-fallback.mjs
@@ -8,7 +8,6 @@
 import fs from 'node:fs';
 
 const { parseInlineToolCalls, resolveToolCalls } = await import(new URL('../../src/tools/inline-tools.js', import.meta.url).href);
-const { parseRelationshipResponse } = await import(new URL('../../src/pilots/relationship-pilot.js', import.meta.url).href);
 const { parseFriendReview } = await import(new URL('../../src/identity/identity-pilot-core.js', import.meta.url).href);
 const { parseManualFriendReview } = await import(new URL('../../src/identity/identity-pilot.js', import.meta.url).href);
 const { QzoneInteractionManager } = await import(new URL('../../src/features/qzone-interactions.js', import.meta.url).href);
@@ -42,11 +41,7 @@ check('输出统一成 OpenAI 结构', (() => {
     && JSON.parse(c.function.arguments).stickerId === 277;
 })());
 
-console.log('\n=== T2 三个模块的解析函数（内联文本应该能取到决定）===');
-const inlineRel = { message: { role: 'assistant', content: '<tool_call>\n<function=submit_relationship_events>\n<parameter=events>[]</parameter>\n</function>\n</tool_call>' } };
-let relErr = '';
-try { parseRelationshipResponse(inlineRel, []); } catch (e) { relErr = String(e.message); }
-check('关系评估：不再报"未提交唯一"', !/未提交唯一/.test(relErr), relErr ? '（改为:' + relErr.slice(0, 40) + '）' : '（解析通过）');
+console.log('\n=== T2 两个模块的解析函数（内联文本应该能取到决定）===');
 
 const inlineFriend = { message: { role: 'assistant', content: '<tool_call>\n<function=submit_friend_review>\n<parameter=rating>{"quality":3}</parameter>\n<parameter=reason>看着还行</parameter>\n</function>\n</tool_call>' } };
 let idErr = '';

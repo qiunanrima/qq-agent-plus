@@ -15,9 +15,8 @@ import {
 } from '../core/format.js';
 import { state } from '../core/state.js';
 import { openPriceDialog } from './settings.js';
-const FEATURE_LABELS = { chat: '聊天', hippocampus: '海马消化', 'personality-extract': '人格提取',
-  'personality-review': '人格核验', 'living-memory': '长期记忆提炼', 'memory-consolidation': '记忆整理',
-  'group-digest': '群日报', 'admin-briefing': '管理员早报', perception: '感知唤醒', subagent: '子代理',
+const FEATURE_LABELS = { chat: '聊天',
+  'group-digest': '群日报', 'admin-briefing': '管理员早报', subagent: '子代理',
   external: '其他后台', unattributed: '历史未分类' };
 /** 设置页「远程价格表」状态行：来源（在线/缓存/内置）、时间、条目数、错误。 */
 /**

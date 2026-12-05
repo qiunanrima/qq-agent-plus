@@ -473,7 +473,7 @@ test('storage 能力的三个上限要真拦（单值 32KB / 总量 256KB / 每�
     clock += 61_000;      // 换一分钟就恢复
     await set({ key: 'after', value: 'v' });
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+    await fs.promises.rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });
 

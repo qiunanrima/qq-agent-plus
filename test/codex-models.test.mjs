@@ -9,6 +9,7 @@ import { registerCodexRoutes } from '../src/codex-cli/routes.js';
 const fixture = fileURLToPath(new URL('./fixtures/codex-acp.mjs', import.meta.url));
 
 test('model discovery while disabled sends no prompt or MCP and cleans process workspace', async t => {
+  await fs.mkdir(path.resolve('.codex'), { recursive: true });
   const workspace = await fs.mkdtemp(path.resolve('.codex/codex-catalog-'));
   await fs.mkdir(path.join(workspace, 'codex-home'));
   t.after(() => fs.rm(workspace, { recursive: true, force: true }));

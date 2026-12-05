@@ -17,15 +17,6 @@ function tool(name) {
   return buildToolDefs().find((entry) => entry.name === name);
 }
 
-test('finish accepts a supplied episode summary, and missing summary is a correctable no-effect error', async () => {
-  const f = context();
-  const empty = await tool('finish').execute(f.ctx, { threadDisposition: 'listening' });
-  assert.equal(empty.errorCode, 'INVALID_TOOL_ARGUMENTS'); assert.equal(empty.noEffect, true);
-  assert.equal(f.ctx.session.finishReason, undefined);
-  const fixed = await tool('finish').execute(f.ctx, { episodeSummary: '旁听群友闲聊', threadDisposition: 'listening' });
-  assert.ok(!fixed.isError); assert.equal(f.ctx.session.finishReason, '旁听群友闲聊');
-});
-
 test('API tool entry accepts OneBot poke aliases once and keeps target validation', async () => {
   for (const alias of ['user_id', 'userId', 'target_user_id']) {
     const f = context();
@@ -216,44 +207,7 @@ test('finish conservatively repairs unescaped quotes inside string values', asyn
   assert.equal(result.argumentsRepaired, true);
   assert.equal(result.parsedArgs.openQuestions[0], '长路口中的"uw"指哪款游戏（未确认）');
   assert.equal(f.ctx.session.finishReason, '等待对方解释 uw');
-  assert.equal(f.ctx.session.handoffDraft.openQuestions[0], '长路口中的"uw"指哪款游戏（未确认）');
   assert.equal(f.ctx.session.threadDisposition, 'listening');
-});
-
-test('会话交接关闭时 finish 不再写交接草稿', async () => {
-  const { updateConfig } = await import('../src/core/config.js');
-  updateConfig({ memory: { handoffEnabled: false } });
-  try {
-    const f = context();
-    const result = await tool('finish').execute(f.ctx, { summary: '本轮结束', topic: '不该被交接' });
-    assert.equal(result.isError, undefined, result.content);
-    assert.equal(f.ctx.session.finishReason, '本轮结束', '结论仍要记在会话上');
-    assert.equal(f.ctx.session.handoffDraft, undefined, '关掉交接后不能再生成草稿');
-    assert.match(result.content, /"handoffPending":\s*false/);
-  } finally {
-    updateConfig({ memory: { handoffEnabled: true } });
-  }
-});
-
-test('memory_append 私聊同样只认出现过的成员（编错号不给陌生人永久挂印象）', async () => {
-  const appended = [];
-  const f = context({
-    kind: 'private', chatId: '42', chatKey: 'private:42',
-    memory: { append: (chatKey, category, content, extra) => { appended.push([chatKey, content, extra]); return { saved: true }; } }
-  });
-  const rejected = await tool('memory_append').execute(f.ctx, {
-    category: 'memberImpression', userId: '999', target: '路人', content: '编出来的号码'
-  });
-  assert.equal(rejected.isError, true);
-  assert.match(rejected.content, /不是当前会话中出现过的成员/);
-  assert.deepEqual(appended, [], '拒绝时不得写库');
-
-  const okWrite = await tool('memory_append').execute(f.ctx, {
-    category: 'memberImpression', userId: '42', target: '对方', content: '对端本人可以记'
-  });
-  assert.equal(okWrite.isError, undefined);
-  assert.equal(appended.length, 1);
-  assert.equal(appended[0][0], 'private:42');
 });
 
 test('fetch_url 的外部正文过段头弱化（最后一条漏网通道）', async () => {
@@ -465,14 +419,13 @@ test('get_recent_messages / get_message_detail 与提示词同形：正文缺引
 test('过去状态：有历史但这次没带（档位 0 条）时，不说"你第一次参与"', async () => {
   const { buildUserPrompt, buildPastState } = await import('../src/llm/prompt.js');
   const { ChatStore } = await import('../src/core/store.js');
-  const { MemoryStore } = await import('../src/memory/memory.js');
   const store = new ChatStore(0);
   const chatKey = 'group:777001';
   store.appendIncoming(chatKey, { mid: 6001, ts: Date.now() - 60000, senderId: '42', senderName: '阿卡林', text: '之前聊过的一句' });
   store.drainUnread(chatKey);
   const base = {
     chatKey, kind: 'group', chatId: '777001', chatName: '测试群', store,
-    memory: new MemoryStore(), stickerEntries: [], triggerEntries: [],
+    stickerEntries: [], triggerEntries: [],
     selfNickname: '测试机', selfLastMessageAt: 0, lastMessageAt: Date.now(), recentCount: 1,
     runSeq: 1, moreUnreadDuringRun: false, proactive: true
   };
@@ -537,22 +490,6 @@ test('过去状态按控制台上限 500 条 / 100000 字符读取，不再偷�
     cfg.store.pastStateMaxChars = old.pastStateMaxChars;
     cfg.store.contextLayering = old.contextLayering;
   }
-});
-
-test('memory_query 有条数上限：跨会话记忆不会被一次全灌进一个群的上下文（2026-10-03 全量审查）', async () => {
-  const many = Array.from({ length: 200 }, (_, i) => ({
-    userId: String(1000 + i), name: `人${i}`, impression: 'x'.repeat(120),
-    lastObservedAt: Date.now() - i * 1000, sourceChatKeys: ['private:1']
-  }));
-  const fx = context({
-    memory: { query: () => ({ memberImpression: many }) },
-    chatKey: 'group:1'
-  });
-  const all = JSON.parse((await tool('memory_query').execute(fx.ctx, {})).content);
-  assert.ok(all.memberImpression.length <= 40, `不传 userId 时应截断到 40 条以内，实际 ${all.memberImpression.length}`);
-  assert.match(String(all.note || ''), /前|共/, '要如实说明截断了');
-  const one = JSON.parse((await tool('memory_query').execute(fx.ctx, { userId: '1005' })).content);
-  assert.equal(one.memberImpression.length, 1, '指定 userId 时只给这个人的');
 });
 
 test('list_stickers：关掉「查看表情库里的图」后只返回有备注的条目（与提示词清单同口径）', async () => {

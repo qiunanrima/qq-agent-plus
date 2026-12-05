@@ -630,30 +630,6 @@
     "keyEndpoint": false
   },
   {
-    "method": "GET",
-    "path": "/api/assets/memory",
-    "auth": true,
-    "keyEndpoint": false
-  },
-  {
-    "method": "POST",
-    "path": "/api/assets/memory",
-    "auth": true,
-    "keyEndpoint": false
-  },
-  {
-    "method": "PUT",
-    "path": "/api/assets/memory",
-    "auth": true,
-    "keyEndpoint": false
-  },
-  {
-    "method": "DELETE",
-    "path": "/api/assets/memory",
-    "auth": true,
-    "keyEndpoint": false
-  },
-  {
     "method": "PUT",
     "path": "/^\\/api\\/assets\\/stickers\\/([^/]+)$/",
     "auth": true,
@@ -961,138 +937,6 @@
   },
   {
     "method": "GET",
-    "path": "/api/memory/insights",
-    "auth": true,
-    "keyEndpoint": false
-  },
-  {
-    "method": "GET",
-    "path": "/api/memory/search",
-    "auth": true,
-    "keyEndpoint": false
-  },
-  {
-    "method": "GET",
-    "path": "/api/memory-files",
-    "auth": true,
-    "keyEndpoint": false
-  },
-  {
-    "method": "POST",
-    "path": "/api/memory-files/consolidate",
-    "auth": true,
-    "keyEndpoint": false
-  },
-  {
-    "method": "GET",
-    "path": "/^\\/api\\/memory-files\\/(group|private)_(\\d+)$/",
-    "auth": true,
-    "keyEndpoint": false
-  },
-  {
-    "method": "PUT",
-    "path": "/^\\/api\\/memory-files\\/(group|private)_(\\d+)\\/handoff$/",
-    "auth": true,
-    "keyEndpoint": false
-  },
-  {
-    "method": "DELETE",
-    "path": "/^\\/api\\/memory-files\\/(group|private)_(\\d+)\\/handoff$/",
-    "auth": true,
-    "keyEndpoint": false
-  },
-  {
-    "method": "DELETE",
-    "path": "/^\\/api\\/memory-files\\/global\\/members\\/(\\d{1,15})$/",
-    "auth": true,
-    "keyEndpoint": false
-  },
-  {
-    "method": "PUT",
-    "path": "/^\\/api\\/memory-files\\/(group|private)_(\\d+)\\/members\\/(\\d+)$/",
-    "auth": true,
-    "keyEndpoint": false
-  },
-  {
-    "method": "DELETE",
-    "path": "/^\\/api\\/memory-files\\/(group|private)_(\\d+)\\/members\\/(\\d+)$/",
-    "auth": true,
-    "keyEndpoint": false
-  },
-  {
-    "method": "GET",
-    "path": "/api/unified-memory/status",
-    "auth": true,
-    "keyEndpoint": false
-  },
-  {
-    "method": "GET",
-    "path": "/api/unified-memory/records",
-    "auth": true,
-    "keyEndpoint": false
-  },
-  {
-    "method": "GET",
-    "path": "/api/living-memory/status",
-    "auth": true,
-    "keyEndpoint": false
-  },
-  {
-    "method": "GET",
-    "path": "/api/living-memory/last-recall",
-    "auth": true,
-    "keyEndpoint": false
-  },
-  {
-    "method": "GET",
-    "path": "/api/living-memory/memories",
-    "auth": true,
-    "keyEndpoint": false
-  },
-  {
-    "method": "POST",
-    "path": "/api/living-memory/recall-test",
-    "auth": true,
-    "keyEndpoint": false
-  },
-  {
-    "method": "POST",
-    "path": "/api/living-memory/memories",
-    "auth": true,
-    "keyEndpoint": false
-  },
-  {
-    "method": "GET",
-    "path": "/^\\/api\\/living-memory\\/memories\\/([0-9A-Za-z-]+)$/",
-    "auth": true,
-    "keyEndpoint": false
-  },
-  {
-    "method": "DELETE",
-    "path": "/^\\/api\\/living-memory\\/memories\\/([0-9A-Za-z-]+)$/",
-    "auth": true,
-    "keyEndpoint": false
-  },
-  {
-    "method": "POST",
-    "path": "/^\\/api\\/living-memory\\/memories\\/([0-9A-Za-z-]+)\\/archive$/",
-    "auth": true,
-    "keyEndpoint": false
-  },
-  {
-    "method": "POST",
-    "path": "/^\\/api\\/living-memory\\/memories\\/([0-9A-Za-z-]+)\\/restore$/",
-    "auth": true,
-    "keyEndpoint": false
-  },
-  {
-    "method": "GET",
-    "path": "/api/living-memory/graph",
-    "auth": true,
-    "keyEndpoint": false
-  },
-  {
-    "method": "GET",
     "path": "/api/providers",
     "auth": true,
     "keyEndpoint": false
@@ -1184,54 +1028,6 @@
   {
     "method": "POST",
     "path": "/api/providers/test-all",
-    "auth": true,
-    "keyEndpoint": false
-  },
-  {
-    "method": "GET",
-    "path": "/api/memory/hippocampus",
-    "auth": true,
-    "keyEndpoint": false
-  },
-  {
-    "method": "GET",
-    "path": "/api/memory/hippocampus/people",
-    "auth": true,
-    "keyEndpoint": false
-  },
-  {
-    "method": "POST",
-    "path": "/api/memory/reset-all",
-    "auth": true,
-    "keyEndpoint": false
-  },
-  {
-    "method": "GET",
-    "path": "/api/personality-memory/status",
-    "auth": true,
-    "keyEndpoint": false
-  },
-  {
-    "method": "GET",
-    "path": "/api/memory/shared-experiences",
-    "auth": true,
-    "keyEndpoint": false
-  },
-  {
-    "method": "POST",
-    "path": "/api/personality-memory/collect",
-    "auth": true,
-    "keyEndpoint": false
-  },
-  {
-    "method": "POST",
-    "path": "/^\\/api\\/personality-memory\\/entries\\/([0-9a-f-]+)$/",
-    "auth": true,
-    "keyEndpoint": false
-  },
-  {
-    "method": "DELETE",
-    "path": "/^\\/api\\/personality-memory\\/entries\\/([0-9a-f-]+)$/",
     "auth": true,
     "keyEndpoint": false
   },
@@ -1334,12 +1130,6 @@
   {
     "method": "POST",
     "path": "/api/persona-templates",
-    "auth": true,
-    "keyEndpoint": false
-  },
-  {
-    "method": "POST",
-    "path": "/api/persona/reset-handoffs",
     "auth": true,
     "keyEndpoint": false
   },
@@ -1454,6 +1244,156 @@
   {
     "method": "POST",
     "path": "/api/reminders/cancel",
+    "auth": true,
+    "keyEndpoint": false
+  },
+  {
+    "method": "POST",
+    "path": "/api/memory-v2/work/records",
+    "auth": true,
+    "keyEndpoint": false
+  },
+  {
+    "method": "POST",
+    "path": "/api/memory-v2/work/operate",
+    "auth": true,
+    "keyEndpoint": false
+  },
+  {
+    "method": "POST",
+    "path": "/api/memory-v2/work/forget/plan",
+    "auth": true,
+    "keyEndpoint": false
+  },
+  {
+    "method": "POST",
+    "path": "/api/memory-v2/work/forget/commit",
+    "auth": true,
+    "keyEndpoint": false
+  },
+  {
+    "method": "POST",
+    "path": "/api/memory-v2/work/forget/cancel",
+    "auth": true,
+    "keyEndpoint": false
+  },
+  {
+    "method": "GET",
+    "path": "/api/memory-v2/status",
+    "auth": true,
+    "keyEndpoint": false
+  },
+  {
+    "method": "GET",
+    "path": "/api/memory-v2/scopes",
+    "auth": true,
+    "keyEndpoint": false
+  },
+  {
+    "method": "POST",
+    "path": "/api/memory-v2/records",
+    "auth": true,
+    "keyEndpoint": false
+  },
+  {
+    "method": "POST",
+    "path": "/api/memory-v2/simulate",
+    "auth": true,
+    "keyEndpoint": false
+  },
+  {
+    "method": "POST",
+    "path": "/api/memory-v2/source",
+    "auth": true,
+    "keyEndpoint": false
+  },
+  {
+    "method": "POST",
+    "path": "/api/memory-v2/pin",
+    "auth": true,
+    "keyEndpoint": false
+  },
+  {
+    "method": "POST",
+    "path": "/api/memory-v2/unpin",
+    "auth": true,
+    "keyEndpoint": false
+  },
+  {
+    "method": "POST",
+    "path": "/api/memory-v2/mention-policy",
+    "auth": true,
+    "keyEndpoint": false
+  },
+  {
+    "method": "POST",
+    "path": "/api/memory-v2/no-store",
+    "auth": true,
+    "keyEndpoint": false
+  },
+  {
+    "method": "POST",
+    "path": "/api/memory-v2/forget/plan",
+    "auth": true,
+    "keyEndpoint": false
+  },
+  {
+    "method": "POST",
+    "path": "/api/memory-v2/forget/commit",
+    "auth": true,
+    "keyEndpoint": false
+  },
+  {
+    "method": "POST",
+    "path": "/api/memory-v2/forget/cancel",
+    "auth": true,
+    "keyEndpoint": false
+  },
+  {
+    "method": "POST",
+    "path": "/api/memory-v2/reminders/cancel",
+    "auth": true,
+    "keyEndpoint": false
+  },
+  {
+    "method": "POST",
+    "path": "/api/memory-v2/reminders/reconcile",
+    "auth": true,
+    "keyEndpoint": false
+  },
+  {
+    "method": "POST",
+    "path": "/api/memory-v2/evolution/records",
+    "auth": true,
+    "keyEndpoint": false
+  },
+  {
+    "method": "POST",
+    "path": "/api/memory-v2/evolution/source",
+    "auth": true,
+    "keyEndpoint": false
+  },
+  {
+    "method": "POST",
+    "path": "/api/memory-v2/evolution/operate",
+    "auth": true,
+    "keyEndpoint": false
+  },
+  {
+    "method": "POST",
+    "path": "/api/memory-v2/evolution/forget/plan",
+    "auth": true,
+    "keyEndpoint": false
+  },
+  {
+    "method": "POST",
+    "path": "/api/memory-v2/evolution/forget/commit",
+    "auth": true,
+    "keyEndpoint": false
+  },
+  {
+    "method": "POST",
+    "path": "/api/memory-v2/evolution/forget/cancel",
     "auth": true,
     "keyEndpoint": false
   },

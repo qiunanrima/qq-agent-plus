@@ -46,8 +46,8 @@ test('媒体采集：视频段既留音轨也留画面（群文件里的视频�
   const media = extractMediaFromSegments(segments);
   const kinds = (match) => media.filter((m) => String(m.file || '').startsWith(match)).map((m) => m.kind).sort();
   assert.deepEqual(kinds('a.mp4'), ['audio', 'video'], '视频段要同时给音轨与画面');
-  assert.deepEqual(kinds('b.mp4'), ['audio', 'video'], '群文件里的视频也要给画面');
-  assert.deepEqual(kinds('c.m4a'), ['audio'], '纯音频文件不需要画面');
+  assert.deepEqual(kinds('b.mp4'), ['audio', 'file', 'video'], '群文件保留文件附件并提供音轨和画面');
+  assert.deepEqual(kinds('c.m4a'), ['audio', 'file'], '音频文件保留文件附件但不提供画面');
   assert.deepEqual(kinds('d.amr'), ['audio'], 'QQ 语音只给音轨');
 });
 

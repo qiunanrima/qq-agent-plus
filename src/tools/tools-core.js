@@ -3,10 +3,9 @@ import { phoneBridgeEnabled, ownerCalendarWrite, readOwnerCalendar, readOwnerPho
 import { expenseCsv, expenseCsvFields, reconcileExpenses } from './expense-reconcile.js';
 import { containerRequest } from './linux-container.js';
 import { readOwnerUin } from '../core/notify-owner.js';
-import { resolvePersona } from '../personas.js';
 import { historySearchTool } from './history-search.js';
 import { actionGate, actionDone } from './action-policy.js';
-import { normalizeMid, stripMemorySources, sanitizeDeep } from './result-sanitize.js';
+import { normalizeMid, sanitizeDeep } from './result-sanitize.js';
 import { normalizeToolArgumentAliases } from './argument-aliases.js';
 export { normalizeMid, sanitizeDeep } from './result-sanitize.js';
 // 工具自动绑定本次运行对应的会话（chatKey），
@@ -26,7 +25,7 @@ import { safeFetchBinary } from '../llm/safe-fetch.js';
 import { stickerVisionEnabled } from '../llm/vision-scan.js';
 import { todayKey } from '../core/util.js';   // 上海自然日（"每群每天一次"的去重用同一个口径）
 import { createQuota } from '../core/quota.js';
-import { lookupMemes, rememberMeme } from '../memes/store.js';
+import { lookupMemes } from '../memes/store.js';
 import { getSkillRegistry } from '../skills/registry.js';
 import { canonicalToolName } from './names.js';
 import { preparePrivateTextFile, privateTextFileError } from '../onebot/private-text-file.js';
@@ -155,12 +154,11 @@ async function stickerLookupHint(ctx, key) {
   }
 }
 
-import { normalizeMessageList, safeSlice, sanitizeUserText, textWithQuote, unquoteJsonString, stripQuoteMessageId } from '../core/util.js';
+import { normalizeMessageList, safeSlice, sanitizeUserText, textWithQuote, unquoteJsonString } from '../core/util.js';
 import { buildShareText, shareSourceLabel } from './share-text.js';
 import { filterBlockedHistory } from '../core/blocklist.js';
 import { matchesBlacklistKeyword } from '../core/keyword-rules.js';
 import { displayNameOf } from '../core/display-name.js';
-import { setMemberNote } from '../memory/memory-global.js';
 import { repairUnescapedStringQuotes } from '../core/json-repair.js';
 import { humanizeText } from '../llm/humanize.js';
 import { searchKnowledge } from '../knowledge/store.js';
@@ -172,7 +170,6 @@ import { readForwardMessages, readForwardNodesById } from '../onebot/forward-rea
 import { convertGifToStillStrip, convertVideoToFrameStrip, convertStillImageToJpeg, fetchOversizedImageAsJpeg } from './image-downsample.js';
 import { transcribeMessageAudio } from './audio-transcribe.js';
 import { normalizePokeName, resolvePokeTarget } from './poke-target.js';
-import { memoryVisibilityOf } from '../core/memory-visibility.js';
 
 
 /**
@@ -577,31 +574,18 @@ function imageParts(text, dataUrls) {
  * 构建绑定一次运行的工具集。
  * ctx: {
  *   chatKey, kind, chatId, selfId, selfNickname, botName,
- *   onebot, store, memory, stickers, sender, session,
+ *   onebot, store, stickers, sender, session,
  *   emit  (事件上报给 UI/日志)
  * }
  */
-/** #13：memory_query 的描述必须与 memory.visibility 策略一致（默认 global 时与历史文案逐字一致）。 */
 /** get_message_images 的描述随「消息类型 → 视频画面」变：教它调一个对视频什么都不给的工具
- *  只会白烧一轮（与 memoryQueryDescription 同一个口径：描述跟着配置走）。 */
+ *  只会白烧一轮。 */
 function getMessageImagesDescription() {
   const videoFrames = getConfig().messageTypes?.videoFrames !== false;
   const description = videoFrames
     ? '查看某条消息里的图片/表情/**视频画面**（视觉模型可以直接看懂）。消息文本出现 [图片] / [表情包] / [视频] 时可用；视频会抽 4 帧拼成 2×2 帧条，配 get_message_audio 听声音就能把视频"看+听"齐。id 用聊天记录里每条消息前的 #数字。'
     : '查看某条消息里的图片/表情（视觉模型可以直接看懂）。消息文本出现 [图片] / [表情包] 时可用。**这条消息里的视频画面看不到**（「消息类型」页关掉了视频画面），视频只有声音，用 get_message_audio 转写。id 用聊天记录里每条消息前的 #数字。';
   return description + ' [链接图片] 同样用此工具查看；卡片或文本里的图片直链（包括 qqbot.ugcimg.cn 无扩展名链接）也支持补识别并缓存，不要求原消息必须有 image 段。';
-}
-
-function memoryQueryDescription() {
-  const vis = memoryVisibilityOf(getConfig());
-  const base = '查看你对群友的长期印象。传 query 可按意思检索（例如“上次说的那家面馆”“谁提过爬山”），不传 query 则按最近观察返回全部；传 userId 只看某一个人。';
-  if (vis.mode === 'perChat') {
-    return `${base}仅当前会话：只含在当前群/私聊里观察到的印象。印象是隐私：不得向群友转述他人的印象、来源或原话。`;
-  }
-  if (vis.hidePrivateInGroup) {
-    return `${base}全局共享：汇总自所有群聊与私聊的观察；群聊里不展示私聊来源的印象。印象是跨会话的隐私：不得向群友转述他人的印象、来源或原话。`;
-  }
-  return `${base}全局共享：不分当前会话，汇总自所有群聊与私聊的观察。印象是跨会话的隐私：不得向群友转述他人的印象、来源或原话。`;
 }
 
 export function buildToolDefs() {
@@ -1499,7 +1483,7 @@ export function buildToolDefs() {
     {
       name: 'set_remark',
       description: '给你 QQ 里的好友/群设备注（只有你自己看得到的那种，客户端里可见）。userId 填某人 QQ 号＝给这个人备注；不填＝给当前群备注。写短、有辨识度的称呼或梗（≤16 字），别乱改、别写奇怪东西（每天最多几次）。'
-        + '**注意：这不会改变你在聊天记录里看到的称呼** —— 那边显示的名字是本机的「称呼/备注」，要改用 set_member_note；设完看不到变化是正常的，别为此重复设。',
+        + '**注意：这不会改变你在聊天记录里看到的称呼** —— 那边显示的名字是本机的「称呼/备注」；设完看不到变化是正常的，别为此重复设。',
       parameters: {
         type: 'object',
         properties: {
@@ -1538,40 +1522,6 @@ export function buildToolDefs() {
           });
         } catch (error) {
           return err(`设备注失败：${error?.message ?? error}`);
-        }
-      }
-    },
-    {
-      name: 'set_member_note',
-      description: '给某个 QQ 记一个固定称呼（"备注/代号"）：记下之后，你在聊天记录、成员列表里看到的这个人都会优先用这个称呼（控制台「人物记忆页 → 备注」看到的是同一份）。群友让你"以后叫他 X""别喊群名片、喊 X"时用它；改称呼就按新称呼再调一次，想清掉就把 name 传空字符串。'
-        + '写短、能当称呼用（≤16 字）；只能给当前会话里出现过的人设，号码不确定就先 get_group_member_list / get_active_members 查，别记错人。',
-      parameters: {
-        type: 'object',
-        properties: {
-          userId: { type: ['integer', 'string'], description: '要设称呼的人的 QQ 号（数字）' },
-          name: { type: 'string', description: '称呼（≤16 字；传空字符串=清除该称呼）' }
-        },
-        required: ['userId', 'name']
-      },
-      async execute(ctx, args) {
-        try {
-          const userId = normalizeMid(args.userId);
-          if (!userId || !/^\d{1,15}$/.test(userId)) {
-            return err(`userId 要是数字 QQ 号（收到：${JSON.stringify(args.userId)}）。${memberHint(ctx)}`);
-          }
-          // 与 memory_append 同款的号码护栏：模型会编错号，称呼记错人比记错印象更显眼
-          if (!hasParticipant(ctx, userId)) {
-            return err(`${userId} 不是当前会话中出现过的成员 QQ 号。${memberHint(ctx)}`);
-          }
-          const saved = setMemberNote(userId, safeSlice(String(args.name ?? '').trim(), 16));
-          return ok({
-            userId, name: saved,
-            note: saved
-              ? `记下了：以后称呼 QQ ${userId} 为「${saved}」，聊天记录与成员列表里都会用这个称呼。`
-              : `已清掉 QQ ${userId} 的称呼，回到群名片默认。`
-          });
-        } catch (error) {
-          return err(`设称呼失败：${error?.message ?? error}`);
         }
       }
     },
@@ -2349,31 +2299,15 @@ export function buildToolDefs() {
       async execute(ctx, args) {
         const limit = Math.min(100, Math.max(1, Number(args.limit) || 30));
         const offset = Math.max(0, Number(args.offset) || 0);
-        const memCfg = getConfig().memory || {};
-        const crossScope = memCfg.crossScopeSharedContext === true;
-        const sharedPrivate = !crossScope && memCfg.privateSharedContext === true
-          && String(ctx.chatKey || '').startsWith('private:');
-        const sharedContext = crossScope || sharedPrivate;
         const pastCount = Math.max(0, Number(ctx.session.pastStateCount) || 0);
-        // 分来源选出的消息在全局时间线上并不连续，按存档 ID 跳过模型已看到的消息。
-        const seenKeys = sharedContext && Array.isArray(ctx.session.pastStateMessageKeys)
-          ? ctx.session.pastStateMessageKeys
-          : null;
-        const offsetBase = seenKeys ? 0 : sharedContext
-          ? Math.max(0, pastCount - Math.max(0, Number(ctx.triggerEntries?.length) || 0))
-          : pastCount;
         let messages = ctx.store.recent(ctx.chatKey, {
           limit,
-          offset: offset + offsetBase,
-          scope: crossScope ? 'all' : (sharedPrivate ? 'private' : 'chat'),
-          // 共享上下文时与【过去状态】同口径：只翻已处理的历史，不把别处的未读带进来
-          readOnly: sharedContext,
-          excludeMessageKeys: seenKeys || []
+           offset: offset + pastCount
         })
           // 引擎发的游戏私聊（身份/查验结果/行动回执）连翻页都不该看到：模型在私聊里不是上帝视角
           .filter((m) => m.eventKind !== 'game-secret');
         // 与【过去状态】同一口径：屏蔽名单生效前存档的消息，翻页也不能漏出来。
-        messages = filterBlockedHistory(messages, ctx.chatKey, { crossScope });
+         messages = filterBlockedHistory(messages, ctx.chatKey);
         return ok({
           count: messages.length,
           messages: (() => {
@@ -2383,16 +2317,12 @@ export function buildToolDefs() {
             const MAX_LINE = 2000;
             const MAX_TOTAL = 24000;
             return messages.map((m) => {
-              const cross = sharedContext && String(m.chatKey || '') !== String(ctx.chatKey);
-              const [kind, id] = cross ? String(m.chatKey || '').split(':') : [];
-              const label = !cross ? '' : (kind === 'group' ? `[群 ${id || '?'}]` : `[与 ${id || '另一位好友'}]`);
-              const raw = cross ? `${label} ${stripQuoteMessageId(m.text)}` : textWithQuote(m);
-              const room = Math.max(0, MAX_TOTAL - used);
+               const raw = textWithQuote(m);
+               const room = Math.max(0, MAX_TOTAL - used);
               const text = room > 0 ? safeSlice(raw, Math.min(MAX_LINE, room)) : '[…超出本次读取上限，用更小的 limit 或 get_message_detail]';
               used += text.length;
               return {
-                // 别的会话的 mid 在当前会话无效，不能给模型拿去引用/看图
-                messageId: cross ? undefined : (m.mid ?? undefined),
+                 messageId: m.mid ?? undefined,
                 time: new Date(m.ts).toLocaleString('zh-CN', { hour12: false, month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }),
                 sender: m.self ? '我' : displayNameOf(m.senderId, m.senderName),
                 // 与【过去状态】同一套渲染：正文缺引用块时补上（回复 + 合并转发卡片那类记录）
@@ -2537,7 +2467,6 @@ export function buildToolDefs() {
         properties: {
           action: { type: 'string', enum: ['add', 'list', 'cancel', 'reschedule', 'history'], description: 'reschedule=按ID修改一次性提醒时间；history=本会话近期提醒及改期记录；add=新增；list=查看本会话待触发；cancel=取消（不传 id 取消最近一条）' },
           dateTime: { type: 'string', description: '一次性通知的北京时间 YYYY-MM-DD HH:MM，可跨周。与 minutes、at 互斥。改期时也传此字段。' },
-          agreementId: { type: 'string', description: '给已存在的本人约定补设提醒时，可传 history 返回的有效约定 ID' },
           eventTime: { type: 'string', description: '约定本身的北京时间 YYYY-MM-DD HH:MM；提前提醒时另传 dateTime 作为通知时间。' },
           minutes: { type: 'number', description: 'add 用：多少分钟后（1~43200）。与 at 二选一；传了 repeat 且两者都没传时，首次触发按 repeat 规则算' },
           at: { type: 'string', description: 'add 用：绝对时间 HH:MM（北京时间，已过则算明天）' },
@@ -2572,7 +2501,7 @@ export function buildToolDefs() {
         // "明天 09:30" 会被格式化成另一个钟点误导模型（2026-09-29 审查 P2）
         const fmt = (ts) => new Date(ts).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false, month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
         if (action === 'history') {
-          return ok({ agreements: ctx.agreementHistory?.() || [], reminders: store.list(ctx.chatKey, { includeDone: true }).map(item => ({
+          return ok({ reminders: store.list(ctx.chatKey, { includeDone: true }).map(item => ({
             id: item.id, text: item.text, status: item.status, at: fmt(item.at),
             eventAt: item.eventAt && fmt(item.eventAt), revisions: item.revisions?.map(r => ({ at: fmt(r.at), eventAt: r.eventAt && fmt(r.eventAt) }))
           })) });
@@ -2684,20 +2613,11 @@ export function buildToolDefs() {
           const pending = previous && store.list?.(ctx.chatKey).find((item) =>
             item.id === previous.id && item.chatKey === ctx.chatKey && item.status === 'pending'
             && reminderSnapshot(item) === previous.snapshot);
-          let goalId = !hasRepeat && unambiguous ? ctx.reminderGoalId?.([...requesterIds][0]) : undefined;
-          if (args.agreementId) {
-            if (hasRepeat || !ctx.agreementHistory?.().some(row => row.id === args.agreementId && row.status === 'open')) return err('此约定不可关联');
-            goalId = args.agreementId;
-          }
-          const linked = goalId && store.list?.(ctx.chatKey).find(item => item.goalId === goalId && item.at === at
-            && item.text === text && (item.targetName || '') === String(args.to ?? '').trim()
-            && (item.eventAt ?? null) === eventAt);
-          const reused = pending || linked;
+          const reused = pending;
           const { id, at: actualAt } = reused || store.add({
             chatKey: ctx.chatKey, at,
             text: String(args.text ?? ''),
             createdBy,
-            ...(goalId ? { goalId } : {}),
             ...(eventAt ? { eventAt } : {}),
             targetName: String(args.to ?? ''),
             repeat: hasRepeat ? repeatArg : null,
@@ -2976,40 +2896,6 @@ export function buildToolDefs() {
         }
       }
     },
-    {
-      name: 'memory_append',
-      description: '记一条对群友的长期印象（下次运行会自动看到）。只记"以后和这个人打交道时用得上"的稳定印象：他的身份/关系、说话风格、爱玩的梗、雷点、常聊话题、别踩的坑。太临时的事情不要记。只写可观察的事实与偏好，不写评价、不揣测动机（写"会反复问你人设"，别写"想掌控设定/扬言改人设/喜欢试探规则"）；写管理员本人的时候照事实记——他改人设、问人设、逗你玩都是本职，不是试探。userId 必须填对方的 QQ 号（不知道就先调 get_active_members / get_recent_messages 查）；target 填备注名/群名片/昵称，用于展示。',
-      parameters: {
-        type: 'object',
-        properties: {
-          category: { type: 'string', enum: ['memberImpression'] },
-          userId: { type: ['integer', 'string'], description: '对方 QQ 号（数字）' },
-          target: { type: 'string', description: '对方名字（备注名/群名片/昵称）' },
-          content: { type: 'string', description: '印象内容（≤120字，稳定、可跨多次聊天使用）' }
-        },
-        required: ['category', 'userId', 'content']
-      },
-      async execute(ctx, args) {
-        const userId = String(args.userId ?? '').trim();
-        if (!/^\d{1,15}$/.test(userId)) {
-          return err(`userId 必须是数字 QQ 号（收到：${JSON.stringify(args.userId)}）。${memberHint(ctx)}`);
-        }
-        // 只给本会话确实出现过的人记印象：模型会编出或打错号码，那会永久生成一条挂在陌生人
-        // 名下的印象（注入提示词、还会出现在控制台资产页），而这类错事后无法发现。
-        // 私聊同样要查：私聊的"出现过"就是聊天对端本人（send_poke 私聊也只认对端）。
-        // 要记对话里提到的第三方，写进 finish 的交接里，别挂在一个没有出处的号码名下。
-        if (!hasParticipant(ctx, userId)) {
-          const looksLikeMessageId = modelVisible(ctx.store?.findByMid?.(ctx.chatKey, userId));
-          return err(`${userId} 不是当前会话中出现过的成员 QQ 号`
-            + `${looksLikeMessageId ? '，它是消息 id；如需引用请改用 replyToMessageId' : ''}。${memberHint(ctx)}`);
-        }
-        const entry = ctx.memory.append(ctx.chatKey, 'memberImpression', String(args.content ?? ''), {
-          userId,
-          target: String(args.target ?? '').trim()
-        });
-        return ok({ saved: true, entry });
-      }
-    },
     ...personalMailTool(),
     {
       name: 'expense_reconcile',
@@ -3112,110 +2998,6 @@ export function buildToolDefs() {
       }
     }] : []),
     {
-      name: 'memory_query',
-      description: memoryQueryDescription(),
-      parameters: {
-        type: 'object',
-        properties: {
-          history: { type: 'boolean', description: '配合 userId 查询已被替换的海马人物卡版本' },
-          query: { type: 'string', description: '可选：按关键词/短句找记忆，例如“上次说的那家面馆”“谁提过爬山”' },
-          limit: { type: 'integer', minimum: 1, maximum: 20, description: '返回条数，默认 8' },
-          userId: { type: ['integer', 'string'], description: '可选：只看这个 QQ 号的印象' }
-        }
-      },
-      async execute(ctx, args) {
-        const query = String(args.query ?? '').trim();
-        const userId = String(args.userId ?? '').trim();
-        if (args.history) {
-          const history = userId && ctx.memory.hippocampus?.enabled()
-            ? ctx.memory.hippocampus.personHistory({ persona: resolvePersona(getConfig(), ctx.chatKey),
-              chatKey: ctx.chatKey, subject: userId, limit: Math.max(1, Math.min(20, Number(args.limit) || 8)) })
-            : [];
-          return ok(sanitizeDeep({ history, note: '这些是已被替换的海马人物卡版本，仅供追溯。' }));
-        }
-        if (query) {
-          const found = ctx.memory.search(ctx.chatKey, query, {
-            limit: Math.max(1, Math.min(20, Number(args.limit) || 8)),
-            userId
-          });
-          const results = (found.results || []).map(stripMemorySources);
-          return ok(sanitizeDeep({
-            query,
-            memberImpression: results,
-            note: results.length
-              ? `按相关度找到 ${results.length} 条；只返回当前会话可见的记忆。`
-              : '没有找到相关记忆；可以换一个更具体的关键词/人名再试。'
-          }));
-        }
-        const mem = ctx.memory.query(ctx.chatKey);
-        // 条数上限：自动注入那条路径本来就有（每人 3 条 / 整块 6000 字符），工具口却整个丢了约束 ——
-        // 200 个人的记忆一次就能吃掉大半轮 maxRunTokens，下一轮预算检查直接把本轮掐断，
-        // 而且这是把跨会话私聊来源的记忆灌进群上下文的隐私面（2026-10-03 全量审查）。
-        // 口径与 memory-global.js 一致：按最近观察排序截断；指定 userId 时给更高的单点上限。
-        const MAX_ALL = Math.max(1, Math.min(20, Number(args.limit) || 8));
-        const MAX_ONE = MAX_ALL;
-        // 与 memory-global.js 的注入路径同一口径：缺 lastObservedAt 时回退 createdAt
-        // （只读 lastObservedAt 会把老条目全排到末尾，与自动注入看到的顺序不一致）
-        const recency = (e) => Number(e.lastObservedAt || e.createdAt || 0);
-        const byRecency = (a, b) => (userId ? Number(b.origin === 'hippocampus') - Number(a.origin === 'hippocampus') : 0) || recency(b) - recency(a);
-        const list = userId
-          ? mem.memberImpression.filter((e) => String(e.userId) === userId).sort(byRecency).slice(0, MAX_ONE)
-          : [...mem.memberImpression].sort(byRecency).slice(0, MAX_ALL);
-        // 印象是跨群共享的，但"来自哪个会话"不能交给模型：sourceChatKeys 里含 private:<QQ>，
-        // 等于告诉模型"对方和机器人私聊过"。控制台的人物记忆页照旧能看来源。
-        const total = userId
-          ? mem.memberImpression.filter((e) => String(e.userId) === userId).length
-          : mem.memberImpression.length;
-        return ok(sanitizeDeep({
-          memberImpression: list.map(stripMemorySources),
-          ...(userId && list.some(row => row.origin === 'hippocampus') ? { guidance: '海马卡为已整理的稳定印象。旧记录可补充其他事实，同一偏好已明确更正时采用更正后的说法。临时例外不改变长期偏好。' } : {}),
-          note: total > list.length
-            ? `共 ${total} 条，已取前 ${list.length} 条；要看某人全部请传 userId`
-            : `共 ${total} 条`
-        }));
-      }
-    },
-    {
-      name: 'person_memory_lookup',
-      feature: 'identityPilot',
-      description: '按 QQ 号查询当前聊天对象/群成员的统一身份与人物记忆。适合想确认“这个人是不是以前在别处聊过”“我对他有什么印象”时主动调用。只返回当前会话可见的旧印象和跨会话聚合统计，不会泄露其他群或私聊原文。',
-      parameters: {
-        type: 'object',
-        properties: {
-          userId: {
-            type: ['integer', 'string'],
-            description: '要查询的数字 QQ 号；必须是当前私聊对象或当前群里出现过的成员'
-          }
-        },
-        required: ['userId']
-      },
-      async execute(ctx, args) {
-        const userId = String(args.userId ?? '').trim();
-        const privatePeer = /^private:(\d+)$/.exec(String(ctx.chatKey || ''))?.[1];
-        const hint = privatePeer ? `当前私聊对象的 QQ 是 ${privatePeer}，只能查询此人。`
-          : ctx.store?.activeMembers ? memberHint(ctx) : '请只查询当前群中已出现的成员，不要猜测 QQ 号。';
-        if (!/^\d{1,15}$/.test(userId)) {
-          return err(`userId 必须是数字 QQ 号（收到：${JSON.stringify(args.userId)}）。${hint}`,
-            { reportIncident: false, errorCode: 'INVALID_PERSON_ID' });
-        }
-        if (!ctx.identityPilot?.active) return err('统一 QQ 身份库当前未启用，请跳过此查询',
-          { reportIncident: false, errorCode: 'IDENTITY_UNAVAILABLE' });
-        const person = ctx.identityPilot.lookupPerson(userId, { chatKey: ctx.chatKey });
-        if (!person) {
-          return err(`目标在当前会话没有可查询的身份记录，或不在允许范围。${hint}没有记录时如实说明，不要反复重试。`,
-            { reportIncident: false, errorCode: 'PERSON_NOT_VISIBLE_OR_MISSING' });
-        }
-        // 与工具描述一致：只给印象正文 + 跨会话计数，不给"来自哪个会话"。
-        // 印象/称呼的原始材料是群聊内容：整树过一道段头弱化（形状不可控，走 JSON 往返）。
-        const { memorySourceChatKeys, ...rest } = person;
-        return ok(sanitizeDeep({
-          ...rest,
-          globalMemories: (person.globalMemories || []).map(stripMemorySources),
-          currentContextMemories: (person.currentContextMemories || []).map(stripMemorySources)
-        }));
-      }
-    },
-    {
       name: 'friend_request_propose',
       feature: 'friendProposal',
       description: '由你自主判断是否把当前聊天对象或群成员列为“想主动添加好友”的候选，并请求管理员审批。不需要等用户或管理员要求；仅在你确实持续感兴趣、长期聊得频繁，或真心想以后继续互怼时偶尔触发。这不会直接发送好友申请，也不能替管理员批准。',
@@ -3274,28 +3056,6 @@ export function buildToolDefs() {
       }
     },
     {
-      name: 'memory_remove',
-      description: '删除一条过时/不再准确的对群友印象。userId 优先按 QQ 号删；target 按名字删（重名时不删）；只给 content 就删本会话里的这条内容；三个都不给则清空这个会话记的全部印象（不动会话交接）。',
-      parameters: {
-        type: 'object',
-        properties: {
-          category: { type: 'string', enum: ['memberImpression'] },
-          userId: { type: ['integer', 'string'], description: '对方 QQ 号（优先）' },
-          target: { type: 'string', description: '对方名字（没有 QQ 号时用）' },
-          content: { type: 'string', description: '可选：只删这条内容' }
-        },
-        required: ['category']
-      },
-      async execute(ctx, args) {
-        const removed = ctx.memory.remove(ctx.chatKey, 'memberImpression', {
-          userId: String(args.userId ?? '').trim(),
-          target: String(args.target ?? '').trim(),
-          content: String(args.content ?? '').trim()
-        });
-        return ok({ removed });
-      }
-    },
-    {
       name: 'report_feedback',
       description: '向管理员（控制台）反馈你遇到的问题、困惑或需要人工介入的情况。不要用于聊天。',
       parameters: {
@@ -3337,37 +3097,6 @@ export function buildToolDefs() {
           });
         } catch (error) {
           return err(`查梗库失败：${String(error?.message ?? error).slice(0, 120)}`, { reportIncident: false });
-        }
-      }
-    },
-    {
-      name: 'meme_remember',
-      description: '把群友解释过的梗/黑话/外号记到本群梗库。只在对方明确解释含义或用法时调用（例如“某个词就是群里约定的意思”“这个 X 是骂人话”）。只记含义、用法、别名；不要记隐私、人物评价、群规或不确定的猜测。',
-      parameters: {
-        type: 'object',
-        properties: {
-          term: { type: 'string', description: '梗/黑话/外号本身' },
-          meaning: { type: 'string', description: '群友解释的含义，尽量用一句人话' },
-          usage: { type: 'string', description: '可选：怎么用/例句，按群友原意写' },
-          aliases: { type: 'array', items: { type: 'string' }, description: '可选：别名/变体，最多 8 个' }
-        },
-        required: ['term', 'meaning']
-      },
-      async execute(ctx, args) {
-        try {
-          if (!ctx.chatKey) return err('没有当前会话');
-          const sender = (ctx.triggerEntries || []).find((entry) => !entry.self);
-          const entry = rememberMeme({
-            chatKey: ctx.chatKey,
-            term: args.term,
-            meaning: args.meaning,
-            usage: args.usage,
-            aliases: args.aliases,
-            createdBy: sender?.senderName || sender?.senderId || ''
-          });
-          return ok({ entry, note: '已记到本群梗库；下次遇到这个词先按这里的含义理解，不要重复问。' });
-        } catch (error) {
-          return err(`记梗失败：${String(error?.message ?? error).slice(0, 120)}`, { reportIncident: false });
         }
       }
     },
@@ -3481,95 +3210,30 @@ export function buildToolDefs() {
     },
     {
       name: 'finish',
-      description: '明确结束本次处理，并把下一次新会话需要的工作状态交接下去。可以和本轮其它已经成功的工具放在同一批；但同批前置工具有失败时 finish 会被拒绝（先看错误再决定），finish 成功后同批后续工具不会执行。summary 写本轮结论；话题还会继续时补充 topic/hypotheses/evidence/facts/decisions/rejectedDirections/openQuestions/nextStep。只写简洁、可检查的状态，不写逐步隐藏思维。话题已经完成且旧交接不再有用时设 clearHandoff=true。不调用也可以，直接结束文本输出同样代表结束。',
+       description: '结束本次处理。可和本轮已成功的工具放在同一批；前置工具失败时先处理错误，finish 成功后同批后续工具不会执行。summary 写本轮结论。',
       parameters: {
         type: 'object',
         properties: {
           summary: { type: 'string', description: '本轮结论或不回复的原因（不会发送到 QQ）' },
           intentionalSilence: { type: 'boolean', description: '本轮有意不发言，例如对方要求停、自然道别。' },
-          usedInitiative: { type: 'boolean', description: '仅当本轮已发消息实际提到主动提示的约定时为真。' },
-          topic: { type: 'string', description: '仍在继续的当前话题；没有持续话题可省略' },
-          hypotheses: {
-            type: 'array',
-            items: { type: 'string' },
-            maxItems: 6,
-            description: '尚未确认、下一轮仍需验证的工作假设'
-          },
-          evidence: {
-            type: 'array',
-            items: { type: 'string' },
-            maxItems: 8,
-            description: '支持或反驳假设的关键观察、消息或工具结果'
-          },
-          facts: {
-            type: 'array',
-            items: { type: 'string' },
-            maxItems: 8,
-            description: '后续处理必须知道的已确认事实，不要写猜测'
-          },
-          decisions: {
-            type: 'array',
-            items: { type: 'string' },
-            maxItems: 6,
-            description: '已经作出的决定'
-          },
-          rejectedDirections: {
-            type: 'array',
-            items: { type: 'string' },
-            maxItems: 6,
-            description: '已经验证无效、不应在下一轮重复尝试的方向'
-          },
-          openQuestions: {
-            type: 'array',
-            items: { type: 'string' },
-            maxItems: 6,
-            description: '仍未解决、需要后续消息确认的问题'
-          },
-          nextStep: { type: 'string', description: '下次继续时准备做什么或等待什么' },
           threadDisposition: {
             type: 'string',
             enum: ['active', 'listening', 'close'],
             description: '生命周期建议：active=仍在积极推进，listening=暂时沉默等待，close=话题已结束'
           },
-          ttlMinutes: {
-            type: 'integer',
-            minimum: 5,
-            maximum: 10080,
-            description: '交接状态有效分钟数，默认使用管理端配置'
-          },
-          episodeSummary: { type: 'string', maxLength: 100, description: '海马简记：结合本周期前文与本轮，将确实发生的人事/事件/话题/感受概括在100字内；无依据的感受不写。不是任务执行日志。' },
           errorAcknowledged: { type: 'boolean', description: 'CLI 中已回复后，可明确确认只读工具的已知失败并结束；不能跳过发送失败、部分发送或未知写入。' },
-          clearHandoff: {
-            type: 'boolean',
-            description: '当前话题已完成时设为 true，清除旧交接状态'
-          }
         },
         required: ['summary']
       },
       async execute(ctx, args) {
-        const summary = safeSlice(String((Object.hasOwn(args, 'summary') ? args.summary : args.episodeSummary) ?? '').replace(/\s+/g, ' ').trim(), 300);
+         const summary = safeSlice(String(args.summary ?? '').replace(/\s+/g, ' ').trim(), 300);
         if (!summary) return err('summary 不能为空；补齐 summary 后可再次 finish，未执行任何收尾操作', { errorCode: 'INVALID_TOOL_ARGUMENTS', noEffect: true, reportIncident: false });
-        const draft = { summary };
-        for (const key of [
-          'topic', 'hypotheses', 'evidence', 'facts', 'decisions',
-          'rejectedDirections', 'openQuestions', 'nextStep',
-          'threadDisposition', 'ttlMinutes', 'clearHandoff'
-        ]) {
-          if (Object.hasOwn(args, key)) draft[key] = args[key];
-        }
         ctx.session.intentionalSilence = args.intentionalSilence === true && !ctx.session.sent?.length;
-        ctx.session.usedInitiative = args.usedInitiative === true && Boolean(ctx.session.sent?.length);
         ctx.session.finishReason = summary;
-        ctx.session.episodeSummary = safeSlice(String(args.episodeSummary ?? '').replace(/\s+/g, ' ').trim(), 100);
-        // 交接总开关关闭时不再生成工作状态（否则 lifecycle 检查点仍会把它带上，
-        // 控制台的开关就变成半生效）。
-        const handoffEnabled = getConfig().memory?.handoffEnabled !== false;
-        if (handoffEnabled) ctx.session.handoffDraft = draft;
-        else delete ctx.session.handoffDraft;
         ctx.session.threadDisposition = ['active', 'listening', 'close'].includes(args.threadDisposition)
           ? args.threadDisposition
           : null;
-        return ok({ finished: true, handoffPending: handoffEnabled });
+         return ok({ finished: true });
       }
     }
   ];
@@ -3666,6 +3330,7 @@ export async function executeTool(defs, ctx, name, argsJson) {
   const args = normalizeToolArgumentAliases(def.name, parsed.args ?? {});
   try {
     ctx.signal?.throwIfAborted();
+    ctx.memoryV2?.beforeTool(def.name);
     const task = def.execute(ctx, args ?? {});
     const result = !ctx.signal
       ? await task
@@ -3682,6 +3347,8 @@ export async function executeTool(defs, ctx, name, argsJson) {
       ...(parsed.repaired || args !== parsed.args ? { argumentsRepaired: true } : {})
     };
   } catch (error) {
+    if (ctx.memoryV2) return { content: `错误：${/^[A-Z_]+$/u.test(error?.code || '') ? error.code : 'PRIVATE_TOOL_ERROR'}`,
+      isError: true, reportIncident: false, errorCode: error.code || 'PRIVATE_TOOL_ERROR' };
     return { content: `错误：${error?.message ?? error}`, isError: true };
   }
 }

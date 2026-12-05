@@ -8,6 +8,7 @@ import { codexCompletion, codexStatus } from '../src/codex-cli/index.js';
 import { CODEX_DEFAULTS, normalizeCodexConfig, usesCodex } from '../src/codex-cli/config.js';
 const fixture = fileURLToPath(new URL('./fixtures/codex-acp.mjs', import.meta.url));
 async function setup(t, mode = 'ok') {
+  await fs.mkdir(path.resolve('.codex'), { recursive: true });
   const workspace = await fs.mkdtemp(path.resolve('.codex/qq-codex-test-'));
   await fs.mkdir(path.join(workspace, 'codex-home'));
   t.after(() => fs.rm(workspace, { recursive: true, force: true }));

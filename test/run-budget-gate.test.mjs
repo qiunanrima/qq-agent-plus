@@ -6,14 +6,14 @@
 //
 // 单独一个文件：这条要一个干净的数据目录（同一进程里多个用例共用 DATA_DIR 会串状态）。
 import assert from 'node:assert/strict';
-import { it } from 'node:test';
+import { after, it } from 'node:test';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qq-run-budget-'));
 process.env.QQ_AGENT_DATA_DIR = dir;
-process.on('exit', () => fs.rmSync(dir, { recursive: true, force: true }));
+after(() => fs.promises.rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
 
 const { ChatStore } = await import('../src/core/store.js');
 const { SessionRegistry } = await import('../src/core/sessions.js');
@@ -30,7 +30,6 @@ it('预算线卡在最小值 + 满历史时，第一轮仍然要真的调用一�
   cfg.api.maxRunTokens = 20000;      // 允许的最小值
   cfg.store.allCount = 300;          // 读满历史，把估算顶上去
   cfg.sticker.enabled = false;
-  cfg.memory.consolidateEnabled = false;
   setRuntimeConfig(cfg);
 
   const store = new ChatStore(0, { dataDir: dir });
@@ -58,6 +57,7 @@ it('预算线卡在最小值 + 满历史时，第一轮仍然要真的调用一�
   } finally {
     globalThis.fetch = oldFetch;
     await runner.abortAll();
+    await sessions.drain();
     store.close();
   }
 });

@@ -128,7 +128,7 @@ docker run -d --name qq-agent \
 
 > `docker compose` 只会把 `docker-compose.yml` 的 `environment:` 里列出的变量传进容器；
 > 下表是 entrypoint 支持的变量。未在 compose 文件里列出的（例如 `QQ_AGENT_API_*`、
-> `QQ_AGENT_PRINT_TOKEN`、`LIVING_MEMORY_VECTOR_SCAN_LIMIT`）需要自行加到
+> `QQ_AGENT_PRINT_TOKEN`）需要自行加到
 > `agent.environment`，或用 `docker run -e`。直接写进 `.env` 只会参与 compose 变量替换。
 
 | 变量 | 作用 |
@@ -141,8 +141,6 @@ docker run -d --name qq-agent \
 | `QQ_AGENT_ONEBOT_ACCESS_TOKEN` / `QQ_AGENT_ONEBOT_HTTP_TOKEN` | OneBot 令牌 |
 | `SNOWLUMA_WEBUI_BOOTSTRAP_PASSWORD` | SnowLuma WebUI 初始密码（与 deploy-all 的 `.env` 同名） |
 | `QQ_AGENT_API_BASE_URL` / `QQ_AGENT_API_KEY` / `QQ_AGENT_API_MODEL` | 可选的模型初始配置 |
-| `LIVING_MEMORY_EMBEDDING_BASE_URL` / `LIVING_MEMORY_EMBEDDING_API_KEY` / `LIVING_MEMORY_EMBEDDING_MODEL` | 可选的长期记忆 Embedding；数据与向量保存在同一 `/data/living-memory/` SQLite 文件 |
-| `LIVING_MEMORY_EMBEDDING_DIMENSIONS` / `LIVING_MEMORY_RECALL_VECTOR_TIMEOUT_MS` / `LIVING_MEMORY_VECTOR_SCAN_LIMIT` | Embedding 维度、实时语义检索时限和每次扫描的向量上限 |
 | `SNOWLUMA_INTERNAL_URL` | 服务端探测协议端 WebUI 的地址（compose 网络内） |
 | `QQ_AGENT_NOVNC_URL` | 服务端探测 noVNC 的地址（compose 网络内） |
 | `QQ_AGENT_RUNTIME_MODE` | 全新配置的首次运行模式；默认 `active`，设 `observe` 先观察 |
@@ -157,7 +155,7 @@ docker run -d --name qq-agent \
   `QQ_AGENT_FORCE_CONSOLE_TOKEN=1`。
 - `QQ_AGENT_SERVER_HOST/PORT` 是容器网络约定，始终以环境变量/compose 为准。
 
-其余设置（人设、记忆、语音、插件、白名单等）都在控制台里改，写进 `/data/config.json`，升级镜像不会丢。
+其余设置（人设、语音、插件、白名单等）都在控制台里改，写进 `/data/config.json`，升级镜像不会丢。
 
 ## 4. 数据、权限与备份
 
@@ -223,7 +221,7 @@ QQ_AGENT_IMAGE=ghcr.io/sakurawwwxh/qq-agent-plus:<上一个版本> docker compos
 5. 起**完整** compose：`docker compose up -d`。不要只 `up agent`——Agent 默认指向 compose 里的
    `snowluma` 服务。若保留外部协议端，设 `QQ_AGENT_ONEBOT_WS_URL=ws://<可达地址>:3001` 与
    HTTP 地址后再 `docker compose up -d agent`；旧协议端不能只绑 127.0.0.1。
-6. 打开控制台确认会话、记忆、提醒都在；在群里发一句测试。
+6. 打开控制台确认会话、提醒都在；在群里发一句测试。
 
 ## 7. 镜像发布与下载（维护者）
 
@@ -394,7 +392,7 @@ NFS 卷请让卷对 uid 1000 可写。
 | `deploy.sh` / `install-timers` | 面向宿主机 systemd | 不使用；镜像即部署 |
 | 本机 whisper.cpp 安装 | 需要编译工具与持久化目录 | 用托管 ASR，或自定义镜像里预装 |
 
-其余功能（分条发言、贴纸、记忆、提醒、主动发言、语音、插件、日报）与裸机一致。
+其余功能（分条发言、贴纸、提醒、主动发言、语音、插件、日报）与裸机一致。
 镜像内已包含 `ffmpeg`，音频转写、视频抽帧、GIF 帧条与大图降采样可用。
 
 ## 10. 验证这套部署

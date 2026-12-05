@@ -7,7 +7,7 @@ import { renderSettings } from '../app.js';
 function renderCodexSection(c = {}) {
   const cfg = c.codexCli || {};
   const field = (key, label, fallback = '', type = 'text') => `<div class="field"><label for="codex-${key}">${label}</label><input id="codex-${key}" type="${type}" value="${esc(String(cfg[key] ?? fallback))}"></div>`;
-  return `<h3>Codex CLI · ACP</h3><p>接管普通文字聊天，角色卡、记忆、工具及消息发送由宿主管理。辅助请求仍使用 API。原生命令、文件和浏览器工具暂不开放。</p>
+  return `<h3>Codex CLI · ACP</h3><p>接管普通文字聊天，角色卡、工具及消息发送由宿主管理。辅助请求仍使用 API。原生命令、文件和浏览器工具暂不开放。</p>
   <p class="hint">安装 @agentclientprotocol/codex-acp@2.6.0，以服务用户在独立工作目录下创建 codex-home，设置 CODEX_HOME 指向该目录后运行 codex login。专属目录不能放 config.toml 或 AGENTS.md。不要使用源码或数据目录。</p>
   <p id="codex-status" role="status">正在读取本机状态…</p><button class="btn" id="codex-toggle">${cfg.enabled ? '停用 Codex' : '启用 Codex'}</button> <button class="btn" id="codex-refresh">刷新状态</button>
   <p class="hint">额度查询与请求队列位于总览，与 AGY 放在一起。</p>

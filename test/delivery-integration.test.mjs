@@ -21,7 +21,6 @@ it('holds uncertain deliveries and does not automatically send again on new inpu
   cfg.api.model = 'test';
   cfg.api.baseUrl = 'https://model.invalid';
   cfg.sticker.enabled = false;
-  cfg.memory.consolidateEnabled = false;
   setRuntimeConfig(cfg);
   let sends = 0;
   const onebot = {
@@ -59,7 +58,6 @@ it('also blocks a chat after an uncertain proactive send with no input lease', a
   cfg.api.model = 'test';
   cfg.api.baseUrl = 'https://model.invalid';
   cfg.sticker.enabled = false;
-  cfg.memory.consolidateEnabled = false;
   setRuntimeConfig(cfg);
   let sends = 0;
   const onebot = {
@@ -97,7 +95,6 @@ it('送达之后查被引用消息失败，不能把已经发出的消息改判�
   cfg.api.model = 'test';
   cfg.api.baseUrl = 'https://model.invalid';
   cfg.sticker.enabled = false;
-  cfg.memory.consolidateEnabled = false;
   setRuntimeConfig(cfg);
   let sends = 0;
   const onebot = {
@@ -129,7 +126,6 @@ it('改群名片：送达后记账失败不改判成失败，运行中止后不�
   cfg.api.model = 'test';
   cfg.api.baseUrl = 'https://model.invalid';
   cfg.sticker.enabled = false;
-  cfg.memory.consolidateEnabled = false;
   setRuntimeConfig(cfg);
   const store = new ChatStore(0, { dataDir: caseDir });
   t.after(() => { store.close(); rmDirBestEffort(caseDir); });
@@ -173,7 +169,6 @@ it('incident pilot quarantines an unknown write without blocking later messages'
   cfg.api.model = 'test';
   cfg.api.baseUrl = 'https://model.invalid';
   cfg.sticker.enabled = false;
-  cfg.memory.consolidateEnabled = false;
   setRuntimeConfig(cfg);
   let sends = 0;
   const onebot = {
@@ -250,7 +245,6 @@ it('manual incident control blocks model work while preserving unread input', as
   cfg.api.model = 'test';
   cfg.api.baseUrl = 'https://model.invalid';
   cfg.sticker.enabled = false;
-  cfg.memory.consolidateEnabled = false;
   setRuntimeConfig(cfg);
   const store = new ChatStore(0, { dataDir: caseDir });
   const sessions = new SessionRegistry();
@@ -301,7 +295,6 @@ it('keeps explicit OneBot business rejection retryable without holding the chat'
   cfg.api.model = 'test';
   cfg.api.baseUrl = 'https://model.invalid';
   cfg.sticker.enabled = false;
-  cfg.memory.consolidateEnabled = false;
   setRuntimeConfig(cfg);
   let sends = 0;
   const onebot = {

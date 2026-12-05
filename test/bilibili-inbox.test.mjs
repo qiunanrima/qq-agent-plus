@@ -137,7 +137,7 @@ test('B站新消息进入真实统一Agent，回复经B站路由而非QQ，仅�
   const cfg = structuredClone(DEFAULT_CONFIG);
   cfg.runtime.mode = 'active'; cfg.runtime.paused = false;
   cfg.api.model = 'mock'; cfg.api.baseUrl = 'https://model.invalid'; cfg.api.maxRounds = 3;
-  cfg.humanize.enabled = false; cfg.sticker.enabled = false; cfg.memory.consolidateEnabled = false;
+  cfg.humanize.enabled = false; cfg.sticker.enabled = false;
   cfg.webSearch.enabled = false; cfg.conversation.replyGuardEnabled = false;
   cfg.plugins.enabled = true; cfg.plugins.enabledIds = ['bilibili-lite'];
   cfg.plugins.settings = { 'bilibili-lite': { receiveEnabled: true, receiveUids: '7', sendUids: '7' } };

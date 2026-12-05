@@ -19,6 +19,7 @@ import {
 } from './stable-feature-policy.js';
 import { validateBlacklistKeywordRules } from './keyword-rules.js';
 import { syncWebFetchBrowser } from '../web-fetch-browser/config.js';
+import { normalizeMemoryV2Config } from '../memory-v2/config.js';
 
 export * from './config-legacy.js';
 
@@ -320,6 +321,9 @@ export function updateConfig(patch, options = {}) {
   const rawPatch = structuredClone(
     patch && typeof patch === 'object' ? patch : {}
   );
+  if (Object.hasOwn(rawPatch, 'memoryV2')) {
+    normalizeMemoryV2Config(effectiveSectionBody(rawPatch.memoryV2), { strict: true });
+  }
   // 控制台的整段替换用 { __replace__: {...} } 表达：校验要看替换后的内容，
   // 否则脚本/第三方客户端可以绕过 400（随后被加载期 sanitize 静默丢弃）。
   const storePatch = rawPatch?.store && typeof rawPatch.store === 'object'

@@ -1,3 +1,4 @@
+/* global document */
 import { test, expect } from '@playwright/test';
 import { login, switchTo } from './helpers.mjs';
 
@@ -38,7 +39,7 @@ test('生命系统实验入口、开关和节律图可用', async ({page}) => {
   await page.locator('[data-confirm-accept]').last().click();
   await expect(page.locator('[data-feature-nav="character-life"]')).toBeHidden();
 });
-test('窄屏真实页面渲染六维读数、动机强度与关联记录',async ({page})=>{
+test('窄屏真实页面渲染六维读数、与近期互动',async ({page})=>{
   await login(page);
   await page.setViewportSize({width:390,height:844});
   await page.clock.install();
@@ -46,20 +47,11 @@ test('窄屏真实页面渲染六维读数、动机强度与关联记录',async 
   await page.route('**/api/character-life/status',route=>route.fulfill({json:{
     enabled:true,rhythm:Array.from({length:24},(_,h)=>30+h),willingness:Array.from({length:24},(_,h)=>20+h),
     profiles:[{role:'茉雪儿',activity:'整理自己的日常',currentWillingness:71,dimensions:{'愉悦':pleasure,'悲伤':20,'愤怒':15,'精力':65,'安全感':80,'孤独感':12},
-      goals:[{title:'继续聊约好的剧集',chat:'private:1',strength:85}],events:[{at:Date.now(),kind:'称赞',chat:'private:1'}],reflections:[],
-      associations:[{chat:'private:1',actor:'1',memory:'sample-memory-id',count:2}]}]
+      goals:[{title:'继续聊约好的剧集',chat:'private:1',strength:85}],events:[{at:Date.now(),kind:'称赞',chat:'private:1'}],reflections:[]}]
   }}));
-  await page.route('**/api/living-memory/graph?*', route => route.fulfill({ json: {
-    nodes: [{id:'rain',type:'entity',label:'打雷'}, {id:'thunder',type:'entity',label:'雷鸣'},
-      {id:'person',type:'entity',label:'QQ:42'}, {id:'memory:episode',type:'memory',label:'一起等到雨停'},
-      {id:'memory:episode2',type:'memory',label:'聊到深夜'}],
-    edges: [{source:'rain',target:'person',type:'陪伴',memoryId:'episode'},
-      {source:'thunder',target:'person',type:'陪伴',memoryId:'episode2'}],
-    ...(new URL(route.request().url()).searchParams.has('compact') ? {cleanup:{stale:3,duplicate:0}} : {})
-  } }));
   await page.goto('/');
   await switchTo(page,'character-life');
-  await expect(page.locator('#life-live').getByRole('meter')).toHaveCount(7);
+  await expect(page.locator('#life-live').getByRole('meter')).toHaveCount(6);
   await expect(page.locator('#character-life-page')).toContainText('整理自己的日常');
   await expect(page.locator('#life-live')).toContainText('当前聊天意愿 71/100');
   const mood = page.getByRole('meter', { name:'愉悦' });
@@ -72,18 +64,5 @@ test('窄屏真实页面渲染六维读数、动机强度与关联记录',async 
   await page.clock.fastForward(10500);
   await expect(mood).toHaveAttribute('aria-valuenow','81');
   await expect(interactions).toHaveAttribute('open', '');
-  await expect(page.locator('#character-life-page')).toContainText('sample-memory-id');
-  await page.selectOption('#life-graph-scope','private:1');
-  await expect(page.locator('.life-graph-diagram svg line')).toHaveCount(1);
-  await expect(page.locator('#life-graph-cleanup')).toContainText('已收起 3 条旧来源');
-  await page.locator('[data-life-neighbor]').click();
-  await expect(page.locator('.life-graph-detail li')).toHaveCount(1);
-  await page.locator('.life-graph-detail summary').click();
-  await expect(page.locator('.life-graph-detail')).toContainText('一起等到雨停');
-  await expect(page.locator('.life-graph-detail')).toContainText('聊到深夜');
-  await page.locator('[data-life-explore]').click();
-  await expect(page.locator('.life-graph-center')).toHaveText('QQ:42');
-  await page.locator('#life-full-graph').check();
-  await expect(page.locator('#life-graph-cleanup')).toHaveText('');
-  expect(await page.locator('html').evaluate(root => root.scrollWidth)).toBeLessThanOrEqual(390);
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 });

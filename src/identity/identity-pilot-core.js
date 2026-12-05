@@ -16,7 +16,6 @@ import { shanghaiDayStart } from '../core/util.js';
 import {
   IdentityStore,
   identityDatabasePath,
-  readLegacyIdentityMemories
 } from './identity-store.js';
 import {
   FriendRequestProtocolError,
@@ -190,8 +189,7 @@ export class IdentityPilotManager {
       // 远程好友请求可能等待数秒；最后再截取本地消息，避免等待期间的新消息漏索引。
       const activityRows = this.store.identityActivityRows({ sinceByUser: db.activityCutoffs() })
         .filter((row) => allowSource(row.chatKey, row.userId));
-      const legacyMemories = readLegacyIdentityMemories(this.dataDir, { allowSource });
-      db.rebuild({ activityRows, legacyMemories, friends });
+      db.rebuild({ activityRows, friends });
       if (!identityPilotEnabled(this.config())) {
         db.close();
         return this.status();
@@ -251,8 +249,7 @@ export class IdentityPilotManager {
     }
     const activityRows = this.store.identityActivityRows({ sinceByUser: this.identityStore.activityCutoffs() })
       .filter((row) => allowSource(row.chatKey, row.userId));
-    const legacyMemories = readLegacyIdentityMemories(this.dataDir, { allowSource });
-    this.identityStore.rebuild({ activityRows, legacyMemories, friends });
+    this.identityStore.rebuild({ activityRows, friends });
     await this.#syncKnownFriendWhitelists(friends);
     return this.status();
   }
@@ -1195,7 +1192,6 @@ export class IdentityPilotManager {
         friends: 0,
         aliases: 0,
         sources: 0,
-        legacyMemories: 0,
         lastIndexedAt: 0
       };
     }
@@ -1333,7 +1329,6 @@ export function inactiveIdentityPilotStatus({
     friends: 0,
     aliases: 0,
     sources: 0,
-    legacyMemories: 0,
     lastIndexedAt: 0
   };
 }

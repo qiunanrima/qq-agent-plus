@@ -8,7 +8,7 @@ function renderSubagentExperiment(c) {
   const config = c.subagent || {};
   return `<div class="experiment-card" id="experiment-subagent">
     <div class="experiment-card-main"><strong>受限子代理</strong>
-      <p>委派独立上下文检索网页、角色背景和可见记忆，只返回资料。不能发消息、写入或递归；调用过程记入运行日志。</p>
+      <p>委派独立上下文检索网页和角色背景，只返回资料。不能发消息、写入或递归；调用过程记入运行日志。</p>
       <small>${config.enabled ? '已启用' : '已停用'} · ${config.graduated ? '已固化' : '实验中'}</small></div>
     <div class="experiment-card-side"><label class="checkbox-row"><input type="checkbox" id="subagent-enabled" ${config.enabled ? 'checked' : ''}>启用</label>
       <button type="button" class="btn btn-small" id="subagent-graduate">${config.graduated ? '取消固化' : '固化上线'}</button></div>

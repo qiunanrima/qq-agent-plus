@@ -1,6 +1,6 @@
 // 设置页事件绑定；跨文件引用走 import，可变状态挂 state（见 AGENTS.md）。
 'use strict';
-import { currentThinkingRaw, loadSettings, refreshStatus, renderSettings, switchTab } from '../app.js';
+import { currentThinkingRaw, loadSettings, refreshStatus, renderSettings } from '../app.js';
 import { api } from '../core/api.js';
 import { ASR_SERVICES, MODEL_SERVICES_UI, QZONE_RUN_LABELS } from '../core/constants.js';
 import { askForConfirmation, bindPeekToggle, requestExperimentOwnerUin, syncClampedInputs } from '../core/dom-util.js';
@@ -12,15 +12,14 @@ import {
 import { state } from '../core/state.js';
 import { loadExperimentalFeatureStatuses } from './features.js';
 import { bindAdminBriefingRunButton } from './moments.js';
-import { openMemoryModelPicker } from './memory.js';
 import {
-  cancelLivingMemoryGraduation, launchExperimentalFeature, loadDailyMomentsStatus, loadGroupGameView, loadQzoneInteractionStatus,
+  launchExperimentalFeature, loadDailyMomentsStatus, loadGroupGameView, loadQzoneInteractionStatus,
   loadRemindersView, momentStatusLabel, renderMomentWindowRow
 } from './moments.js';
 import { renderSessionPicker } from '../core/session-picker.js';
 import {
   applyPersonaDraft, currentPersonaId, defaultPersonaFold, openPersonaCreateModal, parsePersonaCard,
-  personaBaseCardId, personaDraftDirty, personaSectionBody, savedPersonaId, syncPersonaButtons
+  personaBaseCardId, personaSectionBody, savedPersonaId, syncPersonaButtons
 } from './persona.js';
 import { saveConfig } from './settings-save.js';
 import { bindImageGenPreset, bindTtsControls } from './settings-voice.js';
@@ -28,8 +27,7 @@ import { bindHumanizePreset, bindHumanizeRecommend, bindProactiveWindowEditor, l
 import { bindSearchTest } from './search-test.js';
 import { hydrateExtensionStatus } from './settings-extensions.js';
 import { bindLifeExperiment } from './character-life.js';
-import { bindUnifiedExperiment } from './unified-memory.js';
-import { bindPersonalityMemoryExperiment } from './personality-memory.js';
+import { bindMemoryV2Experiment } from './memory-v2.js';
 import {
   openBlocklistModal, openModelAddModal, openModelDeleteModal, openModelPicker, openPriceDialog,
   openWhitelistPicker, renderTimeRuleEditor, startListPoller, syncThinkingUi
@@ -303,16 +301,13 @@ function bindSettingsSaveAndSections() {
 
   if ((state.settingsSection || 'api') === 'experiments') {
     bindLifeExperiment();
-    bindUnifiedExperiment();
-    bindPersonalityMemoryExperiment();
+    bindMemoryV2Experiment();
     loadExperimentalFeatureStatuses();
-    $('#lm-open-console')?.addEventListener('click', () => switchTab('living-memory'));
-    $('#lm-ungraduate')?.addEventListener('click', () => cancelLivingMemoryGraduation().catch(() => {}));
-    Object.entries({ '#launch-identity-feature': 'identity', '#launch-auto-friend-feature': 'auto-friend', '#launch-slang-feature': 'slang', '#launch-incident-feature': 'incidents', '#launch-living-memory-feature': 'living-memory' }).forEach(([selector, feature]) => {
+    Object.entries({ '#launch-identity-feature': 'identity', '#launch-auto-friend-feature': 'auto-friend', '#launch-slang-feature': 'slang', '#launch-incident-feature': 'incidents' }).forEach(([selector, feature]) => {
       $(selector)?.addEventListener('click', () =>
         launchExperimentalFeature(feature).catch(() => {}));
     });
-    ['#cfg-identity-pilot-enabled', '#cfg-auto-friend-enabled', '#cfg-slang-pilot-enabled', '#cfg-incident-pilot-enabled', '#cfg-living-memory-enabled'].forEach((selector) => {
+    ['#cfg-identity-pilot-enabled', '#cfg-auto-friend-enabled', '#cfg-slang-pilot-enabled', '#cfg-incident-pilot-enabled'].forEach((selector) => {
       const toggle = $(selector);
       toggle?.addEventListener('change', async () => {
         if (selector === '#cfg-auto-friend-enabled' && toggle.checked) {
@@ -339,20 +334,14 @@ function bindSettingsSaveAndSections() {
             };
           }
         }
-        if (selector === '#cfg-living-memory-enabled') state.config.livingMemory = { ...(state.config.livingMemory || {}), enabled: toggle.checked === true };
         toggle.disabled = true;
         const result = $('#experiment-launch-result');
         if (result) result.textContent = '保存中…';
         try {
           await saveConfig({ quiet: true });
-          if (selector === '#cfg-living-memory-enabled') { // 原地更新，避免整页重渲染让卡片闪一下
-            toggle.disabled = false; if (result) result.textContent = '已保存';
-            void loadExperimentalFeatureStatuses(); return;
-          }
           renderSettings();
         } catch (error) {
           toggle.checked = !toggle.checked;
-          if (selector === '#cfg-living-memory-enabled' && state.config?.livingMemory) state.config.livingMemory = { ...state.config.livingMemory, enabled: toggle.checked === true };
           toggle.disabled = false;
           if (result) result.textContent = `保存失败：${error.message}`;
         }
@@ -949,13 +938,12 @@ function bindSettingsListsAndGroups(c) {
   const conversationModeShell = $('#conversation-mode-shell');
   const conversationModeHint = $('#conversation-trigger-hint');
   const triggerHints = {
-    perception: '普通消息交给记忆总结模型感知，相关打标并按需唤醒；不使用下方随机概率。',
     legacy: '每批消息都依据以下档位决定是否启动。',
     threaded: '没有有效续接线程时使用以下档位；续接对象直接进入运行。',
     lifecycle: '没有活动生命周期时使用以下档位；生命周期内消息不再受档位拦截。'
   };
   const syncConversationMode = (mode) => {
-    const next = ['legacy', 'threaded', 'lifecycle', 'perception'].includes(mode) ? mode : 'legacy';
+    const next = ['legacy', 'threaded', 'lifecycle'].includes(mode) ? mode : 'legacy';
     if (conversationModeInput) conversationModeInput.value = next;
     if (conversationModeShell) {
       conversationModeShell.dataset.mode = next;
@@ -1191,15 +1179,6 @@ function bindSettingsListsAndGroups(c) {
 // ── 设置页绑定·第 3/4 段：记忆/模型与密钥/连通性/服务预设/思考控制 ──
 // 由原 bindSettingsEvents 按"两侧无共享局部名"的安全边界切出，语句一字未改。
 function bindSettingsModelsAndKeys(c) {
-
-  // ── 记忆整理区块事件 ──
-  const memUseChat = $('#cfg-mem-usechat');
-  if (memUseChat) memUseChat.addEventListener('change', () => {
-    const box = $('#mem-model-box');
-    if (box) box.style.display = memUseChat.checked ? 'none' : '';
-  });
-  const memModelPick = $('#cfg-mem-model-pick');
-  if (memModelPick) memModelPick.addEventListener('click', () => openMemoryModelPicker());
 
   // ── 模型 API 区块事件 ──
   // 密钥输入框的「显示 / 隐藏」已抽到 ui/pages/key-toggles.js（该文件顶到 max-lines 上限）：
@@ -1718,44 +1697,6 @@ function bindSettingsPersonaAndVision() {
     box.value = box.value.trim() ? `${box.value.replace(/\s+$/, '')}\n${rule}` : rule;
     syncPersonaButtons();
   });
-  // 换卡后"断奶"：清掉各群的会话交接与线程状态（不动聊天记录与记忆）
-  const resetHandoffBtn = $('#persona-reset-handoff-btn');
-  if (resetHandoffBtn) resetHandoffBtn.addEventListener('click', async () => {
-    // 分节编辑框里的字还没落回 #cfg-roletext，先冲一次 —— 逐节编辑是主路径，漏了它
-    // 下面这层判定读到的是旧正文，等于守卫白做（2026-10-12 独立审查）。
-    flushPersonaSectionEdit();
-    // 草稿还没保存就先拦：交接清了、人设没换，机器人还是原来的人设，看着像"清了个寂寞"
-    //（用户反馈的"清空之后还是之前的人设"多半就卡在这一步，2026-10-12）。
-    if (personaDraftDirty()) {
-      const text = '人设改动还没保存：先点页面最底下的「保存设置」，再点「换人设后清空交接」。'
-        + '现在清的话只会清掉它的工作备注，机器人还是原来的人设。';
-      const hint = $('#persona-reset-handoff-hint');
-      if (hint) hint.textContent = text;
-      alert(text);
-      return;
-    }
-    const NL = String.fromCharCode(10);
-    const confirmed = await askForConfirmation(
-      '清空所有群的【上次会话交接】并关闭进行中的对话线程？' + NL + NL
-      + '· 不删聊天记录、不删记忆（只清"交接"与线程状态）' + NL
-      + '· 换完角色卡后点它，可以避免它继续沿用上一张卡的口癖与自称'
-    );
-    if (!confirmed) return;
-    resetHandoffBtn.disabled = true;
-    try {
-      const res = await api('/api/persona/reset-handoffs', { method: 'POST', body: JSON.stringify({ confirm: true }) });
-      const hint = $('#persona-reset-handoff-hint');
-      // 有在途运行时要如实提示：那一轮结束时会把换卡前的交接写回（后端在 note 里写明了）。
-      const activeNote = res.note ? ` ${res.note}` : '';
-      if (hint) hint.textContent = `已清空 ${res.chats || 0} 个群的交接（关闭了 ${res.threadsClosed || 0} 个进行中的线程）。${activeNote}`;
-    } catch (error) {
-      const hint = $('#persona-reset-handoff-hint');
-      if (hint) hint.textContent = `清空失败：${error?.message ?? error}`;
-    } finally {
-      resetHandoffBtn.disabled = false;
-    }
-  });
-
   const newPersonaBtn = $('#new-persona-btn');
   if (newPersonaBtn) newPersonaBtn.addEventListener('click', () => openPersonaCreateModal());
   const delPersonaBtn = $('#del-persona-btn');
@@ -1787,7 +1728,7 @@ function bindSettingsPersonaAndVision() {
       if (fallback) applyPersonaDraft(fallback, 'xiaojingyu');
       if (wasInUse) {
         $('#persona-pick-hint').textContent = '已删除。机器人仍在用被删卡的那份正文 —— 点最底下的「保存设置」'
-          + '换成默认卡（想用别的卡先在卡库点一张），换完建议再点一次「换人设后清空交接」。';
+          + '换成默认卡（想用别的卡先在卡库点一张）。';
       }
     } catch (e) {
       $('#persona-pick-hint').textContent = `已删除，但人设卡刷新失败：${e.message}`;

@@ -33,14 +33,8 @@ const TOOL_META = {
   get_sticker_image: { name: '看表情图',   cat: '表情',   icon: '🖼️' },
   collect_sticker:   { name: '收藏表情',   cat: '表情',   icon: '⭐' },
   sticker_note:      { name: '备注表情',   cat: '表情',   icon: '📝' },
-  // 记忆
-  memory_append:     { name: '记一条',     cat: '记忆',   icon: '🧠' },
-  memory_query:      { name: '查记忆',     cat: '记忆',   icon: '🧠' },
-  person_memory_lookup: { name: '查人物记忆', cat: '记忆', icon: '🧠' },
-  remember_personality: { name: '积累人格记忆', cat: '记忆', icon: '🧠' },
-  persona_background_lookup: { name: '查角色背景', cat: '记忆', icon: '📖' },
-  friend_request_propose: { name: '提议加好友', cat: '记忆', icon: '＋' },
-  memory_remove:     { name: '删记忆',     cat: '记忆',   icon: '🧹' },
+  persona_background_lookup: { name: '查角色背景', cat: '查看', icon: '📖' },
+  friend_request_propose: { name: '提议加好友', cat: '查看', icon: '＋' },
   // 联网
   search_web:        { name: '联网搜索',   cat: '联网',   icon: '🌐' },
   fetch_url:         { name: '抓网页',     cat: '联网',   icon: '🔗' },
@@ -52,7 +46,7 @@ const TOOL_META = {
 };
 
 /** 分类的展示顺序（"其他"垫底） */
-const TOOL_CAT_ORDER = ['发言', '查看', '表情', '记忆', '联网', '其他'];
+const TOOL_CAT_ORDER = ['发言', '查看', '表情', '联网', '其他'];
 
 /** 用量页的时间范围选项：[传给后端的值, 按钮文案] */
 const USAGE_RANGES = [
@@ -79,7 +73,7 @@ const THEME_VALUES = ['dark', 'light', 'system'];
 
 const STATUS_LABEL = { waiting: '等待中', done: '已发言', noreply: '未回复', running: '运行中', error: '出错', aborted: '中止' };
 
-const CONVERSATION_MODE_LABEL = { legacy: '传统触发', threaded: '参与者续接', lifecycle: '完整生命周期', perception: '感知唤醒' };
+const CONVERSATION_MODE_LABEL = { legacy: '传统触发', threaded: '参与者续接', lifecycle: '完整生命周期' };
 
 const THREAD_STATE_LABEL = {
   starting: '启动中',

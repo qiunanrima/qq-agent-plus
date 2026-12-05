@@ -292,33 +292,9 @@ function renderIdentityAssets(data) {
   </table></div>`;
 }
 
-function renderMemoryAssets(data) {
-  const entries = data?.entries || [];
-  if (!entries.length) return '<div class="empty-hint">当前没有会话记忆</div>';
-  // 接口带 limit（默认 500，按最近更新截断）：截过就要说出来，否则用户以为"就这么多"
-  // （2026-10-08 审查：limit 加了但界面没说）
-  const total = Number(data?.total) || entries.length;
-  const capped = total > entries.length
-    ? `<div class="hint">共 ${total} 条，按最近更新只列前 ${entries.length} 条。</div>` : '';
-  return `${capped}<div class="asset-table-wrap"><table class="asset-table">
-    <thead><tr><th>会话</th><th>人物</th><th>印象</th><th>最近更新</th><th class="actions-col">操作</th></tr></thead>
-    <tbody>${entries.map((entry, index) => `<tr>
-      <td>${esc(formatChatTitle(entry.chatKey, chatNameOf(entry.chatKey)))}</td>
-      <td><strong>${esc(entry.name || entry.userId)}</strong><small><code>${esc(entry.userId)}</code></small></td>
-      <td>${esc((entry.impressions || []).map((item) => item.content).join('；') || '-')}</td>
-      <td>${entry.updatedAt ? esc(fmtTime(entry.updatedAt)) : '-'}</td>
-      <td><div class="asset-actions">
-        <button type="button" class="btn btn-small asset-edit" data-asset-index="${index}">编辑</button>
-        <button type="button" class="btn btn-small btn-danger asset-delete" data-asset-index="${index}">删除</button>
-      </div></td>
-    </tr>`).join('')}</tbody>
-  </table></div>`;
-}
-
 function assetChatOptions(selected = '') {
   const keys = new Set([
     ...(state.chats || []).map((chat) => chat.key),
-    ...((state.assetOverview?.memory?.items || []).map((chat) => chat.chatKey)),
     selected
   ].filter(Boolean));
   return [...keys].map((chatKey) =>
@@ -585,51 +561,10 @@ function openIdentityAssetEditor(entry = null) {
   });
 }
 
-function openMemoryAssetEditor(entry = null) {
-  const editing = Boolean(entry);
-  const overlay = modelModalShell({
-    head: editing ? '编辑人物记忆' : '新增人物记忆',
-    body: `
-      <div class="field"><label>会话</label><input type="text" id="asset-memory-chat" list="asset-memory-chat-options" value="${esc(entry?.chatKey || '')}" ${editing ? 'readonly' : ''} placeholder="group:群号 或 private:QQ号" /><datalist id="asset-memory-chat-options">${assetChatOptions(entry?.chatKey)}</datalist></div>
-      <div class="field-row">
-        <div class="field"><label>QQ 号</label><input type="text" id="asset-memory-uin" inputmode="numeric" value="${esc(entry?.userId || '')}" ${editing ? 'readonly' : ''} /></div>
-        <div class="field"><label>名称</label><input type="text" id="asset-memory-name" maxlength="60" value="${esc(entry?.name || '')}" /></div>
-      </div>
-      <div class="field"><label>${editing ? '印象内容（一行一条）' : '记忆内容'}</label><textarea id="asset-memory-content" style="min-height:160px">${esc(editing ? (entry?.impressions || []).map((item) => item.content).join('\n') : '')}</textarea></div>`,
-    foot: '<button class="btn" id="asset-editor-cancel">取消</button><button class="btn btn-primary" id="asset-editor-save">保存</button>'
-  });
-  overlay.querySelector('#asset-editor-cancel').addEventListener('click', () => closeModelModal(overlay));
-  overlay.querySelector('#asset-editor-save').addEventListener('click', async (event) => {
-    const button = event.currentTarget;
-    button.disabled = true;
-    try {
-      const content = overlay.querySelector('#asset-memory-content').value;
-      const body = {
-        chatKey: overlay.querySelector('#asset-memory-chat').value.trim(),
-        userId: overlay.querySelector('#asset-memory-uin').value.trim(),
-        name: overlay.querySelector('#asset-memory-name').value
-      };
-      if (editing) body.impressions = content.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
-      else body.content = content;
-      await withAssetWrite(async () => {
-        await api('/api/assets/memory', {
-          method: editing ? 'PUT' : 'POST',
-          body: JSON.stringify(body)
-        });
-        await finishAssetMutation(overlay);
-      });
-    } catch (error) {
-      alert(`保存失败：${error.message}`);
-      button.disabled = false;
-    }
-  });
-}
-
 function openAssetEditor(kind, entry = null) {
   if (kind === 'stickers') return openStickerAssetEditor(entry);
   if (kind === 'slang') return openSlangAssetEditor(entry);
   if (kind === 'identities') return openIdentityAssetEditor(entry);
-  return openMemoryAssetEditor(entry);
 }
 
 async function deleteAsset(kind, entry, cardEl = null) {
@@ -642,14 +577,10 @@ async function deleteAsset(kind, entry, cardEl = null) {
         : (entry.name || entry.userId);
   if (!await askForConfirmation(`确定从 AI 资产中删除“${label}”？`)) return;
   let path;
-  let body = { confirm: true };
+   const body = { confirm: true };
   if (kind === 'stickers') path = `/api/assets/stickers/${encodeURIComponent(entry.id)}`;
   else if (kind === 'slang') path = `/api/assets/slang/${encodeURIComponent(entry.id)}`;
   else if (kind === 'identities') path = `/api/assets/identities/${encodeURIComponent(entry.userId)}`;
-  else {
-    path = '/api/assets/memory';
-    body = { ...body, chatKey: entry.chatKey, userId: entry.userId };
-  }
   // 删除在途标记：服务端是「先广播 SSE、后回 HTTP 响应」，SSE 的 delete 事件会比
   // 本响应先到 —— 若不挡住，asset-update 监听器会在这里的本地摘除完成前触发
   // 整格重渲染（缩略图全部重闪）并把概览计数减两次（2026-10-02 用户实测「等好久才消失」）。
@@ -1126,33 +1057,29 @@ function bindFeatureAssetActions(rootSelector, kind, entries) {
   });
 }
 
-function renderIdentityFeaturePageImpl(status, identities, memories, options = {}) {
+ function renderIdentityFeaturePageImpl(status, identities, options = {}) {
   const box = $('#identity-page');
   if (!box) return;
   const query = state.identityFeatureQuery || '';
-  const automatic = options.automatic || { entries: [] };
-  const fresh = (automatic.entries || []).filter((entry) => !query || `${entry.userId} ${entry.content}`.includes(query));
   const __html = `
     <div class="asset-head">
-      <div><h2>人物统一印象</h2><span class="muted" id="identity-feature-state">${status.active ? `运行中 · 最近索引 ${status.lastIndexedAt ? esc(fmtTime(status.lastIndexedAt)) : '-'}` : status.enabled ? `启动失败${status.error ? `：${esc(status.error)}` : ''}` : '当前已停用'}</span></div>
-      <button type="button" class="btn btn-small" id="identity-feature-refresh" title="刷新人物与旧印象" aria-label="刷新人物与旧印象">${iconSvg('refresh', { size: 15 })}<span>刷新</span></button>
+      <div><h2>人物资料</h2><span class="muted" id="identity-feature-state">${status.active ? `运行中 · 最近索引 ${status.lastIndexedAt ? esc(fmtTime(status.lastIndexedAt)) : '-'}` : status.enabled ? `启动失败${status.error ? `：${esc(status.error)}` : ''}` : '当前已停用'}</span></div>
+      <button type="button" class="btn btn-small" id="identity-feature-refresh" title="刷新人物资料" aria-label="刷新人物资料">${iconSvg('refresh', { size: 15 })}<span>刷新</span></button>
     </div>
     <div class="asset-summary">
       <div class="asset-summary-item"><span>统一人物</span><strong>${fmtTok(status.people)}</strong><small>按 QQ 号跨会话聚合</small></div>
       <div class="asset-summary-item"><span>身份别名</span><strong>${fmtTok(status.aliases)}</strong><small>${fmtTok(status.sources)} 个会话来源</small></div>
-      <div class="asset-summary-item"><span>旧印象</span><strong>${fmtTok(status.legacyMemories)}</strong><small>来自现有记忆文件</small></div>
       <div class="asset-summary-item"><span>好友</span><strong>${fmtTok(status.friends)}</strong><small>当前好友关系快照</small></div>
     </div>
     <div class="asset-toolbar">
       <div>
-        <strong>统一人物与旧印象</strong>
-        <div class="hint">删除人物只清理当前归档；此人有新的发言后会重新建档。新自动印象来自海马消化，旧印象仅为历史或手工资料。</div>
+        <strong>统一人物资料</strong>
+        <div class="hint">删除人物只清理当前归档；此人有新的发言后会重新建档。</div>
       </div>
       <div class="asset-toolbar-actions">
         <button type="button" class="btn btn-small" id="identity-add-person">＋ 人物</button>
-        <button type="button" class="btn btn-small" id="identity-add-memory">＋ 旧印象</button>
         <div class="asset-search">
-          <input type="search" id="identity-feature-query" value="${esc(query)}" placeholder="搜索人物或印象" aria-label="搜索人物或印象" />
+          <input type="search" id="identity-feature-query" value="${esc(query)}" placeholder="搜索人物" aria-label="搜索人物" />
           <button type="button" class="btn btn-small" id="identity-feature-search">搜索</button>
         </div>
       </div>
@@ -1160,17 +1087,7 @@ function renderIdentityFeaturePageImpl(status, identities, memories, options = {
     <section class="settings-card">
       <h3>统一人物</h3>
       <div id="identity-feature-people">${renderIdentityAssets(identities)}</div>
-    </section>
-    <section class="settings-card" id="identity-automatic-memories">
-      <h3>自动人物印象 · ${fresh.length} 条</h3>
-      <p class="hint">今日聊天先形成海马摘要，凌晨3点消化后生成长期印象。这里只读展示，正文保存在海马库。</p>
-      ${automatic.error ? '<p role="alert">自动印象读取失败，请刷新重试。</p>' : fresh.length ? fresh.slice(0, 40).map((entry) =>
-        `<article class="hip-entry"><strong>QQ ${esc(entry.userId)}</strong><p class="hip-content">${esc(entry.content)}</p><span class="muted">${esc(fmtTime(entry.updatedAt))}</span></article>`).join('') : '<p class="muted">还没有新的自动人物印象；新的聊天片段会在记忆日结束后消化。</p>'}
-    </section>
-    <section class="settings-card">
-      <h3>旧印象（历史 / 手工）</h3>
-      <div id="identity-feature-memories">${renderMemoryAssets(memories)}</div>
-    </section>`;
+     </section>`;
   if (!setHtmlIfChanged(box, __html, options)) return;
 
   $('#identity-feature-refresh')?.addEventListener('click', () => loadIdentityFeaturePage());
@@ -1185,16 +1102,10 @@ function renderIdentityFeaturePageImpl(status, identities, memories, options = {
     if (event.key === 'Enter') search();
   });
   $('#identity-add-person')?.addEventListener('click', () => openAssetEditor('identities'));
-  $('#identity-add-memory')?.addEventListener('click', () => openAssetEditor('memory'));
   bindFeatureAssetActions(
     '#identity-feature-people',
     'identities',
     identities.entries || []
-  );
-  bindFeatureAssetActions(
-    '#identity-feature-memories',
-    'memory',
-    memories.entries || []
   );
 }
 
@@ -1208,7 +1119,7 @@ function renderFriendFeaturePageImpl(c, status) {
   const opportunityCounts = status.friendProposal?.opportunityCounts || {};
   const __html = `
     <div class="asset-head">
-      <div><h2>好友管理</h2><span class="muted" id="friend-feature-state">${status.active ? '统一身份库运行中' : status.enabled ? '统一身份库启动失败' : '人物统一印象已停用'}</span></div>
+      <div><h2>好友管理</h2><span class="muted" id="friend-feature-state">${status.active ? '统一身份库运行中' : status.enabled ? '统一身份库启动失败' : '人物资料已停用'}</span></div>
       <div class="asset-head-actions">
         <button type="button" class="btn btn-small" id="friend-feature-refresh" title="刷新好友工作流" aria-label="刷新好友工作流">${iconSvg('refresh', { size: 15 })}<span>刷新</span></button>
         <button type="button" class="btn btn-primary btn-small" id="friend-feature-save">保存好友设置</button>
@@ -1646,13 +1557,10 @@ async function loadExperimentalFeatureStatuses() {
   const friendNode = $('#experiment-auto-friend-state');
   const slangNode = $('#slang-pilot-state');
   const incidentNode = $('#incident-pilot-state');
-  const livingNode = $('#living-memory-state');
-  const livingBadge = $('#living-memory-badge');
-  const [identityResult, slangResult, incidentResult, livingResult] = await Promise.allSettled([
+  const [identityResult, slangResult, incidentResult] = await Promise.allSettled([
       api('/api/identity-pilot/status'),
       api('/api/slang-pilot/status'),
       api('/api/incident-pilot/status'),
-      api('/api/living-memory/status')
   ]);
   if (identityResult.status === 'fulfilled') {
     const identity = identityResult.value;
@@ -1684,26 +1592,6 @@ async function loadExperimentalFeatureStatuses() {
   } else if (incidentNode) {
     incidentNode.textContent =
       `状态读取失败：${incidentResult.reason?.message || incidentResult.reason}`;
-  }
-  if (livingNode && livingResult.status === 'fulfilled') {
-    const payload = livingResult.value || {};
-    const cfg = payload.config || state.config?.livingMemory || {};
-    const status = payload.status || {};
-    const active = Number(status.stats?.active) || 0;
-    const mode = cfg.graduated === true ? '已固化' : '实验中';
-    if (livingBadge) {
-      livingBadge.textContent = mode;
-      livingBadge.classList.toggle('is-solid', cfg.graduated === true);
-    }
-    if (status.ok === false) {
-      livingNode.textContent = `初始化失败：${status.error || '未知错误'}`;
-    } else {
-      const running = cfg.enabled !== true ? '已停用' : status.initialized === false ? '等待首条记忆' : '运行中';
-      const recall = cfg.mode === 'active' ? '注入模式' : '影子模式';
-      livingNode.textContent = `${running} · ${recall} · ${active} 条活跃记忆`;
-    }
-  } else if (livingNode) {
-    livingNode.textContent = `状态读取失败：${livingResult.reason?.message || livingResult.reason}`;
   }
 }
 

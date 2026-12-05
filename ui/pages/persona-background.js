@@ -8,7 +8,7 @@ function renderPersonaBackground(c) {
   const keys = Object.keys(c.personaPerChat || {});
   return `<section id="persona-background" class="panel" data-independent-save>
     <h3>角色背景知识 · Markdown</h3>
-    <p class="hint">填写 AI 正在扮演角色的身世、往事、人物关系与世界观。核心设定常驻；记忆总结模型提取话题词，自动补入相关章节，细节仍可主动查询。与聊天记忆分开，清除记忆不会删除此文档。</p>
+    <p class="hint">填写 AI 正在扮演角色的身世、往事、人物关系与世界观。核心设定常驻；聊天模型提取话题词，自动补入相关章节，细节仍可主动查询。</p>
     <div class="field"><label for="background-role">背景所属角色（以已保存的人设为准）</label>
       <select id="background-role"><option value="">全局角色</option>${keys.map((key) => `<option value="${esc(key)}">会话 ${esc(key)}</option>`).join('')}</select></div>
     <p class="hint" id="background-status" role="status">正在加载…</p>
@@ -79,7 +79,7 @@ async function bindPersonaBackground() {
   });
   for (const action of ['save', 'clear']) find(action).addEventListener('click', async () => {
     if (!doc || busy) return;
-    if (action === 'clear' && !await askForConfirmation('清除当前角色的背景文档？旧文档会备份，聊天记忆不受影响。')) return;
+    if (action === 'clear' && !await askForConfirmation('清除当前角色的背景文档？旧文档会备份。')) return;
     busy = true;
     editor.disabled = role.disabled = true;
     find('save').disabled = find('clear').disabled = true;

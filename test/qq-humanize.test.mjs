@@ -287,12 +287,12 @@ it('气泡整形：按角色声音参数把一段长回复拆成多条', async (
       sendText: async (_kind, _id, text) => { sent.push(text); return { message_id: sent.length }; }
     }
   });
-  await sender.sendTextBatch('group:1', ['今天天气不错，我们出去走走吧。'], {
+  await sender.sendTextBatch('group:1', ['今天天气不错。我们出去走走吧。'], {
     persona: true,
     voice: { maxChars: 12, maxBubbles: 3, pauseMs: [0, 0] }
   });
   assert.ok(sent.length >= 2, `应拆成多条，实际 ${JSON.stringify(sent)}`);
-  assert.equal(sent.join(''), '今天天气不错，我们出去走走吧。');
+  assert.equal(sent.join(''), '今天天气不错。我们出去走走吧。');
   store.close();
 });
 

@@ -17,7 +17,6 @@ process.on('exit', () => { try { fs.rmSync(root, { recursive: true, force: true 
 
 const { DEFAULT_CONFIG, setRuntimeConfig } = await import('../src/core/config.js');
 const { ChatStore } = await import('../src/core/store.js');
-const { MemoryStore } = await import('../src/memory/memory.js');
 const { buildPastState, buildUserPrompt } = await import('../src/llm/prompt.js');
 const util = await import('../src/core/util.js');
 const { formatQuoteRef, isSelfSender, sanitizeUserText } = util;
@@ -145,10 +144,10 @@ function makeChat({ tag = '1', triggerText = '@测试机 你看下', triggerRepl
   store.appendIncoming(chatKey, {
     mid: base + 4, ts: ts - 5000, senderId: '20002', senderName: '阿卡林', text: triggerText, reply: triggerReply
   });
-  return { store, chatKey, ts, base, memory: new MemoryStore() };
+  return { store, chatKey, ts, base };
 }
 
-function promptOf({ store, chatKey, ts, memory }) {
+function promptOf({ store, chatKey, ts }) {
   const triggerEntries = store.drainUnread(chatKey);
   const past = buildPastState(store, chatKey, { excludeIds: triggerEntries.map((m) => m.id) });
   const session = {};
@@ -159,7 +158,6 @@ function promptOf({ store, chatKey, ts, memory }) {
     chatName: '测试群',
     triggerEntries,
     store,
-    memory,
     session,
     stickerEntries: [],
     selfNickname: '测试机',
@@ -189,8 +187,8 @@ test('提示词：引用行带 #id（自己标"我"），历史段落说明只�
   // 3) 提示词里不允许出现"没有 id 的引用"（换格式前的老记录才允许，这里造的全是新格式）
   assert.ok(!/\[引用(?![\d#])/.test(userPrompt), '引用了谁必须带 #消息id，否则模型只能靠猜');
   // 4) 历史边界说明：只带了最近 N 条 / id 递增判先后 / 更早的用工具翻
-  assert.ok(userPrompt.includes(`这里只带了最近 ${past.count} 条`), '要写明这次只带了最近多少条');
-  assert.ok(userPrompt.includes('#消息id 通常随时间递增'), '要说明消息 id 可用来核对先后（并点明例外）');
+  assert.ok(userPrompt.includes(`这里只带了当前会话最近 ${past.count} 条`), '要写明这次只带了当前会话最近多少条');
+  assert.ok(userPrompt.includes('通常随时间递增'), '要说明消息 id 可用来核对先后（并点明例外）');
   assert.ok(userPrompt.includes('以行序为准'), 'id 不可靠时要给出兜底依据（行序）');
   assert.ok(userPrompt.includes('get_recent_messages'), '要给出"往前翻"的工具名');
   assert.ok(userPrompt.includes('越往下越新'), '要说明行序与时间的关系');

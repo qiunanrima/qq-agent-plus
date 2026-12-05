@@ -13,7 +13,7 @@ const {
 } = await import('../src/update-notice.js');
 const { readAutoUpdateState } = await import('../src/auto-update.js');
 
-after(() => fs.rmSync(root, { recursive: true, force: true }));
+after(() => fs.promises.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
 
 const CONFIG = {
   autoUpdate: {

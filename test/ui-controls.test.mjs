@@ -14,7 +14,6 @@ const settings = read('ui/pages/settings.js');
 const voice = read('ui/pages/settings-voice.js');
 const moments = read('ui/pages/moments.js');
 const platform = read('ui/pages/platform.js');
-const memory = read('ui/pages/memory.js');
 const extensions = read('ui/pages/settings-extensions.js');
 const format = read('ui/core/format.js');
 const pluginSettings = read('ui/pages/plugin-settings.js');
@@ -36,7 +35,7 @@ test('聊天设置：回复纠正 / 拍一拍 / 自主节奏 / 数据保留控�
     'cfg-humanize-delay-enabled',
     'cfg-humanize-delay-min', 'cfg-humanize-delay-max', 'cfg-humanize-delay-perchar',
     'cfg-humanize-antaienabled', 'cfg-humanize-blocksevere',
-    'cfg-humanize-state-enabled', 'cfg-humanize-relationship-enabled',
+    'cfg-humanize-state-enabled',
     'cfg-humanize-meme-level',
     'cfg-humanize-respect-card', 'humanize-state-text']) {
     assert.ok(chat.includes(`id="${id}"`), `缺少控件 ${id}`);
@@ -57,8 +56,6 @@ test('聊天设置：回复纠正 / 拍一拍 / 自主节奏 / 数据保留控�
   assert.match(settings, /id="settings-search"/, '设置侧栏应有搜索入口');
   assert.match(settings, /id="cfg-dirty-note"/, '保存条应显示未保存提示');
   assert.match(settings, /function filterSettingsMenu/);
-  assert.match(memory, /function relationshipText/, '人物记忆应展示关系档位');
-  assert.match(memory, /relationshipText\(m\.relationship\)/);
   for (const id of ['cfg-mcp-enabled', 'mcp-add-server', 'mcp-reload', 'mcp-status',
     'cfg-knowledge-enabled', 'cfg-knowledge-dir', 'cfg-knowledge-maxresults',
     'cfg-knowledge-chunk', 'cfg-knowledge-overlap', 'knowledge-status',
@@ -96,9 +93,7 @@ test('聊天设置：回复纠正 / 拍一拍 / 自主节奏 / 数据保留控�
   }
 });
 
-test('记忆 / 预算 / 图片生成 / 群游戏：新开关都接到保存端', () => {
-  assert.ok(settings.includes('id="cfg-mem-handoff"'));
-  assert.ok(save.includes('handoffEnabled: chk('));
+test('预算 / 图片生成 / 群游戏：新开关都接到保存端', () => {
   assert.ok(settings.includes('id="cfg-budget-notify"'));
   assert.ok(save.includes('notify: chk('));
   assert.ok(voice.includes('id="cfg-img-autosend"'));

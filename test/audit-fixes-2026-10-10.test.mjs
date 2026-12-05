@@ -20,18 +20,12 @@ fs.writeFileSync(path.join(dataDir, 'config.json'), JSON.stringify({
   groupGame: { enabled: true, chats: ['group:1'], recruitSeconds: 0, games: ['number-bomb'] }
 }));
 
-const { Orchestrator, consolidationRejectionReason } = await import('../src/core/orchestrator.js');
+const { Orchestrator } = await import('../src/core/orchestrator.js');
 const { ChatStore } = await import('../src/core/store.js');
 const { setRuntimeConfig, DEFAULT_CONFIG, updateConfig } = await import('../src/core/config.js');
 const { GroupGameManager } = await import('../src/features/group-game.js');
 
 // ── A1：整理护栏先于 isNew ──
-test('A1：整理护栏先于 isNew —— 新建模式也不收坏结构', () => {
-  assert.match(consolidationRejectionReason({ isNew: true, next: { bad: 1 } }), /坏结构/);
-  assert.match(consolidationRejectionReason({ isNew: true, next: [{ obj: 1 }] }), /非字符串/);
-  assert.equal(consolidationRejectionReason({ isNew: true, next: ['正常的印象'] }), '');
-  assert.equal(consolidationRejectionReason({ isNew: false, existing: [], next: ['正常的印象'] }), '');
-});
 
 // ── A2：手动唤醒在有未回收租约时明确拒绝 ──
 test('A2：手动唤醒在有未回收租约时明确拒绝，不再静默吞', async (t) => {

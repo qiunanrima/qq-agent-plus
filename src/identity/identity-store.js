@@ -40,7 +40,7 @@ function cleanName(value) {
   return String(value ?? '').replace(/\s+/g, ' ').trim().slice(0, 60);
 }
 
-function cleanMemory(value) {
+function cleanReviewText(value) {
   return String(value ?? '').replace(/\s+/g, ' ').trim().slice(0, 300);
 }
 
@@ -112,7 +112,6 @@ function identityPersonView(row, aliases = []) {
     isFriend: Boolean(row.is_friend),
     manuallyManaged: Boolean(row.manually_managed),
     sourceChatKey: String(row.manual_source_chat_key || ''),
-    legacyMemoryCount: Number(row.legacy_memory_count) || 0,
     safeProfile: profile,
     aliases: aliases.map((alias) => ({
       ...alias,
@@ -123,109 +122,11 @@ function identityPersonView(row, aliases = []) {
   };
 }
 
-function readJson(file) {
-  try {
-    let text = fs.readFileSync(file, 'utf8');
-    if (text.charCodeAt(0) === 0xFEFF) text = text.slice(1);
-    const value = JSON.parse(text);
-    return value && typeof value === 'object' ? value : null;
-  } catch {
-    return null;
-  }
-}
-
-function chatKeyFromName(name) {
-  const match = /^(group|private)_(\d+)$/.exec(String(name || ''));
-  return match ? `${match[1]}:${match[2]}` : '';
-}
-
 export function identityDatabasePath(dataDir = DATA_DIR) {
   return path.join(dataDir, DB_NAME);
 }
 
-/**
- * 只读扫描旧版会话内印象。不会调用 MemoryStore，因其加载过程可能执行历史迁移。
- */
-export function readLegacyIdentityMemories(
-  dataDir = DATA_DIR,
-  { allowSource = () => true } = {}
-) {
-  const memoryDir = path.join(dataDir, 'memory');
-  const rows = [];
-  let names = [];
-  try { names = fs.readdirSync(memoryDir); } catch { return rows; }
-
-  const add = (chatKey, userId, content, createdAt, sourceFile) => {
-    const uin = normalizeUin(userId);
-    const text = cleanMemory(content);
-    if (!uin || !text || !allowSource(chatKey, uin)) return;
-    rows.push({
-      userId: uin,
-      chatKey,
-      content: text,
-      observedAt: Number(createdAt) || 0,
-      sourceFile: path.relative(dataDir, sourceFile)
-    });
-  };
-
-  for (const name of names) {
-    const full = path.join(memoryDir, name);
-    let stat;
-    try { stat = fs.statSync(full); } catch { continue; }
-
-    if (stat.isDirectory()) {
-      const chatKey = chatKeyFromName(name);
-      if (!chatKey) continue;
-      let files = [];
-      try { files = fs.readdirSync(full); } catch { continue; }
-      for (const filename of files) {
-        if (!/^\d{1,15}\.json$/.test(filename)) continue;
-        const file = path.join(full, filename);
-        const raw = readJson(file);
-        if (!raw) continue;
-        const userId = normalizeUin(raw.userId) || filename.slice(0, -5);
-        for (const impression of Array.isArray(raw.impressions) ? raw.impressions : []) {
-          add(chatKey, userId, impression?.content, impression?.createdAt, file);
-        }
-      }
-      continue;
-    }
-
-    const legacyMatch = /^(group|private)_(\d+)\.json$/.exec(name);
-    if (!legacyMatch) continue;
-    const chatKey = `${legacyMatch[1]}:${legacyMatch[2]}`;
-    const raw = readJson(full);
-    for (const impression of Array.isArray(raw?.memberImpression) ? raw.memberImpression : []) {
-      add(
-        chatKey,
-        impression?.userId || (/^\d{1,15}$/.test(String(impression?.target || ''))
-          ? impression.target
-          : ''),
-        impression?.content,
-        impression?.createdAt,
-        full
-      );
-    }
-  }
-  return rows;
-}
-
 export class IdentityStore {
-  memoryResetSnapshot() {
-    return {
-      people: this.db.prepare('SELECT uin,profile_json,profile_updated_at,legacy_memory_count FROM people').all(),
-      overrides: this.db.prepare('SELECT uin,profile_json FROM identity_asset_overrides').all(),
-      legacy: this.db.prepare('SELECT * FROM legacy_memory_refs').all()
-    };
-  }
-  clearMemoryProfiles() {
-    this.db.exec('BEGIN IMMEDIATE');
-    try {
-      const profiles = Number(this.db.prepare("SELECT COUNT(*) AS n FROM people WHERE profile_json != '{}'").get().n);
-      this.db.exec("UPDATE people SET profile_json='{}',profile_updated_at=0,legacy_memory_count=0; UPDATE identity_asset_overrides SET profile_json='{}'; DELETE FROM legacy_memory_refs; COMMIT;");
-      return { profiles };
-    } catch (error) { this.db.exec('ROLLBACK'); throw error; }
-  }
   constructor({ dataDir = DATA_DIR, filename = identityDatabasePath(dataDir), recoverRuntimeState = true } = {}) {
     this.filename = filename;
     fs.mkdirSync(path.dirname(filename), { recursive: true, mode: 0o700 });
@@ -241,7 +142,6 @@ export class IdentityStore {
         message_count INTEGER NOT NULL DEFAULT 0,
         chat_count INTEGER NOT NULL DEFAULT 0,
         is_friend INTEGER NOT NULL DEFAULT 0,
-        legacy_memory_count INTEGER NOT NULL DEFAULT 0,
         profile_json TEXT NOT NULL DEFAULT '{}',
         profile_updated_at INTEGER NOT NULL DEFAULT 0,
         created_at INTEGER NOT NULL,
@@ -264,16 +164,6 @@ export class IdentityStore {
         first_seen_at INTEGER NOT NULL DEFAULT 0,
         last_seen_at INTEGER NOT NULL DEFAULT 0,
         PRIMARY KEY (uin, chat_key, alias),
-        FOREIGN KEY (uin) REFERENCES people(uin) ON DELETE CASCADE
-      );
-      CREATE TABLE IF NOT EXISTS legacy_memory_refs (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        uin TEXT NOT NULL,
-        chat_key TEXT NOT NULL,
-        content TEXT NOT NULL,
-        observed_at INTEGER NOT NULL DEFAULT 0,
-        source_file TEXT NOT NULL DEFAULT '',
-        UNIQUE (uin, chat_key, content),
         FOREIGN KEY (uin) REFERENCES people(uin) ON DELETE CASCADE
       );
       CREATE TABLE IF NOT EXISTS identity_meta (
@@ -353,7 +243,6 @@ export class IdentityStore {
       );
       CREATE INDEX IF NOT EXISTS identity_people_recent ON people(last_seen_at DESC);
       CREATE INDEX IF NOT EXISTS identity_sources_chat ON identity_sources(chat_key, last_seen_at DESC);
-      CREATE INDEX IF NOT EXISTS identity_memories_person ON legacy_memory_refs(uin, observed_at DESC);
       CREATE INDEX IF NOT EXISTS friend_proposals_recent
         ON friend_proposals(status, created_at DESC);
       CREATE INDEX IF NOT EXISTS friend_proposals_person
@@ -472,11 +361,10 @@ export class IdentityStore {
     this.db.close();
   }
 
-  rebuild({ activityRows = [], legacyMemories = [], friends = [], now = Date.now() } = {}) {
+  rebuild({ activityRows = [], friends = [], now = Date.now() } = {}) {
     const people = new Map();
     const sources = new Map();
     const aliases = new Map();
-    const memories = new Map();
     const friendMap = new Map();
     const overrides = new Map(this.db.prepare(
       'SELECT * FROM identity_asset_overrides'
@@ -504,7 +392,6 @@ export class IdentityStore {
           messageCount: 0,
           chatCount: 0,
           isFriend: false,
-          legacyMemoryCount: 0
         });
       }
       return people.get(uin);
@@ -564,27 +451,6 @@ export class IdentityStore {
       row.lastSeenAt = Math.max(row.lastSeenAt, lastSeenAt);
     }
 
-    for (const raw of legacyMemories || []) {
-      const uin = normalizeUin(raw?.userId);
-      const chatKey = String(raw?.chatKey || '');
-      const content = cleanMemory(raw?.content);
-      if (
-        !uin
-        || hiddenUins.has(uin)
-        || (Number(overrides.get(uin)?.reset_at) > 0 && Number(raw.observedAt || raw.createdAt || 0) <= Number(overrides.get(uin).reset_at))
-        || !/^(group|private):\d+$/.test(chatKey)
-        || !content
-      ) continue;
-      const key = `${uin}\u0000${chatKey}\u0000${content}`;
-      memories.set(key, {
-        uin,
-        chatKey,
-        content,
-        observedAt: Number(raw.observedAt) || 0,
-        sourceFile: String(raw.sourceFile || '').slice(0, 500)
-      });
-      person(uin);
-    }
 
     for (const override of overrides.values()) {
       if (Number(override.deleted) === 1) continue;
@@ -614,9 +480,6 @@ export class IdentityStore {
     for (const source of sources.values()) {
       person(source.uin).chatCount += 1;
     }
-    for (const memory of memories.values()) {
-      person(memory.uin).legacyMemoryCount += 1;
-    }
 
     const previous = new Map(this.db.prepare(
       'SELECT uin, profile_json, profile_updated_at, created_at FROM people'
@@ -626,12 +489,12 @@ export class IdentityStore {
     try {
       for (const uin of revived) this.db.prepare(`UPDATE identity_asset_overrides SET deleted=0,
         primary_name='',profile_json='{}',is_friend=NULL,source_chat_key='' WHERE uin=?`).run(uin);
-      this.db.exec('DELETE FROM identity_aliases; DELETE FROM identity_sources; DELETE FROM legacy_memory_refs; DELETE FROM people;');
+      this.db.exec('DELETE FROM identity_aliases; DELETE FROM identity_sources; DELETE FROM people;');
       const insertPerson = this.db.prepare(`
         INSERT INTO people (
           uin, primary_name, first_seen_at, last_seen_at, message_count, chat_count,
-          is_friend, legacy_memory_count, profile_json, profile_updated_at, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          is_friend, profile_json, profile_updated_at, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `);
       for (const row of people.values()) {
         const old = previous.get(row.uin);
@@ -646,7 +509,6 @@ export class IdentityStore {
           override?.is_friend === null || override?.is_friend === undefined
             ? (row.isFriend ? 1 : 0)
             : (Number(override.is_friend) ? 1 : 0),
-          row.legacyMemoryCount,
           override?.profile_json || old?.profile_json || '{}',
           Number(override?.updated_at) || Number(old?.profile_updated_at) || 0,
           Number(old?.created_at) || now,
@@ -697,16 +559,6 @@ export class IdentityStore {
         );
       }
 
-      const insertMemory = this.db.prepare(`
-        INSERT INTO legacy_memory_refs
-          (uin, chat_key, content, observed_at, source_file)
-        VALUES (?, ?, ?, ?, ?)
-      `);
-      for (const row of memories.values()) {
-        insertMemory.run(
-          row.uin, row.chatKey, row.content, row.observedAt, row.sourceFile
-        );
-      }
       this.db.prepare(`
         INSERT INTO identity_meta(key, value) VALUES ('last_indexed_at', ?)
         ON CONFLICT(key) DO UPDATE SET value=excluded.value
@@ -744,8 +596,8 @@ export class IdentityStore {
       this.db.prepare(`
         INSERT INTO people (
           uin, primary_name, first_seen_at, last_seen_at, message_count, chat_count,
-          is_friend, legacy_memory_count, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, 1, 1, 0, 0, ?, ?)
+          is_friend, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, 1, 1, 0, ?, ?)
         ON CONFLICT(uin) DO UPDATE SET
           primary_name=CASE WHEN excluded.primary_name!='' THEN excluded.primary_name ELSE people.primary_name END,
           first_seen_at=CASE WHEN people.first_seen_at=0 THEN excluded.first_seen_at ELSE MIN(people.first_seen_at, excluded.first_seen_at) END,
@@ -794,8 +646,7 @@ export class IdentityStore {
     const totals = this.db.prepare(`
       SELECT COUNT(*) AS people,
         COALESCE(SUM(message_count),0) AS messages,
-        COALESCE(SUM(is_friend),0) AS friends,
-        COALESCE(SUM(legacy_memory_count),0) AS legacyMemories
+        COALESCE(SUM(is_friend),0) AS friends
       FROM people
     `).get();
     const aliases = this.db.prepare('SELECT COUNT(*) AS count FROM identity_aliases').get();
@@ -807,7 +658,6 @@ export class IdentityStore {
       people: Number(totals.people) || 0,
       messages: Number(totals.messages) || 0,
       friends: Number(totals.friends) || 0,
-      legacyMemories: Number(totals.legacyMemories) || 0,
       aliases: Number(aliases.count) || 0,
       sources: Number(sources.count) || 0,
       lastIndexedAt: Number(indexed?.value) || 0
@@ -865,8 +715,8 @@ export class IdentityStore {
       const upsert = this.db.prepare(`
         INSERT INTO people (
           uin, primary_name, first_seen_at, last_seen_at, message_count,
-          chat_count, is_friend, legacy_memory_count, created_at, updated_at
-        ) VALUES (?, ?, 0, 0, 0, 0, 1, 0, ?, ?)
+          chat_count, is_friend, created_at, updated_at
+        ) VALUES (?, ?, 0, 0, 0, 0, 1, ?, ?)
         ON CONFLICT(uin) DO UPDATE SET
           primary_name=CASE
             WHEN excluded.primary_name!='' THEN excluded.primary_name
@@ -1096,7 +946,7 @@ export class IdentityStore {
         String(parentSessionId || '').slice(0, 100),
         key,
         JSON.stringify(triggerMessageIds),
-        cleanMemory(triggerReason),
+        cleanReviewText(triggerReason),
         status,
         reason,
         chance,
@@ -1189,7 +1039,7 @@ export class IdentityStore {
         throw new Error(`好友评估机会状态已改变：${opportunity.status}`);
       }
       let finalStatus = status;
-      let finalReason = cleanMemory(reason);
+      let finalReason = cleanReviewText(reason);
       let proposalId = '';
       if (this.isKnownFriend(opportunity.userId)) {
         finalStatus = 'cancelled';
@@ -1240,8 +1090,8 @@ export class IdentityStore {
               FRIEND_PROPOSAL_REASONS.has(proposal?.reasonCode)
                 ? proposal.reasonCode
                 : 'interest',
-              cleanMemory(proposal?.reason).slice(0, 240),
-              cleanMemory(proposal?.verificationMessage).slice(0, 50),
+              cleanReviewText(proposal?.reason).slice(0, 240),
+              cleanReviewText(proposal?.verificationMessage).slice(0, 50),
               now,
               cooldownUntil,
               now,
@@ -1282,7 +1132,7 @@ export class IdentityStore {
       UPDATE friend_opportunities
       SET status='cancelled', reason=?, completed_at=?, updated_at=?
       WHERE status IN ('queued','reviewing')
-    `).run(cleanMemory(reason), now, now).changes;
+    `).run(cleanReviewText(reason), now, now).changes;
   }
 
   friendOpportunityStats() {
@@ -1332,7 +1182,7 @@ export class IdentityStore {
       const parsed = JSON.parse(existing?.profile_json || '{}');
       if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) profile = parsed;
     } catch { /* replace malformed profile with a clean object */ }
-    const note = cleanMemory(profileNote);
+    const note = cleanReviewText(profileNote);
     if (note) profile.note = note;
     else delete profile.note;
     const profileJson = JSON.stringify(profile);
@@ -1355,9 +1205,9 @@ export class IdentityStore {
       this.db.prepare(`
         INSERT INTO people (
           uin, primary_name, first_seen_at, last_seen_at, message_count, chat_count,
-          is_friend, legacy_memory_count, profile_json, profile_updated_at,
+          is_friend, profile_json, profile_updated_at,
           created_at, updated_at
-        ) VALUES (?, ?, ?, ?, 0, 0, ?, 0, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, 0, 0, ?, ?, ?, ?, ?)
         ON CONFLICT(uin) DO UPDATE SET
           primary_name=excluded.primary_name,
           is_friend=excluded.is_friend,
@@ -1457,7 +1307,7 @@ export class IdentityStore {
         UPDATE incoming_friend_requests
         SET request_flag=?, comment=?, updated_at=?
         WHERE id=? AND status='pending'
-      `).run(requestFlag, cleanMemory(comment), now, openForUser.id);
+      `).run(requestFlag, cleanReviewText(comment), now, openForUser.id);
       return {
         created: false,
         refreshed: true,
@@ -1475,7 +1325,7 @@ export class IdentityStore {
       INSERT INTO incoming_friend_requests (
         id, request_flag, uin, comment, status, created_at, updated_at
       ) VALUES (?, ?, ?, ?, 'pending', ?, ?)
-    `).run(id, requestFlag, uin, cleanMemory(comment), now, now);
+    `).run(id, requestFlag, uin, cleanReviewText(comment), now, now);
     return { created: true, request: this.getIncomingFriendRequest(id) };
   }
 
@@ -1653,8 +1503,8 @@ export class IdentityStore {
     const uin = normalizeUin(userId);
     const source = String(sourceChatKey || '');
     const code = FRIEND_PROPOSAL_REASONS.has(reasonCode) ? reasonCode : '';
-    const reasonText = cleanMemory(reason).slice(0, 240);
-    const verification = cleanMemory(verificationMessage).slice(0, 50);
+    const reasonText = cleanReviewText(reason).slice(0, 240);
+    const verification = cleanReviewText(verificationMessage).slice(0, 50);
     if (!uin) throw new Error('好友候选必须使用数字 QQ 号');
     if (!/^(group|private):\d+$/.test(source)) throw new Error('好友候选来源会话无效');
     if (!code) throw new Error('好友候选原因必须是 interest、frequent 或 banter');
@@ -1880,7 +1730,7 @@ export class IdentityStore {
    * 返回适合模型使用的受限人物视图。
    * 原始跨会话记忆不会返回；模型只能看到当前会话的旧印象和聚合计数。
    */
-  getPerson(userId, { chatKey, maxAliases = 8, maxMemories = 6 } = {}) {
+  getPerson(userId, { chatKey, maxAliases = 8 } = {}) {
     const uin = normalizeUin(userId);
     const source = String(chatKey || '');
     if (!uin || !source) return null;
@@ -1897,13 +1747,6 @@ export class IdentityStore {
       FROM identity_aliases WHERE uin=?
       ORDER BY last_seen_at DESC, seen_count DESC
     `).all(uin);
-    const currentMemories = this.db.prepare(`
-      SELECT content, observed_at AS observedAt
-      FROM legacy_memory_refs
-      WHERE uin=? AND chat_key=?
-      ORDER BY observed_at DESC, id DESC
-      LIMIT ?
-    `).all(uin, source, Math.min(12, Math.max(1, Number(maxMemories) || 6)));
     let profile = {};
     try { profile = JSON.parse(row.profile_json || '{}'); } catch { profile = {}; }
     const uniqueAliases = [];
@@ -1915,9 +1758,6 @@ export class IdentityStore {
       uniqueAliases.push(name);
       if (uniqueAliases.length >= Math.min(20, Math.max(1, Number(maxAliases) || 8))) break;
     }
-    const currentMemoryCount = this.db.prepare(`
-      SELECT COUNT(*) AS count FROM legacy_memory_refs WHERE uin=? AND chat_key=?
-    `).get(uin, source);
     return {
       userId: uin,
       primaryName: String(row.primary_name || ''),
@@ -1928,14 +1768,6 @@ export class IdentityStore {
       messageCount: Number(row.message_count) || 0,
       chatCount: Number(row.chat_count) || 0,
       currentChatMessageCount: Number(sourceRow.messageCount) || 0,
-      currentContextMemories: currentMemories.map((memory) => ({
-        content: cleanMemory(memory.content).slice(0, 160),
-        observedAt: Number(memory.observedAt) || 0
-      })),
-      otherContextMemoryCount: Math.max(
-        0,
-        (Number(row.legacy_memory_count) || 0) - (Number(currentMemoryCount.count) || 0)
-      ),
       safeProfile: profile && typeof profile === 'object' ? profile : {}
     };
   }

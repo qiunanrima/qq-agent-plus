@@ -547,7 +547,7 @@ export function uninstallPlugin({ id, dataDir, purgeData = false, now = () => Da
   let dataPurged = false;
   if (purgeData) {
     try {
-      fs.rmSync(path.join(dataDir, 'plugin-data', name), { recursive: true, force: true });
+      fs.rmSync(path.join(dataDir, 'plugin-data', name), { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
       dataPurged = true;
     } catch { /* 有句柄占用时留给巡检 */ }
     try { fs.rmSync(path.join(dataDir, 'plugin-secrets', `${name}.json`), { force: true }); } catch { /* 忽略 */ }

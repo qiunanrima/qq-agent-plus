@@ -175,14 +175,14 @@ try {
   // 取出渲染函数并执行
   const sections = [
     'renderSettingsSection', 'renderApiSection', 'renderSearchSection', 'renderAsrSection',
-    'renderMemorySettingsSection', 'renderExperimentalSettingsSection',
+    'renderExperimentalSettingsSection',
     'renderDailyMomentsSection', 'renderRemindersSection',
     'renderQzoneInteractionSection', 'renderTimeControlSection',
     'renderPersonaSection', 'renderAllowSection',
     'renderChatSection', 'renderDesktopSection', 'renderOnebotSection',
     'renderPersonaLibrary', 'renderPersonaGrid', 'renderTokenSaverSection',
     'renderAssetSummary', 'renderStickerAssets', 'renderSlangAssets',
-    'renderSlangResearch', 'renderIdentityAssets', 'renderMemoryAssets'
+    'renderSlangResearch', 'renderIdentityAssets'
   ];
 
   // 直接用后端的 DEFAULT_CONFIG 做桩 —— 不要手敲字段名，
@@ -441,23 +441,6 @@ try {
     + (collapseOk ? '' : ` -> 折叠=${collapsedNow} 含草稿=${collapseRoleBox.value.includes('正在编辑、还没保存的正文')} 编辑态=${stillEditing}`));
   vm.runInContext('state.personaEditingSection = -1; state.personaCollapsedSections = new Set();', ctx);
   collapseRoleBox.value = '';
-
-  // 记忆页每条印象的来源标记：多老 + 谁写的
-  const metaNow = ctx.impressionMetaLabel({ content: 'x', createdAt: Date.now(), origin: 'model' });
-  const metaOld = ctx.impressionMetaLabel({ content: 'x', createdAt: Date.now() - 40 * 24 * 3600 * 1000, origin: 'manual' });
-  const metaLegacy = ctx.impressionMetaLabel({ content: 'x', createdAt: Date.now() });
-  const metaAncient = ctx.impressionMetaLabel({ content: 'x', createdAt: Date.now() - 400 * 24 * 3600 * 1000, origin: 'consolidated' });
-  const metaBroken = ctx.impressionMetaLabel({ content: 'x', createdAt: 0 });
-  const metaOk = /^\[\d{2}-\d{2} · 模型记的\] $/.test(metaNow)
-    && /· 手动编辑\] $/.test(metaOld)
-    && /· 早先的\] $/.test(metaLegacy)
-    && metaNow !== metaOld
-    // 一年以上的要带年份（只给月-日会被读成"还没到的那天"）
-    && /^\[\d{4}-\d{2}-\d{2} · 整理改写\] $/.test(metaAncient)
-    && /^\[\?\?-\?\? · 早先的\] $/.test(metaBroken);
-  metaOk ? pass++ : fail++;
-  console.log('  ' + (metaOk ? 'OK   ' : 'FAIL ') + '印象标记带日期与来源（今年的月-日 / 往年带年份 / 坏时间戳给 ??)'
-    + (metaOk ? '' : ` -> ${metaNow} | ${metaOld} | ${metaLegacy} | ${metaAncient} | ${metaBroken}`));
 
   vm.runInContext('state.personaTemplates = {};', ctx);
   const desktopHtml = ctx.renderDesktopSection(cfg);
@@ -865,8 +848,7 @@ try {
     && indexHtml.includes('id="view-friends"')
     && indexHtml.includes('data-tab="incidents"')
     && indexHtml.includes('id="view-incidents"')
-    && store.get('#identity-page').innerHTML.includes('人物统一印象')
-    && store.get('#identity-page').innerHTML.includes('旧印象内容')
+    && store.get('#identity-page').innerHTML.includes('人物资料')
     && store.get('#friend-page').innerHTML.includes('好友管理')
     && store.get('#friend-page').innerHTML.includes('cfg-identity-friend-owner')
     && store.get('#friend-page').innerHTML.includes('cfg-identity-friend-mode')
@@ -1660,35 +1642,6 @@ try {
       + (emptyOk ? '' : ` -> ${posted?.asr?.maxPerHour}`));
   }
 
-  // 记忆门槛：控制台「记忆整理」里能自己设"发现新人的最少发言条数 / 单次最多发现几人"，
-  // 保存要落到 memory.*（聊天多却零印象的人进不进记忆，就取决于这两项）
-  {
-    let posted = null;
-    vm.runInContext("state.settingsSection = 'memory';", ctx);
-    vm.runInContext(`state.config = ${JSON.stringify({ ...cfg, memory: { ...(cfg.memory || {}), discoverMinMessages: 20, discoverMaxMembers: 3 } })};`, ctx);
-    document.querySelector('#cfg-mem-discover-min').value = '8';
-    document.querySelector('#cfg-mem-discover-max').value = '5';
-    document.querySelector('#cfg-mem-private-shared').checked = true;
-    document.querySelector('#cfg-mem-cross-scope-shared').checked = true;
-    const before = sandbox.fetch;
-    sandbox.fetch = async (url, options) => {
-      if (String(url).includes('/api/config') && options?.method === 'POST') {
-        posted = JSON.parse(options.body);
-        return { ok: true, status: 200, json: async () => ({ config: { ...cfg, memory: posted.memory } }), text: async () => '' };
-      }
-      return { ok: true, status: 200, json: async () => ({}), text: async () => '' };
-    };
-    try { await ctx.saveConfig({ quiet: true }); } catch { /* 看 patch */ }
-    sandbox.fetch = before;
-    const memOk = posted?.memory?.discoverMinMessages === 8 && posted?.memory?.discoverMaxMembers === 5
-      && posted?.memory?.privateSharedContext === true
-      && posted?.memory?.crossScopeSharedContext === true
-      && code.includes('id="cfg-mem-discover-min"') && code.includes('id="cfg-mem-discover-max"')
-      && code.includes('id="cfg-mem-private-shared"') && code.includes('id="cfg-mem-cross-scope-shared"');
-    memOk ? pass++ : fail++;
-    console.log('  ' + (memOk ? 'OK   ' : 'FAIL ') + '设置页：记忆整理可设"发现新人的最少发言条数/单次最多发现几人"并落到 memory.*'
-      + (memOk ? '' : ` -> ${JSON.stringify(posted?.memory)}`));
-  }
 
   // OneBot 心跳策略与补课窗口（Issue #22）：两个控件都要在，保存要落到 onebot.*；
   // 补课窗口**留空 = 不改**（清空输入框不该悄悄变成"一律不回复"），只有填了数字才提交。
@@ -1729,38 +1682,6 @@ try {
       + (ok ? '' : ` -> controls=${controlsOk} saved=${JSON.stringify(saved)} empty=${JSON.stringify(posted?.onebot)}`));
   }
 
-  // 门槛两端都要收口：手输 9999 不能存进去（会把"发现新人"事实上永久关掉，或一次建出上百条印象）
-  {
-    let posted = null;
-    const outs = [];
-    const cases = [
-      { min: '9999', max: '999', want: [500, 20] },
-      { min: '0', max: '-3', want: [20, 3] },
-      { min: '8.6', max: '4.4', want: [9, 4] }
-    ];
-    for (const item of cases) {
-      vm.runInContext("state.settingsSection = 'memory';", ctx);
-      vm.runInContext(`state.config = ${JSON.stringify({ ...cfg, memory: { ...(cfg.memory || {}), discoverMinMessages: 20, discoverMaxMembers: 3 } })};`, ctx);
-      document.querySelector('#cfg-mem-discover-min').value = item.min;
-      document.querySelector('#cfg-mem-discover-max').value = item.max;
-      const before = sandbox.fetch;
-      sandbox.fetch = async (url, options) => {
-        if (String(url).includes('/api/config') && options?.method === 'POST') {
-          posted = JSON.parse(options.body);
-          return { ok: true, status: 200, json: async () => ({ config: { ...cfg, memory: posted.memory } }), text: async () => '' };
-        }
-        return { ok: true, status: 200, json: async () => ({}), text: async () => '' };
-      };
-      try { await ctx.saveConfig({ quiet: true }); } catch { /* 看 patch */ }
-      sandbox.fetch = before;
-      const got = [posted?.memory?.discoverMinMessages, posted?.memory?.discoverMaxMembers];
-      if (got[0] !== item.want[0] || got[1] !== item.want[1]) outs.push(`${item.min}/${item.max} -> ${JSON.stringify(got)}（期望 ${JSON.stringify(item.want)}）`);
-    }
-    const clampOk = outs.length === 0;
-    clampOk ? pass++ : fail++;
-    console.log('  ' + (clampOk ? 'OK   ' : 'FAIL ') + '设置页：记忆门槛两端收口（1–500 / 1–20，清空回默认）'
-      + (clampOk ? '' : ` -> ${outs.join('；')}`));
-  }
 
   // 每小时上限的收口口径要与显示/后端一致：非正数按 12、超上限夹到 200（不是夹到 1）
   {
@@ -1927,12 +1848,6 @@ try {
       profileNote: '画像备注', manuallyManaged: true
     }]
   });
-  const memoryAssetHtml = ctx.renderMemoryAssets({
-    entries: [{
-      chatKey: 'group:123', userId: '123456', name: '测试人物',
-      impressions: [{ content: '长期记忆' }], updatedAt: Date.now()
-    }]
-  });
   const assetUiOk =
     indexHtml.includes('data-tab="assets"')
     && indexHtml.includes('id="view-assets"')
@@ -1952,14 +1867,13 @@ try {
     && code.includes('/api/slang-pilot/discoveries')
     && identityAssetHtml.includes('画像备注')
     && identityAssetHtml.includes('人工维护')
-    && memoryAssetHtml.includes('长期记忆')
     && typeof ctx.openAssetEditor === 'function'
     && typeof ctx.deleteAsset === 'function'
     && code.includes('id="asset-add"')
     && code.includes('/api/assets/stickers/')
     && code.includes('/api/assets/slang/')
     && code.includes('/api/assets/identities/')
-    && code.includes('/api/assets/memory');
+    && !code.includes('/api/assets/memory');
   if (assetUiOk) {
     pass++;
     console.log('  OK    AI 资产观测入口、概览、表情和黑话视图完整');
@@ -2058,7 +1972,6 @@ try {
     ['stickers', { id: 'sticker-1', desc: '测试表情' }],
     ['slang', { id: 'slang-1', content: '测试黑话' }],
     ['identities', { userId: '123456', primaryName: '测试人物' }],
-    ['memory', { chatKey: 'group:123', userId: '123456', name: '测试人物' }]
   ];
   const answerLatestConfirmation = async (accept) => {
     const overlay = document.body.children.at(-1);
@@ -2077,7 +1990,7 @@ try {
   const assetCancelSafe = assetDeleteCalls.length === 0;
   assetCancelSafe ? pass++ : fail++;
   console.log('  ' + (assetCancelSafe ? 'OK   ' : 'FAIL ')
-    + '确认弹窗取消时四类资产均不发送 DELETE');
+    + '确认弹窗取消时三类资产均不发送 DELETE');
 
   for (const [kind, entry] of assetDeleteCases) {
     const pending = ctx.deleteAsset(kind, entry);
@@ -2088,17 +2001,14 @@ try {
     '/api/assets/stickers/sticker-1',
     '/api/assets/slang/slang-1',
     '/api/assets/identities/123456',
-    '/api/assets/memory'
   ];
   const assetConfirmSafe =
     assetDeleteCalls.length === expectedAssetDeletePaths.length
     && assetDeleteCalls.every((call, index) =>
-      call.url === expectedAssetDeletePaths[index] && call.body.confirm === true)
-    && assetDeleteCalls[3].body.chatKey === 'group:123'
-    && assetDeleteCalls[3].body.userId === '123456';
+       call.url === expectedAssetDeletePaths[index] && call.body.confirm === true);
   assetConfirmSafe ? pass++ : fail++;
   console.log('  ' + (assetConfirmSafe ? 'OK   ' : 'FAIL ')
-    + '确认弹窗通过后四类资产各发送一次带显式确认的 DELETE');
+    + '确认弹窗通过后三类资产各发送一次带显式确认的 DELETE');
 
   // 删除成功后不得清空资产状态再整页重拉 —— 那会把页面塌成"加载中…"、把滚动位置
   // 顶回顶部，删一张图就要重新划半天（2026-10-02 用户反馈）。
@@ -2918,15 +2828,13 @@ try {
         const ok = captured.length > 0
           && captured.includes('tool-breakdown')
           && captured.includes('send_message')
-          && captured.includes('person_memory_lookup')
-          && captured.includes('查人物记忆')
           && captured.includes('联网搜索')
           && captured.includes('some_unknown_tool');
         ok ? pass++ : fail++;
         console.log('  ' + (ok ? 'OK   ' : 'FAIL ') + '弹窗渲染（含未知工具兜底）  ' + captured.length + ' 字符');
-        const catsOk = ['发言', '查看', '表情', '记忆', '联网', '其他'].every((c) => captured.includes(c));
+        const catsOk = ['发言', '查看', '表情', '联网', '其他'].every((c) => captured.includes(c));
         catsOk ? pass++ : fail++;
-        console.log('  ' + (catsOk ? 'OK   ' : 'FAIL ') + '六个分类齐全');
+        console.log('  ' + (catsOk ? 'OK   ' : 'FAIL ') + '五个分类齐全');
         const leadOk = captured.includes('发了 133 条消息') && captured.includes('联网查了 46 次');
         leadOk ? pass++ : fail++;
         console.log('  ' + (leadOk ? 'OK   ' : 'FAIL ') + '一句话小结正确');
@@ -3898,61 +3806,6 @@ try {
       + `出错提示后退回同样内容能重新渲染（缓存复位=${okRecover}，控制页结构标志归零=${okHub}）`);
   }
 
-  // ── 群友备注的写入形状（2026-09-29 审查 P1；2026-10-10 多写方跟进）──
-  //    备注写回必须走 __replace__ 整体替换：普通深合并删不掉键，"清空/删除备注"会看着成功、实际没变。
-  //    memberNotes 现在有两个写入方（控制台 + 群里让机器人用 set_member_note 记），所以
-  //    saveMemberNote 每次提交前都会重取一次现值再拼整表 —— 用**动态的服务端表**演：
-  //    POST 的 __replace__ 结果会写回"服务端"，GET 返回它的当前值。
-  {
-    const originalFetch = sandbox.fetch;
-    const posts = [];
-    let serverNotes = { '42': '老张', '43': '小李' };
-    sandbox.fetch = async (url, options = {}) => {
-      const method = String(options.method || 'GET').toUpperCase();
-      const body = options.body ? JSON.parse(options.body) : null;
-      posts.push({ url: String(url), method, body });
-      if (method === 'GET') {
-        // /api/config 的 GET 直接返回配置本身（控制台就是这么用的）
-        return { ok: true, status: 200, json: async () => ({ memberNotes: { ...serverNotes } }) };
-      }
-      serverNotes = { ...(body?.memberNotes?.__replace__ || {}) };
-      return { ok: true, status: 200, json: async () => ({ ok: true, config: { memberNotes: { ...serverNotes } } }) };
-    };
-
-    // 群里刚用 set_member_note 记过一条（控制台的旧快照里没有）：写入时必须带上它，
-    // 不许被旧快照整表覆盖（2026-10-10 复核的丢数据场景）
-    serverNotes['77'] = '群里刚记的';
-
-    vm.runInContext("state.config = { memberNotes: { '42': '老张', '43': '小李' } };", ctx);
-    await ctx.saveMemberNote('42', '张三');
-    const setBody = posts.at(-1)?.body;
-    const okSet = setBody?.memberNotes?.__replace__?.['42'] === '张三'
-      && setBody.memberNotes.__replace__['43'] === '小李'
-      && setBody.memberNotes.__replace__['77'] === '群里刚记的'
-      && setBody.memberNotes['42'] === undefined;   // 普通对象形态会让服务端把旧值并回来
-
-    await ctx.saveMemberNote('42', '');              // 传空串 = 删除这条备注
-    const delBody = posts.at(-1)?.body;
-    const okDel = Boolean(delBody?.memberNotes?.__replace__) && !('42' in delBody.memberNotes.__replace__)
-      && delBody.memberNotes.__replace__['43'] === '小李'
-      && delBody.memberNotes.__replace__['77'] === '群里刚记的';
-
-    // state.config 还没拉到（或已过期）也先取一次现值打底：否则 __replace__ 会把服务端已有
-    // 的备注（含群里刚记的）整体清掉
-    vm.runInContext('state.config = null;', ctx);
-    await ctx.saveMemberNote('43', '小李子');
-    const guardBody = posts.at(-1)?.body;
-    const okGuard = guardBody?.memberNotes?.__replace__?.['43'] === '小李子'
-      && guardBody.memberNotes.__replace__['77'] === '群里刚记的';
-
-    // 还原：后面还有用例要按正常配置渲染分区（state.config 为 null 时 renderApiSection 会抛错）
-    vm.runInContext(`state.config = ${JSON.stringify(cfg)};`, ctx);
-    sandbox.fetch = originalFetch;
-    const ok = okSet && okDel && okGuard;
-    ok ? pass++ : fail++;
-    console.log('  ' + (ok ? 'OK   ' : 'FAIL ')
-      + `备注写入走 __replace__（新增=${okSet}，删除=${okDel}，未加载/多写方时不误清=${okGuard}）`);
-  }
 
   // ── 存档页 / 顶栏刷新的合并（2026-09-29 审查 P2）──
   //    chat-update 是"每条落库消息推一次"：不合并的话存档页会为每条消息重拉整段历史并重建表格，
@@ -3996,44 +3849,6 @@ try {
       + (ok ? '' : ' -> ' + JSON.stringify(paths)));
   }
 
-  // ── 会话记忆详情的切群竞态守卫（2026-09-29 审查 P2）──
-  //    连点两个群时，先发出的那个请求晚回来（成功或失败）都不该覆盖后选中的群。
-  //    这里让旧请求挂住、新请求先成功，再把旧请求以失败收尾 —— 旧的 catch 也必须认守卫，
-  //    否则它会把已经渲染好的新群详情换成"加载失败"。
-  {
-    const originalFetch = sandbox.fetch;
-    const detail = document.querySelector('#memory-detail');
-    let releaseFirst;
-    const firstHang = new Promise((resolve) => { releaseFirst = resolve; });
-    let listed = 0;
-    sandbox.fetch = async (url) => {
-      const u = String(url);
-      if (u.includes('/api/memory-files/')) {
-        listed += 1;
-        if (listed === 1) { await firstHang; throw new Error('隧道断了'); }   // 旧请求：晚失败
-        return { ok: true, status: 200, json: async () => ({ members: [], handoff: null }) };
-      }
-      return { ok: true, status: 200, json: async () => ({ memberNotes: {} }) };
-    };
-    vm.runInContext('state.memoryDetailSeq = 0;', ctx);
-
-    const stale = ctx.loadMemoryDetail('group:1');   // 旧：会挂在那儿
-    const fresh = ctx.loadMemoryDetail('group:2');   // 新：先渲染完
-    await fresh;
-    const afterFresh = String(detail.innerHTML || '');
-    releaseFirst();
-    await stale.catch(() => {});
-    const afterStale = String(detail.innerHTML || '');
-    sandbox.fetch = originalFetch;
-
-    // 标题 2026-10-19 改成「… 的会话记忆」：哨兵跟着标题走，别再用旧文案"的记忆"空转
-    const rendered = /的会话记忆/.test(afterFresh);                     // 防止用例空转（成功路径真跑到了）
-    const ok = rendered && afterStale === afterFresh;
-    ok ? pass++ : fail++;
-    console.log('  ' + (ok ? 'OK   ' : 'FAIL ')
-      + `切群时旧请求晚失败不覆盖新群详情（新群已渲染=${rendered}，旧请求回来后未改动=${afterStale === afterFresh}）`
-      + (ok ? '' : ' -> ' + afterStale.slice(0, 120)));
-  }
 
   // ── "当前版本"的显示口径（2026-09-29 实测）──
   //    用未提交的本地树部署时，deployed-revision 记的是 `source-<UTC 时间戳>`：
@@ -4057,289 +3872,6 @@ try {
       + '部署未提交树时"当前版本"显示为「未提交版本 · 时间」，不是被截断的 source-20260');
   }
 
-  // ── 人物记忆页「按 QQ 设备注」（2026-09-29）──
-  //    左侧名单只列"进过记忆库的人"（说过话的），没说过话的群友靠这个入口补。
-  //    它必须走同一个写入口（app.js 的 saveMemberNote → __replace__），
-  //    否则"清空备注"又会变成看着成功、实际没变。
-  {
-    const originalFetch = sandbox.fetch;
-    const posts = [];
-    // 迷你服务端：GET /api/config 返回配置本身（控制台就是这么用的），POST 按 __replace__ 真回写。
-    // 不回写的话，"清空一个已存在的备注"这条分支永远走不到。
-    let serverNotes = {};
-    sandbox.fetch = async (url, options = {}) => {
-      const method = String(options.method || 'GET').toUpperCase();
-      const body = options.body ? JSON.parse(options.body) : null;
-      posts.push({ url: String(url), method, body });
-      if (method === 'GET') {
-        return { ok: true, status: 200, json: async () => ({ files: [], memberNotes: { ...serverNotes } }) };
-      }
-      if (body?.memberNotes?.__replace__) serverNotes = { ...body.memberNotes.__replace__ };
-      return { ok: true, status: 200, json: async () => ({ ok: true, config: { memberNotes: { ...serverNotes } } }) };
-    };
-    // 这个页面脚本在真实控制台里随 index.html 加载；这里在同一个 vm 里执行它，
-    // 然后直接触发"保存"按钮绑定的那个处理器。
-    if (typeof sandbox.addEventListener !== 'function') sandbox.addEventListener = () => {};
-    const gmCode = toClassicScript(fs.readFileSync(path.join(ROOT, 'ui', 'global-memory.js'), 'utf8'), 'global-memory.js');
-    new vm.Script(gmCode, { filename: 'ui/global-memory.js' }).runInContext(ctx);
-
-    const qqInput = document.getElementById('gm-anynote-qq');
-    const noteInput = document.getElementById('gm-anynote-text');
-    const saveBtn = document.getElementById('gm-anynote-save');
-    qqInput.value = '12345';
-    noteInput.value = '沉默群友';
-    const handler = (saveBtn._listeners?.click || [])[0];
-    if (handler) await handler({ currentTarget: saveBtn });
-    const body = posts.find((p) => p.method === 'POST')?.body;   // 之后还会跟一次 GET（刷新名单）
-    const statusText = String(document.getElementById('gm-anynote-status')?.textContent || '');
-
-    const ok = Boolean(handler)
-      && body?.memberNotes?.__replace__?.['12345'] === '沉默群友'
-      && statusText.includes('备注已保存')
-      // 只查"已保存"不够：这次修复的要点就是把它和"名单里没有这个 QQ"分开说，
-      // 断言不钉住后半句的话，把区分删掉用例照样绿（2026-10-13）。
-      && statusText.includes('上面的名单里没有这个 QQ')
-      && noteInput.value === '';
-    ok ? pass++ : fail++;
-    console.log('  ' + (ok ? 'OK   ' : 'FAIL ')
-      + `按 QQ 设备注：走 __replace__ 写入口并回报状态（状态="${statusText}"）`
-      + (ok ? '' : ' -> ' + JSON.stringify(body) + ' handler=' + Boolean(handler)));
-
-    // 清空备注走的是删除分支，状态必须说"已删除"，不能混进上面那两句里的任何一句。
-    // ⚠️ 这几段都要跑在**本段自己装的假服务端**上：早先这里把 fetch 提前还原了，
-    //    后面补的删除/空备注断言就全跑在空桩上（hadNote 恒 false，删除分支永远绿）。
-    noteInput.value = '';
-    posts.length = 0;
-    if (handler) await handler({ currentTarget: saveBtn });
-    const clearedStatus = String(document.getElementById('gm-anynote-status')?.textContent || '');
-    const clearedOk = clearedStatus.includes('已删除：12345');
-    clearedOk ? pass++ : fail++;
-    console.log('  ' + (clearedOk ? 'OK   ' : 'FAIL ')
-      + `按 QQ 设备注：清空备注走删除分支（状态="${clearedStatus}"）`);
-
-    // 本来就没有备注时不该回"已删除"（审查提的：什么都没删就别报删除）。
-    qqInput.value = '99999';
-    posts.length = 0;
-    if (handler) await handler({ currentTarget: saveBtn });
-    const emptyStatus = String(document.getElementById('gm-anynote-status')?.textContent || '');
-    const emptyOk = emptyStatus.includes('本来就没有备注：99999');
-    emptyOk ? pass++ : fail++;
-    console.log('  ' + (emptyOk ? 'OK   ' : 'FAIL ')
-      + `按 QQ 设备注：本来没有备注时不说"已删除"（状态="${emptyStatus}"）`);
-
-    // 非法 QQ：只提示、不发请求（改了那个正则而没人挡，这里要红）
-    qqInput.value = 'abc';
-    posts.length = 0;
-    if (handler) await handler({ currentTarget: saveBtn });
-    const badStatus = String(document.getElementById('gm-anynote-status')?.textContent || '');
-    const badOk = badStatus.includes('QQ 号要填纯数字') && !posts.some((p) => p.method === 'POST');
-    badOk ? pass++ : fail++;
-    console.log('  ' + (badOk ? 'OK   ' : 'FAIL ')
-      + `按 QQ 设备注：非法 QQ 只提示、不发请求（状态="${badStatus}"）`);
-    sandbox.fetch = originalFetch;   // 本段的所有场景都跑完了，最后再还原
-  }
-
-  // ── 人物记忆页「按 QQ 设备注」：名单里已经有印象的人，不该再提示"不在名单里"（2026-10-13）──
-  //    与上一条配对：两条一起才钉住"两种情况说法不同"。只留一条的话，把判断反了也不会红。
-  {
-    const originalFetch = sandbox.fetch;
-    const posts = [];
-    sandbox.fetch = async (url, options = {}) => {
-      const method = String(options.method || 'GET').toUpperCase();
-      posts.push({ url: String(url), method, body: options.body ? JSON.parse(options.body) : null });
-      const target = String(url);
-      if (method === 'GET' && target.includes('/api/memory-files/group_1')) {
-        return { ok: true, status: 200, json: async () => ({
-          members: [{
-            userId: '54321', name: '老张', updatedAt: 1, sourceChatKeys: ['group:1'],
-            impressions: [{ content: '爱钓鱼', createdAt: 1, lastObservedAt: 1, sourceChatKeys: ['group:1'] }]
-          }],
-          handoff: null
-        }) };
-      }
-      if (method === 'GET') {
-        return { ok: true, status: 200, json: async () => ({
-          files: [{ chatKey: 'group:1', impressionCount: 1, memberCount: 1, hasHandoff: false, handoffExpiresAt: 0, updatedAt: 1 }],
-          memberNotes: {}
-        }) };
-      }
-      return { ok: true, status: 200, json: async () => ({ ok: true, config: { memberNotes: { '54321': '老张' } } }) };
-    };
-    // 页面脚本是 IIFE，外面拿不到它的 loadGlobalMemory：点「刷新」来让它自己把名单读进来。
-    const refreshBtn = document.getElementById('gm-refresh');
-    const refreshHandler = (refreshBtn?._listeners?.click || [])[0];
-    if (refreshHandler) await refreshHandler({ currentTarget: refreshBtn });
-    const qqInput = document.getElementById('gm-anynote-qq');
-    const noteInput = document.getElementById('gm-anynote-text');
-    const saveBtn = document.getElementById('gm-anynote-save');
-    qqInput.value = '54321';
-    noteInput.value = '老张';
-    const handler = (saveBtn?._listeners?.click || [])[0];
-    if (handler) await handler({ currentTarget: saveBtn });
-    const body = posts.find((p) => p.method === 'POST')?.body;
-    const statusText = String(document.getElementById('gm-anynote-status')?.textContent || '');
-    sandbox.fetch = originalFetch;
-
-    const ok = Boolean(refreshHandler) && Boolean(handler)
-      && body?.memberNotes?.__replace__?.['54321'] === '老张'
-      // 前半句要**从头匹配**：另一条分支的文案「备注已保存：54321（…）」里也含 "已保存：54321"，
-      // 用 includes 会把两条分支混成一条（2026-10-13 审查）。
-      && statusText.startsWith('已保存：54321')
-      && !statusText.includes('上面的名单里没有这个 QQ');
-    ok ? pass++ : fail++;
-    console.log('  ' + (ok ? 'OK   ' : 'FAIL ')
-      + `按 QQ 设备注：名单已有此人时不再提示"不在名单里"（状态="${statusText}"）`
-      + (ok ? '' : ' -> ' + JSON.stringify(body) + ' refresh=' + Boolean(refreshHandler)));
-  }
-
-  // ── 人物记忆页「新建人物印象」（2026-10-13）──
-  //   名单只列有印象的人，还没有印象的人从这儿补 —— 控制台别处没有可用的建印象入口
-  //   （会话记忆页那两个按钮按上游设计被 CSS 隐藏）。这条写入必须真能建人：
-  //   PUT 到所选来源会话、正文一行一条、且不能把已有备注顺手删掉。
-  {
-    const originalFetch = sandbox.fetch;
-    const posts = [];
-    sandbox.fetch = async (url, options = {}) => {
-      const method = String(options.method || 'GET').toUpperCase();
-      const body = options.body ? JSON.parse(options.body) : null;
-      posts.push({ url: String(url), method, body });
-      const target = String(url);
-      if (target.includes('/api/config') && method === 'GET') {
-        return { ok: true, status: 200, json: async () => ({ memberNotes: { '77777': '代号老王' }, allow: { groups: ['1'], private: [] } }) };
-      }
-      if (method === 'GET' && target.includes('/api/memory-files/group_1')) {
-        // 名单里已经有这个人（带一条既有印象）：用来钉"整体替换前会把已有印象带上"
-        return { ok: true, status: 200, json: async () => ({ members: [{ userId: '77777', name: '老王', updatedAt: 1, sourceChatKeys: ['group:1'], impressions: [{ content: '爱钓鱼', createdAt: 1, lastObservedAt: 1, sourceChatKeys: ['group:1'] }] }], handoff: null }) };
-      }
-      if (method === 'GET' && target.includes('/api/memory-files')) {
-        return { ok: true, status: 200, json: async () => ({ files: [{ chatKey: 'group:1', impressionCount: 1, memberCount: 1, hasHandoff: false, handoffExpiresAt: 0, updatedAt: 1 }], memberNotes: {} }) };
-      }
-      if (method === 'GET') return { ok: true, status: 200, json: async () => ({ files: [], memberNotes: {} }) };
-      return { ok: true, status: 200, json: async () => ({ ok: true, member: { userId: '77777' }, config: { memberNotes: { '77777': '代号老王' } } }) };
-    };
-    // 本地缓存**故意不含**备注（模拟"群里刚 set_member_note 改过、控制台还没刷新"）：
-    // 保存时若从这里读备注，就会拿空串把服务端那条删掉。
-    vm.runInContext("state.config = { memberNotes: {}, allow: { groups: ['1'], private: [] } };", ctx);
-    // 先把名单读进来（页面脚本是 IIFE，只能靠「刷新」按钮触发它自己的加载）——
-    // 这样"保存时要把已知印象带上"才有得可并。
-    const refreshBtn = document.getElementById('gm-refresh');
-    const refreshHandler = (refreshBtn?._listeners?.click || [])[0];
-    if (refreshHandler) await refreshHandler({ currentTarget: refreshBtn });
-
-    const toggleHandler = (document.getElementById('gm-newimp')?._listeners?.toggle || [])[0];
-    if (toggleHandler) await toggleHandler({ target: { open: true } });
-    const qqInput = document.getElementById('gm-newimp-qq');
-    const chatSelect = document.getElementById('gm-newimp-chat');
-    const textInput = document.getElementById('gm-newimp-text');
-    const saveBtn = document.getElementById('gm-newimp-save');
-    const saveHandler = (saveBtn?._listeners?.click || [])[0];
-    // 下拉必须真的被填上（否则"选了来源会话"这条链是断的，而用例照样绿）
-    const filledOk = Boolean(toggleHandler)
-      && String(chatSelect.innerHTML || '').includes('group:1')
-      && chatSelect.dataset.filled === '1';
-    qqInput.value = '77777';
-    chatSelect.value = 'group:1';
-
-    // ① 没选来源会话 / 非法 QQ / 内容为空：只提示，不发请求
-    chatSelect.value = '';
-    textInput.value = '爱钓鱼';
-    posts.length = 0;
-    if (saveHandler) await saveHandler({ currentTarget: saveBtn });
-    const noChat = String(document.getElementById('gm-newimp-status')?.textContent || '');
-    chatSelect.value = 'group:1';
-    qqInput.value = 'abc';
-    posts.length = 0;
-    if (saveHandler) await saveHandler({ currentTarget: saveBtn });
-    const badQq = String(document.getElementById('gm-newimp-status')?.textContent || '');
-    qqInput.value = '77777';
-    textInput.value = '   ';
-    posts.length = 0;
-    if (saveHandler) await saveHandler({ currentTarget: saveBtn });
-    const emptyStatus = String(document.getElementById('gm-newimp-status')?.textContent || '');
-    const guardOk = noChat.includes('先选一个来源会话')
-      && badQq.includes('QQ 号要填纯数字')
-      && emptyStatus.includes('印象内容不能为空')
-      && !posts.some((p) => p.method === 'PUT');
-
-    // ② 正常保存：PUT 到来源会话；备注取**服务端现值**（本地缓存里没有）；已知印象要带上
-    textInput.value = '周末常不在';
-    posts.length = 0;
-    if (saveHandler) await saveHandler({ currentTarget: saveBtn });
-    const put = posts.find((p) => p.method === 'PUT');
-    const savedStatus = String(document.getElementById('gm-newimp-status')?.textContent || '');
-    const savedOk = Boolean(put)
-      && put.url.includes('/api/memory-files/group_1/members/77777')
-      && JSON.stringify(put.body?.impressions) === JSON.stringify(['爱钓鱼', '周末常不在'])
-      && put.body?.note === '代号老王'
-      && put.body?.name === ''
-      && savedStatus.includes('已保存：77777');
-
-    // ③ 读不到服务端配置时中止，不许拿空备注去写（会删掉别人的备注）
-    //    （注意先补回内容：上一步保存成功后输入框会被清空，否则会先被"内容为空"挡下）
-    textInput.value = '再写一条';
-    sandbox.fetch = async (url, options = {}) => {
-      const method = String(options.method || 'GET').toUpperCase();
-      posts.push({ url: String(url), method, body: options.body ? JSON.parse(options.body) : null });
-      if (method === 'GET') return { ok: false, status: 500, json: async () => ({ error: 'boom' }) };
-      return { ok: true, status: 200, json: async () => ({ ok: true }) };
-    };
-    posts.length = 0;
-    if (saveHandler) await saveHandler({ currentTarget: saveBtn });
-    const abortStatus = String(document.getElementById('gm-newimp-status')?.textContent || '');
-    const abortOk = abortStatus.includes('已中止') && !posts.some((p) => p.method === 'PUT');
-
-    // ④ 写入前**重取服务端现值**：用户填表这几秒里机器人刚记了一条新印象（页面缓存里没有），
-    //    拿缓存的名单当基线会把那条静默删掉 —— 只有真去读服务端才拿得到它
-    textInput.value = '刚加的';
-    sandbox.fetch = async (url, options = {}) => {
-      const method = String(options.method || 'GET').toUpperCase();
-      const target = String(url);
-      posts.push({ url: target, method, body: options.body ? JSON.parse(options.body) : null });
-      if (method === 'GET' && target.includes('/api/config')) {
-        return { ok: true, status: 200, json: async () => ({ memberNotes: { '77777': '代号老王' }, allow: { groups: ['1'], private: [] } }) };
-      }
-      if (method === 'GET' && target.includes('/api/memory-files/group_1')) {
-        // 服务端此刻比页面缓存多一条（机器人刚写进去的）
-        return { ok: true, status: 200, json: async () => ({ members: [{ userId: '77777', name: '老王', impressions: [{ content: '爱钓鱼', createdAt: 1 }, { content: '刚记的', createdAt: 2 }] }] }) };
-      }
-      if (method === 'GET') return { ok: true, status: 200, json: async () => ({ files: [] }) };
-      return { ok: true, status: 200, json: async () => ({ ok: true, member: { userId: '77777', impressions: [{ content: '爱钓鱼' }, { content: '刚记的' }, { content: '刚加的' }] } }) };
-    };
-    posts.length = 0;
-    if (saveHandler) await saveHandler({ currentTarget: saveBtn });
-    const putFresh = posts.find((p) => p.method === 'PUT');
-    const freshOk = JSON.stringify(putFresh?.body?.impressions) === JSON.stringify(['爱钓鱼', '刚记的', '刚加的']);
-
-    // ⑤ 服务端截断（每位默认最多 50 条，截的是尾部 → 新加的排最后）：要说清没写进去，
-    //    并且**输入框保留内容**（原来无条件清空，用户以为写进去了）
-    textInput.value = '第二十一条';
-    sandbox.fetch = async (url, options = {}) => {
-      const method = String(options.method || 'GET').toUpperCase();
-      const target = String(url);
-      posts.push({ url: target, method, body: options.body ? JSON.parse(options.body) : null });
-      if (method === 'GET' && target.includes('/api/config')) {
-        return { ok: true, status: 200, json: async () => ({ memberNotes: {}, allow: { groups: ['1'], private: [] } }) };
-      }
-      if (method === 'GET' && target.includes('/api/memory-files/group_1')) {
-        return { ok: true, status: 200, json: async () => ({ members: [{ userId: '77777', name: '老王', impressions: [{ content: '爱钓鱼' }] }] }) };
-      }
-      if (method === 'GET') return { ok: true, status: 200, json: async () => ({ files: [] }) };
-      // 服务端只留下 1 条（模拟截到上限）→ 与提交的 2 条不一致
-      return { ok: true, status: 200, json: async () => ({ ok: true, member: { userId: '77777', impressions: [{ content: '爱钓鱼' }] } }) };
-    };
-    posts.length = 0;
-    if (saveHandler) await saveHandler({ currentTarget: saveBtn });
-    const capStatus = String(document.getElementById('gm-newimp-status')?.textContent || '');
-    const capOk = capStatus.includes('只写进去') && String(textInput.value) === '第二十一条';
-
-    sandbox.fetch = originalFetch;
-    const ok = filledOk && guardOk && savedOk && abortOk && freshOk && capOk;
-    ok ? pass++ : fail++;
-    console.log('  ' + (ok ? 'OK   ' : 'FAIL ')
-      + `人物记忆：新建人物印象（下拉已填=${filledOk}，三种早退=${guardOk}，备注取服务端现值+带上已知印象=${savedOk}，读不到配置中止=${abortOk}，写前重取服务端印象=${freshOk}，截断要如实说=${capOk}）`
-      + (ok ? '' : ' -> put=' + JSON.stringify(put?.body) + ' status=' + savedStatus + ' abort=' + abortStatus
-        + ' fresh=' + JSON.stringify(putFresh?.body?.impressions) + ' cap=' + capStatus));
-  }
 
   // ── 设置分区的"菜单 id ↔ 路由 key"一致性（2026-09-29）──
   //    侧边栏菜单与 renderSettingsSection 的路由表是两份独立清单（同一文件里各写一遍）；

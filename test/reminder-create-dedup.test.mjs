@@ -7,7 +7,7 @@ import { after, beforeEach, test } from 'node:test';
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qq-remind-dedup-'));
 process.env.QQ_AGENT_DATA_DIR = path.join(dir, 'data');
-after(() => fs.rmSync(dir, { recursive: true, force: true }));
+after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
 const { DEFAULT_CONFIG, setRuntimeConfig } = await import('../src/core/config.js');
 const { ReminderStore } = await import('../src/core/reminders.js');
 const { buildToolDefs, executeTool } = await import('../src/tools/tools-core.js');
@@ -338,12 +338,10 @@ test('a rejected creation is not cached and can succeed when capacity is freed',
 
 test('一次性跨周提醒经过正常工具入口改期、查询与取消', async () => {
   const { ctx, store } = fixture();
-  ctx.agreementHistory = () => [{ id: 'test-goal', status: 'open' }];
   const { id } = await call(ctx, { action: 'add', text: '开黑', agreementId: 'test-goal',
     dateTime: '2026-11-06 19:30', eventTime: '2026-11-06 20:00' });
   await call(ctx, { action: 'reschedule', id, dateTime: '2026-11-07 19:30', eventTime: '2026-11-07 20:00' });
   const current = store.list(ctx.chatKey)[0];
-  assert.equal(current.goalId, 'test-goal');
   assert.equal(current.eventAt - current.at, 1800000);
   await call(ctx, { action: 'cancel', id });
   const result = await call(ctx, { action: 'history' });

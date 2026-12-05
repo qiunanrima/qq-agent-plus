@@ -119,6 +119,7 @@ export function registerStatusRoutes(router, deps = {}) {
       },
       orchestrator: orchestrator.statusSummary(),
       incidentPilot: incidentPilotStatus(),
+      memoryV2: deps.memoryV2Status?.() || null,
       usage,
       // 改进方案 #8：当日预算状态（enabled/limit/spent/exceeded/onExceed/unpricedRuns）
       budget: budgetStatus(cfgNow, usage),

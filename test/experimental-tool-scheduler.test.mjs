@@ -47,6 +47,8 @@ test('current base tool inventory has an explicit scheduler classification', () 
   assert.equal(classes.get('send_sticker'), 'ordered-action');
   assert.equal(classes.get('send_poke'), 'ordered-action');
   assert.equal(classes.get('set_group_card'), 'ordered-action');
+  assert.equal(classes.get('personal_mail_search'), 'ordered-action');
+  assert.equal(classes.get('expense_reconcile'), 'ordered-action');
 
   // 多模态/带本地副作用的读取保持串行，不误当成并发纯读。
   assert.equal(classes.get('get_message_images'), 'ordered-read');
@@ -159,7 +161,7 @@ test('parallel read concurrency respects configured limit', async () => {
   const calls = [
     call('a', 'search_web'),
     call('b', 'fetch_url'),
-    call('c', 'memory_query')
+    call('c', 'knowledge_search')
   ];
   let active = 0;
   let peak = 0;

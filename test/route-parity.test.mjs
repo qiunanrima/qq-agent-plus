@@ -31,7 +31,7 @@ test('路由注册集合与顺序与快照完全一致', () => {
   assert.deepEqual(actual, expected, '路由快照不一致（顺序敏感）');
 });
 
-test('未鉴权路由恰好是 /healthz 与 /api/login', () => {
+test('仅健康、登录及独立令牌的手机桥接绕过控制台鉴权', () => {
   const app = createApp({ log: () => {} });
   installManualFriendReviewRoute(app);
   let routes;
@@ -41,7 +41,11 @@ test('未鉴权路由恰好是 /healthz 与 /api/login', () => {
     try { app.store?.close?.(); } catch { /* 已关闭 */ }
   }
   const open = routes.filter((route) => !route.auth).map((route) => `${route.method} ${route.path}`);
-  assert.deepEqual(open, ['GET /healthz', 'POST /api/login']);
+  // 手机桥接的专用 authorize 拒绝控制台令牌，HTTP 行为由 phone-bridge.test.mjs 覆盖。
+  assert.deepEqual(open, [
+    'POST /api/phone-bridge/notifications', 'POST /api/phone-bridge/calendar',
+    'GET /healthz', 'POST /api/login'
+  ]);
 });
 
 test('同一 method+path 不允许重复注册（后者会被静默遮蔽）', () => {

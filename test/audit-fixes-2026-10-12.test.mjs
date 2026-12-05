@@ -191,21 +191,6 @@ test('P3：store 读到坏 reply 行不抛（按"无引用"处理）', async () 
   } finally { store.close(); }
 });
 
-test('P3：人物记忆坏文件留档 .broken 而不是被静默覆盖', async () => {
-  const { GlobalPersonMemoryStore } = await import('../src/memory/global-person-memory-store.js');
-  const peopleDir = path.join(dataDir, 'memory', 'people');
-  const store = new GlobalPersonMemoryStore();
-  store.append('group:1', '12345', '测试者', '喜欢猫');
-  const files = fs.readdirSync(peopleDir).filter((f) => f.endsWith('.json'));
-  assert.equal(files.length, 1, '前提：写入生成了一个成员文件');
-  fs.writeFileSync(path.join(peopleDir, files[0]), '{oops');   // 模拟坏文件
-  const store2 = new GlobalPersonMemoryStore();
-  store2.append('group:1', '12345', '测试者', '新印象');        // 首次访问触发 #load → 坏文件留档后重建
-  assert.ok(fs.readdirSync(peopleDir).some((f) => /\.broken-\d+$/.test(f)), '留下 .broken-<时间戳> 证据（而不是留给下一次写入覆盖）');
-  const fresh = JSON.parse(fs.readFileSync(path.join(peopleDir, files[0]), 'utf8'));
-  assert.equal(fresh.impressions.length, 1, '重建后的文件只含新写入（坏内容没有被半量并入）');
-});
-
 test('P3：日报当天错过会补跑、跑过则不再补', async () => {
   const { GroupDigestManager } = await import('../src/features/group-digest.js');
   const { updateConfig } = await import('../src/core/config.js');
@@ -360,4 +345,3 @@ test('P3 锚点：UI 三条修复点（E3 自愈 / E4 启动外观 / E5 展开�
   assert.match(release, /if \(outIsRootOrAncestor \|\| outInsideRepo\) \{/, '拒绝条件里必须真的用上它');
   assert.ok(release.indexOf('outInsideRepo') < release.indexOf('rmSync(OUT'), '护栏必须在删除之前判');
 });
-

@@ -84,6 +84,12 @@ export class ChatStore {
       );
       -- getChatMeta 每 5 秒扫 outbox(chat_key,state)；没有索引会随历史行线性变慢。
       CREATE INDEX IF NOT EXISTS outbox_chat_state ON outbox(chat_key, state);
+      -- Content-free receipts survive normal outbox cleanup, so a protocol
+      -- echo cannot put a private tool result back into ordinary chat history.
+      CREATE TABLE IF NOT EXISTS private_message_receipts (
+        chat_key TEXT NOT NULL, message_id TEXT NOT NULL,
+        PRIMARY KEY(chat_key,message_id)
+      );
       -- held 自动释放按 run_id 查这批外发是否已终结；没有它每个 held 批次都扫全表。
       CREATE INDEX IF NOT EXISTS outbox_run_state ON outbox(run_id, state);
       -- 全局 state 统计/年龄查询用；outbox_chat_state 以 chat_key 开头用不上。
@@ -105,14 +111,6 @@ export class ChatStore {
       );
       CREATE INDEX IF NOT EXISTS conversation_threads_expiry
         ON conversation_threads(state, expires_at);
-      CREATE TABLE IF NOT EXISTS thread_checkpoints (
-        id INTEGER PRIMARY KEY AUTOINCREMENT, thread_id TEXT NOT NULL,
-        chat_key TEXT NOT NULL, run_id TEXT, version INTEGER NOT NULL,
-        state_json TEXT NOT NULL, source_message_ids TEXT NOT NULL DEFAULT '[]',
-        created_at INTEGER NOT NULL
-      );
-      CREATE INDEX IF NOT EXISTS thread_checkpoints_lookup
-        ON thread_checkpoints(chat_key, thread_id, version DESC);
       CREATE TABLE IF NOT EXISTS thread_turns (
         id INTEGER PRIMARY KEY AUTOINCREMENT, thread_id TEXT NOT NULL,
         chat_key TEXT NOT NULL, run_id TEXT, sequence INTEGER NOT NULL,
@@ -456,7 +454,6 @@ export class ChatStore {
         mode: thread.mode,
         state: thread.state,
         disposition: thread.disposition,
-        topic: thread.topic,
         participantCount: thread.participantIds.length,
         engagedUntil: thread.engagedUntil,
         idleDeadline: thread.idleDeadline,
@@ -909,10 +906,27 @@ export class ChatStore {
   }
 
   finishSend(id, { messageId, error, outcome = 'unknown' } = {}) {
-    const state = error ? (outcome === 'failed' ? 'failed' : 'unknown') : 'sent';
-    this.db.prepare('UPDATE outbox SET state=?,message_id=?,error=? WHERE id=?')
-      .run(state, messageId == null ? null : String(messageId),
-        error ? String(error).slice(0, 1000) : null, id);
+    return this.#transaction(() => {
+      const entry = this.db.prepare('SELECT chat_key,payload FROM outbox WHERE id=?').get(id);
+      const privateContext = entry && JSON.parse(entry.payload).privateContext === true;
+      if (privateContext && messageId != null) {
+        this.db.prepare('INSERT OR IGNORE INTO private_message_receipts VALUES (?,?)').run(entry.chat_key, String(messageId));
+      }
+      if (privateContext && messageId == null && !error) error = 'PRIVATE_RECEIPT_MISSING';
+      const state = error ? (outcome === 'failed' ? 'failed' : 'unknown') : 'sent';
+      this.db.prepare('UPDATE outbox SET state=?,message_id=?,error=? WHERE id=?')
+        .run(state, messageId == null ? null : String(messageId),
+          error ? String(error).slice(0, 1000) : null, id);
+    });
+  }
+
+  isPrivateContextMessage(chatKey, messageId) {
+    if (messageId != null && this.db.prepare('SELECT 1 FROM private_message_receipts WHERE chat_key=? AND message_id=?')
+      .get(chatKey, String(messageId))) return true;
+    // Without a receipt a self echo may belong to an in-flight or ambiguous
+    // private send. Ordinary sends already append their own history records.
+    return this.db.prepare("SELECT payload FROM outbox WHERE chat_key=? AND state IN ('sending','unknown')")
+      .all(chatKey).some(entry => JSON.parse(entry.payload).privateContext === true);
   }
 
   /**
@@ -1192,13 +1206,6 @@ export class ChatStore {
       return changed;
     });
   }
-  contextResetSnapshot() {
-    return {
-      threads: this.db.prepare('SELECT * FROM conversation_threads').all(),
-      turns: this.db.prepare('SELECT * FROM thread_turns').all(),
-      checkpoints: this.db.prepare('SELECT * FROM thread_checkpoints').all()
-    };
-  }
   createResetBackup(file) {
     this.db.prepare('VACUUM INTO ?').run(file);
     fs.chmodSync(file, 0o600);
@@ -1231,7 +1238,7 @@ export class ChatStore {
   clearAllContext() {
     return this.#transaction(() => {
       const threads = Number(this.db.prepare('SELECT COUNT(*) AS n FROM conversation_threads').get().n);
-      this.db.exec('DELETE FROM thread_turns; DELETE FROM thread_checkpoints; DELETE FROM conversation_threads;');
+      this.db.exec('DELETE FROM thread_turns; DELETE FROM conversation_threads;');
       return { threads };
     });
   }
@@ -1266,7 +1273,7 @@ export class ChatStore {
     return decisions;
   }
 
-  appendThreadTurns(chatKey, threadId, runId, messages = [], memoryState = null) {
+  appendThreadTurns(chatKey, threadId, runId, messages = []) {
     if (!Array.isArray(messages) || !messages.length) return { added: 0, chars: 0 };
     return this.#transaction(() => {
       const row = this.db.prepare(`SELECT transcript_chars FROM conversation_threads
@@ -1281,10 +1288,8 @@ export class ChatStore {
       let chars = 0;
       for (const message of messages) {
         const content = JSON.stringify(message);
-        const json = memoryState && message === messages[0]
-          ? JSON.stringify({ ...message, unifiedMemoryState: memoryState }) : content;
         chars += content.length;
-        insert.run(threadId, chatKey, runId || null, ++sequence, json, Date.now());
+        insert.run(threadId, chatKey, runId || null, ++sequence, content, Date.now());
       }
       const total = (Number(row.transcript_chars) || 0) + chars;
       this.db.prepare(`UPDATE conversation_threads SET transcript_chars=?,
@@ -1295,22 +1300,16 @@ export class ChatStore {
   }
 
   getThreadTurns(threadId) {
-    return this.getThreadReplay(threadId).messages;
-  }
-
-  getThreadReplay(threadId) {
     const rows = this.db.prepare(`SELECT message_json FROM thread_turns
       WHERE thread_id=? ORDER BY sequence`).all(threadId);
     const messages = [];
-    let memoryState = null;
     for (const row of rows) {
       try {
         const { unifiedMemoryState, ...message } = JSON.parse(row.message_json);
-        if (message.role === 'user') memoryState = unifiedMemoryState || null;
         if (['user', 'assistant', 'tool'].includes(message?.role)) messages.push(message);
       } catch { /* skip corrupt turn */ }
     }
-    return { messages, memoryState };
+    return messages;
   }
 
   commitLifecycleRun({
@@ -1320,10 +1319,7 @@ export class ChatStore {
     persistThread = true,
     closeReason = '',
     threadOptions = {},
-    checkpointState = {},
-    sourceMessageIds = [],
     messages = [],
-    memoryState = null,
     maxTranscriptChars = 240000,
     forceRollover = '',
     rolloverArmedMs = 600000
@@ -1334,29 +1330,21 @@ export class ChatStore {
         : this.completeRun(runId);
       if (closeReason) {
         this.closeConversationThread(chatKey, closeReason);
-        return { acknowledged, thread: null, checkpoint: null, transcriptChars: 0 };
+        return { acknowledged, thread: null, transcriptChars: 0 };
       }
       if (!persistThread) {
-        return { acknowledged, thread: this.getConversationThread(chatKey), checkpoint: null, transcriptChars: 0 };
+        return { acknowledged, thread: this.getConversationThread(chatKey), transcriptChars: 0 };
       }
 
       let thread = this.updateLifecycleThread(chatKey, threadOptions);
-      if (!thread) return { acknowledged, thread: null, checkpoint: null, transcriptChars: 0 };
-      const checkpoint = this.appendThreadCheckpoint(
-        chatKey,
-        thread.threadId,
-        runId,
-        checkpointState,
-        sourceMessageIds
-      );
+      if (!thread) return { acknowledged, thread: null, transcriptChars: 0 };
       let transcriptChars = thread.transcriptChars;
       if (messages.length) {
         transcriptChars = this.appendThreadTurns(
           chatKey,
           thread.threadId,
           runId,
-          messages,
-          memoryState
+          messages
         ).chars;
       }
       const maxChars = Math.min(1000000, Math.max(20000, Number(maxTranscriptChars) || 240000));
@@ -1369,56 +1357,8 @@ export class ChatStore {
         thread = this.getConversationThread(chatKey);
         transcriptChars = 0;
       }
-      return { acknowledged, thread, checkpoint, transcriptChars };
+      return { acknowledged, thread, transcriptChars };
     });
-  }
-
-  appendThreadCheckpoint(chatKey, threadId, runId, state, sourceMessageIds = []) {
-    const thread = this.db.prepare(`SELECT version FROM conversation_threads
-      WHERE chat_key=? AND thread_id=? AND state!='closed'`).get(chatKey, threadId);
-    if (!thread) return null;
-    const createdAt = Date.now();
-    const result = this.db.prepare(`INSERT INTO thread_checkpoints
-      (thread_id,chat_key,run_id,version,state_json,source_message_ids,created_at)
-      VALUES (?,?,?,?,?,?,?)`).run(
-        threadId, chatKey, runId || null, Number(thread.version) || 1,
-        JSON.stringify(state || {}),
-        JSON.stringify((sourceMessageIds || []).map(Number).filter(Number.isFinite)),
-        createdAt
-      );
-    this.db.prepare(`DELETE FROM thread_checkpoints WHERE chat_key=? AND id NOT IN (
-      SELECT id FROM thread_checkpoints WHERE chat_key=? ORDER BY id DESC LIMIT 200
-    )`).run(chatKey, chatKey);
-    return {
-      id: Number(result.lastInsertRowid),
-      threadId,
-      chatKey,
-      runId: runId || null,
-      version: Number(thread.version) || 1,
-      state: structuredClone(state || {}),
-      sourceMessageIds: (sourceMessageIds || []).map(Number).filter(Number.isFinite),
-      createdAt
-    };
-  }
-
-  latestThreadCheckpoint(chatKey) {
-    const row = this.db.prepare(`SELECT * FROM thread_checkpoints
-      WHERE chat_key=? ORDER BY id DESC LIMIT 1`).get(chatKey);
-    if (!row) return null;
-    let state = {};
-    let sourceMessageIds = [];
-    try { state = JSON.parse(row.state_json || '{}'); } catch { /* keep empty */ }
-    try { sourceMessageIds = JSON.parse(row.source_message_ids || '[]'); } catch { /* keep empty */ }
-    return {
-      id: Number(row.id),
-      threadId: row.thread_id,
-      chatKey: row.chat_key,
-      runId: row.run_id,
-      version: Number(row.version) || 1,
-      state,
-      sourceMessageIds,
-      createdAt: Number(row.created_at) || 0
-    };
   }
 
   /** 最近一条机器人自己发言的时间；不要从 recent(limit:100) 里过滤（活跃群会误判成没说过）。 */

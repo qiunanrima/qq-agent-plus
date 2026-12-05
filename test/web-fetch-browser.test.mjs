@@ -2,15 +2,20 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { createServer, request as httpRequest } from 'node:http';
-import { buildToolDefs } from '../src/tools/tools-core.js';
-import { getConfig, setRuntimeConfig } from '../src/core/config.js';
-import { webFetch } from '../src/llm/web-search.js';
-import { renderObscuraDocument } from '../src/web-fetch-browser/index.js';
-import { openChromiumProxy } from '../src/web-fetch-browser/chromium-proxy.js';
-import {
-  normalizeWebFetchBrowserConfig, syncWebFetchBrowser, tryStartWebFetchBrowser
-} from '../src/web-fetch-browser/config.js';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 
+const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qq-browser-fetch-test-'));
+process.env.QQ_AGENT_DATA_DIR = dataDir;
+test.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
+const { buildToolDefs } = await import('../src/tools/tools-core.js');
+const { getConfig, setRuntimeConfig } = await import('../src/core/config.js');
+const { webFetch } = await import('../src/llm/web-search.js');
+const { renderObscuraDocument } = await import('../src/web-fetch-browser/index.js');
+const { openChromiumProxy } = await import('../src/web-fetch-browser/chromium-proxy.js');
+const { normalizeWebFetchBrowserConfig, syncWebFetchBrowser, tryStartWebFetchBrowser } =
+  await import('../src/web-fetch-browser/config.js');
 test('browser fetch is opt-in and its slot is released separately from graduation', () => {
   assert.deepEqual(normalizeWebFetchBrowserConfig(), { enabled: false, graduated: false });
   assert.deepEqual(normalizeWebFetchBrowserConfig({ enabled: 'true', graduated: true }), {

@@ -15,7 +15,6 @@ import { convertGifToStillStrip } from '../tools/image-downsample.js';
 import { sanitizeUserText } from '../core/util.js';
 import { filterBlockedHistory } from '../core/blocklist.js';
 import { displayNameOf } from '../core/display-name.js';
-import { visibleImpressions } from '../core/memory-visibility.js';
 import { webFetch, webSearch, searchCount } from '../llm/web-search.js';
 import { buildMomentSystemPrompt, momentPersonaHash, MOMENT_PROMPT_VERSION } from '../llm/moment-prompt.js';
 import { assertTimeAllowed, isTimeActive, watchTimeWindow, withTimeScope } from '../core/time-gate.js';
@@ -185,7 +184,6 @@ function redactPublicContent(value, snapshot) {
     const groupName = cleanText(group.groupName, 100);
     if (groupName.length >= 2) text = text.split(groupName).join('某个群');
     const names = new Set([
-      ...(group.memories || []).map((member) => member.name),
       ...(group.messages || []).filter((message) => !message.self).map((message) => message.sender)
     ]);
     for (const rawName of names) {
@@ -435,7 +433,6 @@ function sanitizeDecision(raw, snapshot, cfg, { allowRecap = false } = {}) {
 export class DailyMomentsManager {
   constructor({
     store,
-    memory,
     stickers,
     onebot,
     sessions = null,
@@ -454,7 +451,6 @@ export class DailyMomentsManager {
     stateFile = STATE_FILE
   }) {
     this.store = store;
-    this.memory = memory;
     this.stickers = stickers;
     this.onebot = onebot;
     this.sessions = sessions;
@@ -1204,9 +1200,7 @@ export class DailyMomentsManager {
         this.store.recent(chatKey, { limit: scanLimit, readOnly: true }), chatKey
       ).filter((message) => Number(message.ts) >= start && Number(message.ts) < end);
       const humanCount = dayMessages.filter((message) => !message.self).length;
-      const members = this.memory.members(chatKey);
-      const handoff = this.memory.getHandoff(chatKey);
-      if (humanCount < cfg.minMessagesPerGroup && !members.length && !handoff) continue;
+       if (humanCount < cfg.minMessagesPerGroup) continue;
       const groupName = cleanText(await this.resolveChatName(groupId), 100) || groupId;
       collected.push({
         chatKey,
@@ -1214,8 +1208,6 @@ export class DailyMomentsManager {
         humanCount,
         lastTs: dayMessages.at(-1)?.ts || 0,
         messages: dayMessages.slice(-cfg.maxMessagesPerGroup),
-        members,
-        handoff
       });
     }
 
@@ -1257,24 +1249,6 @@ export class DailyMomentsManager {
         groupName: group.groupName,
         messageCount: group.humanCount,
         messages,
-        memories: group.members.slice(0, 20).map((member) => ({
-          name: cleanText(member.name || '群友', 60),
-          // 与记忆读侧同一口径：perChat / hidePrivateInGroup 下，私聊来源的印象不能因为
-          // 「这个人也在本群说过话」就被写进公开说说（2026-10-19 全项目审查 P2）。
-          impressions: visibleImpressions(member.impressions, group.chatKey)
-            .slice(-3).map((item) => cleanText(item.content, 220))
-        })),
-        // 交接文本是模型从群消息整理出来的（很可能原样搬了群友的话），而它是**另一条**注入路径：
-        // 整个 snapshot.groups 会被 JSON.stringify 进写说说的提示词（见下面 userPrompt 的拼装），
-        // 所以要和记忆读侧（memory-global.formatHandoffForPrompt 必洗）同一口径。
-        // 2026-10-01 审查：A1 只洗了群材料，这四行漏了 —— 群友伪造段头被模型写进交接后正好绕过去。
-        handoff: group.handoff ? {
-          topic: cleanText(group.handoff.topic, 200),
-          summary: cleanText(group.handoff.summary, 1200),
-          facts: (Array.isArray(group.handoff.facts) ? group.handoff.facts : [])
-            .slice(0, 8).map((item) => cleanText(item, 240)).filter(Boolean),
-          nextStep: cleanText(group.handoff.nextStep, 400)
-        } : null
       };
     });
 

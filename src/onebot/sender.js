@@ -406,11 +406,15 @@ export class SendQueue {
     await this.#assertNotMuted(chatKey);
     // gameScoped：只由群游戏管理器对"本局在册玩家"设置（access.assertCanSend 里放宽 allow.private）
     assertCanSend(chatKey, options.signal, { gameScoped: options.gameScoped === true });
-    const id = this.store.beginSend(chatKey, options.runId, payload);
+    options.beforeSend?.();
+    const id = this.store.beginSend(chatKey, options.runId, options.privateContext ? { type: payload.type, privateContext: true } : payload);
     try {
       let data = null;
       for (let attempt = 1; ; attempt += 1) {
         try {
+          try { options.beforeSend?.(); }
+          catch (error) { error.outcome = 'failed'; throw error; }
+          options.onTransportStart?.();
           data = await send();
           break;
         } catch (error) {
@@ -420,7 +424,7 @@ export class SendQueue {
           // 重发会让群里出现两条一样的消息，而 outbox 只记一条，人工核对也看不到重复。
           const { definite, uncertain } = classifyTransportFailure(error);
           if (attempt >= 2 || !definite || uncertain || options.signal?.aborted) throw error;
-          log.info(`[sender] 发送失败（可确认未送达），1.5 秒后重试一次（${message.slice(0, 80)}）`);
+          log.info(`[sender] 发送失败（可确认未送达），1.5 秒后重试一次（${options.privateContext ? 'PRIVATE_DELIVERY_ERROR' : message.slice(0, 80)}）`);
           // 等待要可中止；中止后必须抛**第一次的 definite 错误**，不能抛 AbortError ——
           // 后者会被归类为 unknown，把一个可安全重试的"确定未送达"变成人工核对阻塞。
           try {
@@ -438,7 +442,7 @@ export class SendQueue {
         // 那会让模型以为没发出去而重发，群里就多一条一模一样的内容（2026-10-04 全面复审 P3）。
         // 该行留在 sending，控制台"未知写入"里能人工核对 —— 这本来就是 sending 状态的用途。
         log.warn('[sender] 消息已送达但 outbox 记账失败（该行留在 sending，待人工核对）:',
-          accountingError?.message ?? accountingError);
+          options.privateContext ? 'PRIVATE_ACCOUNTING_ERROR' : accountingError?.message ?? accountingError);
       }
       return data;
     } catch (error) {
@@ -449,9 +453,10 @@ export class SendQueue {
       const outcome = error?.outcome === 'failed' || error?.outcome === 'unknown'
         ? error.outcome
         : (definite && !uncertain ? 'failed' : 'unknown');
+      if (error && typeof error === 'object') error.outcome = outcome;
       try {
         this.store.finishSend(id, {
-          error: error?.message ?? error,
+          error: options.privateContext ? 'PRIVATE_DELIVERY_ERROR' : error?.message ?? error,
           outcome
         });
       } catch (accountingError) {
@@ -459,10 +464,10 @@ export class SendQueue {
         // 记账失败只记日志、原错误照抛 —— 否则真实错误被 sqlite 错误顶掉、incident 整段跳过、
         // 本该记 failed 自动重试的 definite 失败被升级成"未知写入"人工核对。
         log.warn('[sender] 发送失败后 outbox 记账也失败（该行留在 sending，待人工核对）:',
-          accountingError?.message ?? accountingError);
+          options.privateContext ? 'PRIVATE_ACCOUNTING_ERROR' : accountingError?.message ?? accountingError);
       }
       try {
-        const incident = this.onIncident(error, {
+        const incident = this.onIncident(options.privateContext ? new Error('PRIVATE_DELIVERY_ERROR') : error, {
           source: 'sender',
           category: 'external_write',
           severity: outcome === 'unknown' ? 'critical' : 'error',
@@ -552,7 +557,7 @@ export class SendQueue {
         const ts = Date.now();
         let targetUserId = this.#replyTarget(chatKey, options);
         if (!targetUserId && kind === 'private') targetUserId = String(id);
-        this.#afterSent(() => {
+        if (!options.privateContext) this.#afterSent(() => {
           this.store.appendSelf(chatKey, {
           text,
           ts,
@@ -563,7 +568,8 @@ export class SendQueue {
           eventKind: options.eventKind || 'message'
           });
         this.onSent?.({ chatKey, text, messageId: data?.message_id ?? null });
-        });        return { text, messageId: data?.message_id ?? null, at: formatClockTime(ts) };
+        });
+        return { text, messageId: data?.message_id ?? null, at: formatClockTime(ts) };
       }));
     }
 
@@ -575,11 +581,12 @@ export class SendQueue {
       if (r.status === 'fulfilled') sent.push(r.value);
       // 带上 index 和原文：调用方需要知道"哪一条"失败了（才能重发或告知模型）。
       // 原先 failed 里只有 error，没有任何定位信息。
-      else failed.push({ index: i, text: parts[i], error: String(r.reason?.message ?? r.reason) });
+      else failed.push({ index: i, text: parts[i], error: options.privateContext ? 'PRIVATE_DELIVERY_ERROR' : String(r.reason?.message ?? r.reason) });
     }
     // 部分成功也要让调用方知道：原先只在"全败"时抛错，部分成功会静默丢消息
     if (failed.length > 0) {
-      const detail = failed.map((f) => `第${f.index + 1}条「${String(f.text).slice(0, 20)}」：${f.error}`).join('；');
+      const detail = options.privateContext ? 'Private-context delivery failed'
+        : failed.map((f) => `第${f.index + 1}条「${String(f.text).slice(0, 20)}」：${f.error}`).join('；');
       if (sent.length === 0) {
         // 组合出来的新错误必须继承原始错误码：上层（工具收口）靠 code 区分"预期内失败"
         // （如 GROUP_MUTED 本群禁言）与真事故。失败原因一致时才继承，混着不同原因就不猜。
@@ -588,6 +595,7 @@ export class SendQueue {
           .map((r) => r.reason.code));
         const error = new Error(detail);
         if (codes.size === 1) error.code = [...codes][0];
+        if (settled.every(r => r.status === 'rejected' && r.reason?.outcome === 'failed')) error.outcome = 'failed';
         throw error;
       }
       log.warn(`[sender] 部分发送失败（${failed.length}/${parts.length}）：${detail}`);
