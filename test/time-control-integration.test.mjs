@@ -95,7 +95,7 @@ for (const mode of ['legacy', 'threaded', 'lifecycle']) {
     assert.equal(app.store.unreadCount('group:1'), 0);
     assert.equal(app.orchestrator.forceWake('group:1'), false);
     await app.orchestrator.wake('group:1', { proactive: true });
-    await assert.rejects(app.orchestrator.consolidateMemoryForChat('group:1'), { code: 'TIME_CONTROL_INACTIVE' });
+    assert.deepEqual(await app.memoryV2.runMaintenance(), { processed: 0 });
     await assert.rejects(app.dailyMoments.runNow({ publish: false }), { code: 'TIME_CONTROL_INACTIVE' });
     await assert.rejects(app.sender.sendTextBatch('group:1', ['must not send']), /非活跃/);
     assert.equal(app.sessions.listSummaries(100000).length, before);

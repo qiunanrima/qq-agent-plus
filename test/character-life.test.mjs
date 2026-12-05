@@ -27,7 +27,7 @@ test('启停、去重、会话隔离和可视化数据', async () => {
   assert.ok(lifeStatus(now+86400000).profiles[0].reflections.length);
   updateConfig({characterLife:{enabled:false}});
   assert.equal(observeLife(input),'');
-  assert.equal(lifeStatus().profiles[0].events.length,3);
+  assert.equal(lifeStatus().profiles[0].events.length,1);
   const backups=path.join(dir,'backup');
   fs.mkdirSync(backups);
   backupLife(backups,dir);

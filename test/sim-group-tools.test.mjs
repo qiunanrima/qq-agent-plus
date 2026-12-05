@@ -225,13 +225,14 @@ it('工具循环·一轮多工具：两个工具结果按调用顺序回填，�
     },
     fetchHandler: (init, n) => {
       bodies.push(JSON.parse(init?.body || '{}'));
-      if (n === 1) {
+      if (n === 1) return replyTools([{ id: 'lookup', name: 'discover_tools', args: { group: 'management' } }]);
+      if (n === 2) {
         return replyTools([
-          { id: 'c1', name: 'get_group_profile', args: {} },
+          { id: 'c1', name: 'discover_tools', args: { tool: 'get_group_profile', args: {} } },
           { id: 'c2', name: 'get_user_info', args: { userId: '2002' } }
         ]);
       }
-      if (n === 2) return replyTools([{ id: 'c3', name: 'send_message', args: { messages: '收到' } }]);
+      if (n === 3) return replyTools([{ id: 'c3', name: 'send_message', args: { messages: '收到' } }]);
       return replyText('本轮结束');
     }
   }, async ({ sim, store, runner, sessions }) => {
@@ -245,7 +246,7 @@ it('工具循环·一轮多工具：两个工具结果按调用顺序回填，�
     assert.deepEqual(sim.last('get_stranger_info').params, { user_id: 2002 });
 
     // 第二轮请求里，工具结果按**调用顺序**、以对应 tool_call_id 回填
-    const toolMsgs = bodies[1].messages.filter((m) => m.role === 'tool');
+    const toolMsgs = bodies[2].messages.filter((m) => m.role === 'tool' && m.tool_call_id !== 'lookup');
     assert.equal(toolMsgs.length, 2, '两个工具结果都要回到模型');
     assert.deepEqual(toolMsgs.map((m) => m.tool_call_id), ['c1', 'c2'], '顺序 = 模型调用顺序');
     assert.equal(JSON.parse(toolMsgs[0].content).detail.name, '模拟群', '第一条结果来自第一个工具');
@@ -254,7 +255,7 @@ it('工具循环·一轮多工具：两个工具结果按调用顺序回填，�
     // 会话审计里的顺序与之一致（后续轮的 send_message 追加在它们之后）
     const audit = sessions.get(latestSession(sessions, 'group:1').id).messages
       .filter((m) => m.toolCall).map((m) => m.toolCall.name);
-    assert.deepEqual(audit, ['get_group_profile', 'get_user_info', 'send_message']);
+    assert.deepEqual(audit, ['discover_tools', 'discover_tools', 'get_user_info', 'send_message']);
 
     // 最终回复只发一次
     assert.deepEqual(wireTexts(sim, 1), ['收到']);
