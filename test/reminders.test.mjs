@@ -215,7 +215,7 @@ test('跨周提醒改期保留ID、约定时间与历史，重启后仅新时间
   assert.equal(loaded.due(at).length, 0);
   const [item] = loaded.due(next);
   assert.equal(item.id, id);
-  assert.equal(item.goalId, 'agreement');
+  assert.equal(Object.hasOwn(item, 'goalId'), false); // Retired memory links are not persisted.
   assert.equal(item.eventAt, next + lead);
   assert.deepEqual(item.revisions, [{ at, eventAt: at + lead }]);
   loaded.cancel({ id, chatKey });

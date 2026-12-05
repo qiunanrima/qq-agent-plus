@@ -2831,11 +2831,11 @@ export class Orchestrator {
     for (const item of this.reminders.expired(now)) {
       if (item.repeat && typeof item.repeat === 'object') {
         this.reminders.skipOccurrence(item.id, now);
-        log.info(`[reminder] 周期提醒错过一期，已跳到下一次：${item.chatKey} ${String(item.text).slice(0, 30)}`);
+        log.info(`[reminder] 周期提醒错过一期，已跳到下一次：${item.chatKey} id=${item.id}`);
         continue;
       }
       this.reminders.markExpired(item.id, now);
-      log.info(`[reminder] 过期作废（迟到超过 12 小时）：${item.chatKey} ${String(item.text).slice(0, 30)}`);
+      log.info(`[reminder] 过期作废（迟到超过 12 小时）：${item.chatKey} id=${item.id}`);
     }
     // 同一会话多条同时到期：**合并成一条 note 只排一次唤醒** —— scheduledWakes 每会话单槽，
     // 逐条排会互相覆盖：先排的被顶掉，却已经标记 fired，内容就永久丢了（2026-09-28 审查 P2）。
