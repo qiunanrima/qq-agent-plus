@@ -3,6 +3,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { bindJournal, replayDeletion } from './store-recovery.js';
 import { openDatabase, backup } from '../core/sqlite.js';
+import { rankAuthorized } from './rank.js';
 import { SCHEMA, SCHEMA_VERSION } from './schema.js';
 
 export function memoryError(code) {
@@ -245,6 +246,9 @@ export class MemoryV2Store {
     if (factKey !== null) { where += ' AND fact_key=? AND condition_key=?'; params.push(String(factKey), String(conditionKey)); }
     else { where += " AND condition_key=''"; }
     if (subjectId !== null) { where += ' AND subject_id=?'; params.push(String(subjectId)); }
+    if (query && ['explicit','automatic','history'].includes(mode)) {
+      return rankAuthorized(this.db.prepare(`SELECT * FROM memories WHERE ${where}`).iterate(...params),query,mode,limit,this.now());
+    }
     if (query) { where += ' AND instr(normalized_content,?)>0'; params.push(query); }
     // Authorization is in SQL before any ranking or LIMIT, including short CJK
     // queries. No global top-k, vector dependency, or read-side reinforcement.

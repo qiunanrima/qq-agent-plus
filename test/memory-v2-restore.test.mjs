@@ -53,6 +53,9 @@ test('actual v2 snapshots taken before and after ingestion cannot resurrect a la
     const ctx = live.context(identity);
     const source = live.recordEvent(ctx,event);
     const memory = live.reviseMemory(ctx,{sourceId:source.event_id,factKey:'pref',content:event.content});
+    const other = live.context({...identity,actorId:'V',peerId:'V'});
+    const retained = live.recordEvent(other,{...event,content:'independent fixture'});
+    live.reviseMemory(other,{sourceId:retained.event_id,factKey:'pref',content:'independent fixture'});
     await live.backup(after);
     live.commitForget(ctx,live.planForget(ctx,memory.memory_id));
   } finally { live.close(); }
@@ -62,7 +65,11 @@ test('actual v2 snapshots taken before and after ingestion cannot resurrect a la
       const ctx = restored.context(identity);
       assert.equal(restored.retrieve(ctx,{factKey:'pref'}).length,0);
       assert.throws(() => restored.recordEvent(ctx,event),{code:'DELETED_SOURCE'});
-      assert.equal(restored.db.prepare('SELECT count(*) n FROM raw_events').get().n,0);
+      assert.equal(restored.db.prepare('SELECT count(*) n FROM raw_events WHERE scope_id=?').get(ctx.scopeId).n,0);
+      if (filename === after) {
+        const other = restored.context({...identity,actorId:'V',peerId:'V'});
+        assert.equal(restored.retrieve(other,{factKey:'pref'})[0].content,'independent fixture');
+      }
     } finally { restored.close(); }
   }
   assert.throws(() => new MemoryV2Store({filename:after,journalDir:path.join(dir,'missing')}),{code:'ENOENT'});

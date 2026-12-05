@@ -254,3 +254,17 @@ test('database rejects future schema and rolls back async transaction callbacks'
   f.store.db.exec('PRAGMA user_version=999');
   assert.throws(() => new MemoryV2Store({ filename: f.filename }), code('NEWER_SCHEMA'));
 });
+
+test('hybrid recall matches separated clues, ignores private distractors and abstains on tied automatic candidates', t => {
+  const f = fixture(t);
+  const other = f.store.context(f.identity('U2'));
+  f.remember(other,{factKey:'hidden',content:'论文 备份 secret'});
+  const match = f.remember(f.ctx,{factKey:'a',content:'论文提交前需要备份'});
+  const hits = f.store.retrieve(f.ctx,{query:'论文 备份',mode:'explicit'});
+  assert.deepEqual(hits.map(x=>x.memory_id),[match.memory_id]);
+  f.advance(180*86400000);
+  assert.equal(f.store.retrieve(f.ctx,{query:'论文',mode:'explicit'})[0].memory_id,match.memory_id);
+  f.remember(f.ctx,{factKey:'b',content:'设计稿开始于十二月'});
+  f.remember(f.ctx,{factKey:'c',content:'设计稿结束于十一月'});
+  assert.deepEqual(f.store.retrieve(f.ctx,{query:'设计稿',mode:'automatic'}),[]);
+});
