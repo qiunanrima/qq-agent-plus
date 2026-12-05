@@ -1,4 +1,4 @@
-/* global document, innerWidth */
+/* global document, innerWidth, requestAnimationFrame */
 import { test, expect } from '@playwright/test';
 import { login, switchTo, collectPageErrors } from '../browser/helpers.mjs';
 
@@ -182,3 +182,74 @@ test('P3 promotes a verified procedure, records authentic rework, appends rollba
   await expect(panel.locator(`[data-evolution-source] option[value="event:${source.id}"]`)).toHaveCount(0);
   expect(errors).toEqual(['console: Failed to load resource: net::ERR_FAILED']);
 });
+
+for (const kind of ['operate', 'source deletion']) {
+  for (const outcome of ['success', 'failure']) {
+    test(`P3 ignores late ${kind} write ${outcome} after switching scope`, async ({ page }) => {
+      const errors = collectPageErrors(page), refreshes = [], writes = [];
+      page.on('request', request => {
+        const path = new URL(request.url()).pathname;
+        if (['/api/memory-v2/status', '/api/memory-v2/scopes', '/api/memory-v2/evolution/records'].includes(path)) refreshes.push(path);
+        if (request.method() === 'POST' && /\/evolution\/(operate|forget\/(plan|commit|cancel))$/.test(path)) writes.push(path);
+      });
+      await login(page);
+      expect((await page.request.post('/api/config', { data: { memoryV2: { enabled: true,
+        evolution: { enabled: true } } } })).ok()).toBe(true);
+      await page.goto('/'); await switchTo(page, 'memory-v2');
+      const scopes = (await (await page.request.get('/api/memory-v2/scopes')).json()).scopes;
+      const first = scopes.find(scope => scope.peer_id === '10002'), other = scopes.find(scope => scope.peer_id === '10004');
+      const identity = { scopeId: first.scope_id, actorId: '10002' };
+      const snapshot = async () => (await page.request.post('/api/memory-v2/evolution/records', { data: identity })).json();
+      const before = await snapshot(), growth = before.families.find(family => family.kind === 'growth');
+      const previousVersion = growth.versions.find(version => version.is_current).version;
+      const select = page.locator('#memory-v2-scope'), panel = page.locator('#memory-v2-evolution');
+      const feedback = page.locator('#memory-v2-feedback');
+      const accept = () => page.locator('.model-modal-overlay:not(.closing) [data-confirm-accept]');
+      await select.selectOption(first.scope_id);
+      await expect(panel.locator('[data-evolution-source] option')).toHaveCount(before.sources.length);
+      const sourceValue = await panel.locator('[data-evolution-source]').inputValue();
+      const endpoint = kind === 'operate' ? 'operate' : 'forget/commit';
+      let release, arrived;
+      const gate = new Promise(resolve => { release = resolve; });
+      const started = new Promise(resolve => { arrived = resolve; });
+      await page.route(`**/api/memory-v2/evolution/${endpoint}`, async route => {
+        // The real write finishes before its response is held; losing the UI
+        // ticket must neither undo it nor cause a retry, even on a lost receipt.
+        const response = await route.fetch();
+        expect(response.ok()).toBe(true);
+        arrived(); await gate;
+        if (outcome === 'failure') await route.fulfill({ status: 503, contentType: 'application/json',
+          body: JSON.stringify({ error: 'SYNTHETIC_LATE_WRITE_RECEIPT', code: 'SYNTHETIC_LATE_WRITE_RECEIPT' }) });
+        else await route.fulfill({ response });
+      }, { times: 1 });
+      if (kind === 'operate') {
+        await panel.locator(`[data-evolution-family="${growth.id}"] [data-evolution-action="rollback"]`).click();
+        await accept().click();
+      } else {
+        await panel.locator('[data-evolution-source-forget]').click();
+        await accept().click(); await accept().click();
+      }
+      await started;
+      await select.selectOption(other.scope_id);
+      await expect(panel).toContainText('SYNTHETIC_LOCAL_BEHAVIOR_10004');
+      await panel.locator('[data-evolution-source-view]').click();
+      await expect(panel.locator('[data-evolution-result]')).toContainText('SYNTHETIC_SOURCE_10004');
+      await panel.locator('[data-evolution-action="approve"]').click();
+      await expect(feedback).toContainText('请逐项核对');
+      const currentFeedback = await feedback.textContent(), currentResult = await panel.locator('[data-evolution-result]').textContent();
+      const refreshCount = refreshes.length, writeCount = writes.length;
+      const finished = page.waitForEvent('requestfinished', request => new URL(request.url()).pathname === `/api/memory-v2/evolution/${endpoint}`);
+      release(); await finished;
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      expect.soft(await feedback.textContent()).toBe(currentFeedback);
+      expect.soft(await panel.locator('[data-evolution-result]').textContent()).toBe(currentResult);
+      expect.soft(refreshes).toHaveLength(refreshCount);
+      expect(writes).toHaveLength(writeCount);
+      const after = await snapshot();
+      if (kind === 'operate') expect(after.families.find(family => family.id === growth.id).versions.find(version => version.is_current).version).toBe(previousVersion + 1);
+      else expect(after.sources.map(source => `${source.type}:${source.id}`)).not.toContain(sourceValue);
+      expect(errors).toEqual(outcome === 'failure'
+        ? ['console: Failed to load resource: the server responded with a status of 503 (Service Unavailable)'] : []);
+    });
+  }
+}

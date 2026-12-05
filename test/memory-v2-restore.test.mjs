@@ -8,7 +8,7 @@ import { ForgetJournal } from '../src/memory-v2/forget-journal.js';
 
 test('restore an older online backup with a separately retained deletion journal before allowing reads', async t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(),'memory-v2-restore-'));
-  t.after(() => fs.rmSync(dir,{recursive:true,force:true}));
+  t.after(() => fs.promises.rm(dir,{recursive:true,force:true,maxRetries:10,retryDelay:100}));
   const file = path.join(dir,'deletions.db');
   let journal = ForgetJournal.create(file);
   const identity = journal.id;
@@ -43,7 +43,7 @@ test('restore an older online backup with a separately retained deletion journal
 test('actual v2 snapshots taken before and after ingestion cannot resurrect a later forgotten event', async t => {
   const { MemoryV2Store } = await import('../src/memory-v2/store.js');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(),'memory-v2-real-restore-'));
-  t.after(() => fs.rmSync(dir,{recursive:true,force:true}));
+  t.after(() => fs.promises.rm(dir,{recursive:true,force:true,maxRetries:10,retryDelay:100}));
   const before = path.join(dir,'before.sqlite'), after = path.join(dir,'after.sqlite');
   const identity = {botId:'B',actorId:'U',kind:'private',peerId:'U'};
   const event = {platformId:'M1',content:'fixture private marker',occurredAt:10,kind:'user'};

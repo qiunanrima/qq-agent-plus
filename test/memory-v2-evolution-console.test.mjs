@@ -49,7 +49,9 @@ test('P3 composes with real application ingress, HTTP approval, provider input a
   } });
   t.after(async () => {
     await app.stop();
-    for (const directory of [root, root + '.memory-v2-deletions', root + '.memory-v2-deletions-evolution']) fs.rmSync(directory, { recursive: true, force: true });
+    for (const directory of [root, root + '.memory-v2-deletions', root + '.memory-v2-deletions-evolution']) {
+      await fs.promises.rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    }
   });
   app.onebot.selfInfo = { user_id: 88888, nickname: 'Synthetic bot' };
   app.onebot.connect = async () => {};

@@ -43,7 +43,8 @@ test('GET /api/imagegen/key 存在且带密钥守卫；本机可读回明文', a
   const app = createApp({ log: () => {} });
   t.after(async () => {
     await app.stop();
-    fs.rmSync(root, { recursive: true, force: true });
+    // Windows may briefly retain directory handles after the app has stopped.
+    fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   });
   await app.start();
 
@@ -110,7 +111,7 @@ test('GET /api/imagegen/presets 给出服务预设表（控制台下拉靠它渲
   const app = createApp({ log: () => {} });
   t.after(async () => {
     await app.stop();
-    fs.rmSync(root, { recursive: true, force: true });
+    fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   });
   await app.start();
 
@@ -180,7 +181,7 @@ test('POST /api/imagegen/test 的预览 data URL 用实际字节的 MIME（JPEG 
   t.after(async () => {
     globalThis.fetch = realFetch;
     await app.stop();
-    fs.rmSync(root, { recursive: true, force: true });
+    fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   });
   await app.start();
 
@@ -223,7 +224,7 @@ test('老配置的单槽 Key 在切走并新填别家后仍能切回取用（切
   const app = createApp({ log: () => {} });
   t.after(async () => {
     await app.stop();
-    fs.rmSync(root, { recursive: true, force: true });
+    fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   });
   await app.start();
 
@@ -277,7 +278,7 @@ test('切换生图服务预设：Key 按主机记忆（存过取回 / 没存过�
   const app = createApp({ log: () => {} });
   t.after(async () => {
     await app.stop();
-    fs.rmSync(root, { recursive: true, force: true });
+    fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   });
   await app.start();
 

@@ -27,7 +27,7 @@ QQ/邮件/模型和回环 HTTP；没有生产访问、真实外发、推送或�
 只有父模块与 `work.enabled` 同时启用才执行工作。三个子能力开关只在此前提下生效。
 `graduated` 仍由记忆模块管理，不会因为启用工作而改变。配置只接受上述 work 字段；开关必须是布尔值，
 `maxRunMs` 必须为 1000–600000 的整数。关闭项目或前瞻后，已经独立持久化的普通确定性任务仍可执行；
-依赖前瞻的任务及隔离任务分别受对应开关约束。
+依赖前瞻的模型/工具任务及隔离任务分别受对应开关约束；此前已提交到原调度器的确定性时间提示继续。
 
 从未启用 work 时，不创建 `work_*` 表或 work 删除清单。停用会废弃租约代数并中止消费者，
 不删除任务、项目、回执、批准或预算记录。已有数据可以通过已认证管理接口检查、取消、删除和对账。
@@ -50,8 +50,8 @@ QQ/邮件/模型和回环 HTTP；没有生产访问、真实外发、推送或�
 | --- | --- | --- |
 | 时间 | 原提醒调度器；UTC 毫秒、IANA 时区，首次最多 30 天；支持 daily/weekly/cron 本地日历规则 | 调度器持久化的 occurrence ID |
 | 话题 | 真实入站来源及有效话题路由；受限文字匹配，不把引用、歧义、暂停或噪声路由当成新进入 | 真实来源事件 ID |
-| 事件 | 受信宿主调用 `work.triggers.event(ctx, eventId)`，由 `resolveEvent` 核验账号、所有者、会话与事件 | 事件源及外部事件 ID |
-| 工具 | 直达与隔离工作共用调用前规则；`validateRule`、`applyRules` 后重新校验最终参数与权限 | 本次运行及步骤的稳定键 |
+| 事件 | 宿主或认证管理动作 `event.observe` 只提交事件 ID，由 `resolveEvent` 核验账号、所有者、会话、事件及有效期；排队与重启后重验 | 事件源及外部事件 ID |
+| 工具 | 普通邮件摘要、直达与隔离工作共用调用前规则；`validateRule`、`applyRules` 后重新校验最终参数与权限 | 本次调用或运行及步骤的稳定键 |
 | 状态 | 项目待办从非零变为零；重复查询或旧项目版本不触发 | 项目 ID 与变更版本 |
 
 事件条件只允许指定字段的相等比较，状态条件只允许 `pendingItems becomes 0`。
@@ -61,6 +61,8 @@ QQ/邮件/模型和回环 HTTP；没有生产访问、真实外发、推送或�
 动作包括 `hint`、`dispatch`、`rule`；模糊话题只能产生提示，规则动作只能挂在工具触发上。
 每条前瞻支持 `once`、`each`、`cooldown`、次数上限和过期时间。命中只产生 pending 实例，
 必须取得工具/投递回执才结算，模型声称“做完了”无效。提示也走相同的投递权限与 effects 账本。
+普通邮件摘要读取失败或结果无效时，仅将本次规则预约标为失败并释放额度；
+启动时回收中断遗留的普通只读预约，保留已关联 executor 步骤的预约和全部未知外发状态，不自动重试外写。
 
 时间策略 `missed` 默认为 `run`，迟到后仍处理原实例；`skip` 只跳过尚未开始且超过 `graceMs`
 的实例，默认宽限 12 小时。一旦实例已开始、等待批准或外发待核对，就不能按迟到策略跳到新一期。
@@ -120,7 +122,7 @@ work 可以注入 `authorize`、`verifyOwner`、`canRun`、`tools`、`resolveRes
 | `execute` | 接收 `{args,context,ownerId,destination,idemKey,beforeCall,signal}`；在真正网络/文件动作之前，以及内部排队或 await 之后调用 `beforeCall()`；不得内部盲重试 |
 | 执行返回 | `{receipt:{id,summary?,artifacts?:[{ref,revision}]},data?,usage?}`；ID 必须非空；外部写只有确认成功才能返回回执，明确未执行的失败可标 `error.outcome='failed'`，其余保守待核对 |
 | `resolveResource` | 同步核验 `{context,ref,revision}`，返回匹配的 `{verified:true,ownerId,ref,revision}`；不匹配即 `RESOURCE_CHANGED` |
-| `resolveEvent` | 同步接收 `{context,eventId}`，返回经验证的 `{verified:true,id,botId,scopeId,ownerId,source,eventType,fields}` |
+| `resolveEvent` | 同步接收 `{context,eventId}`，返回经验证的 `{verified:true,id,botId,scopeId,ownerId,source,eventType,fields,expiresAt?}` |
 
 默认邮件读取最多取 20 项，每项有界摘要，并共用 P1 的广告筛选规则。
 读取本身不能授权标已读、移动、删除、换收件人或发邮件。
@@ -142,12 +144,13 @@ work 可以注入 `authorize`、`verifyOwner`、`canRun`、`tools`、`resolveRes
 | `POST /api/memory-v2/work/forget/cancel` | 取消尚未提交的同版本预览，旧在途租约仍然无效 |
 
 `operate.action` 支持 `inspect`，`project.create/revise/decide/item/resource/get/resources`，
-`prospective.create/status`，`task.dispatch/run/cancel/result/approve/reconcile`。
+`prospective.create/status`，`task.dispatch/run/cancel/result/approve/reconcile`，`event.observe`。
 项目变更传 `projectId`、`expectedRevision`、`sourceId`，正式决策另传 `key`、`expectedVersion`。
 实例使用 `runId`，批准使用 `runId`、`stepKey`、`fingerprint`，对账使用 `stepId` 和
 `outcome:'sent'|'not_sent'|'unknown'`；`sent` 另需核实后的回执。
 请求批准后，在原 `/api/antigravity-cli/approvals` 队列给出决定，不存在直接传布尔值绕过队列的 work 接口。
-事件触发只接受受信宿主入口，管理路由没有注入“已核验外部事件”的动作。
+`event.observe` 仅接受 `input: {eventId}`，不能提交事件正文或自行声明已核验；
+必须由宿主注入的适配器解析并核验，缺少适配器时明确拒绝事件订阅和观察。
 
 ## 租约、对账与预算
 
@@ -211,11 +214,11 @@ P1 删除通过窄接口建立持久的关联 work 计划，重启后可按来�
 
 ## 本地验证与边界
 
-2026-12-05，Windows、Node 26.4.0 / SQLite 3.53.2，work 三个套件有 48 项，覆盖域模型、真实认证路由、
-真实单次批准队列，以及完整 `createApp()`、OneBot 入站和回环 HTTP 组合。
-原提醒两个套件另有 22 项；合计 70 项通过，无跳过，定向 ESLint 与 `git diff --check` 通过。
-相关记忆模块回归 169 项通过，effects、批准、提醒入口及发送回归 60 项通过。
-结果针对当次共享树，其他模块仍有独立改动；本组 P2 用例尚未在 `.nvmrc` 指定的 Node 22.23.3 上复测。
+2026-12-05 已使用 `.nvmrc` 指定的 Node 22.23.3 / SQLite 3.51.3，在 Windows x64 的独立空库中验证。
+覆盖域模型、真实认证路由与单次批准队列，以及完整 `createApp()`、OneBot 入站和回环 HTTP 组合。
+长邮件/新话题/重启联合回放、接受邮件后子进程强杀、两类工作路径、五类触发宿主及故障降级均有独立测试。
+工作管理页面还经过真实 Chromium 桌面与 390px 回放。最终命令、准确计数、日志和未验收项统一记录在
+[MEMORY_V2_VERIFICATION.md](MEMORY_V2_VERIFICATION.md)，不沿用早期 Node 26 的阶段计数。
 
 ```sh
 node --test test/memory-v2-work.test.mjs test/memory-v2-work-host.test.mjs test/memory-v2-work-http.test.mjs test/reminders.test.mjs test/reminder-repeat.test.mjs
@@ -226,5 +229,6 @@ npx eslint src/memory-v2/work*.js test/memory-v2-work*.test.mjs src/core/reminde
 单次批准拒绝/过期/参数变更、私有数据不进群生成或存档、项目禁记、删除冻结期间对账、
 批准后重启精确续跑、旧快照删除重放、
 budget/heartbeat/超时及迟到用量结算。所有外部调用均模拟；不代表真实邮箱、日历、文件写入或生产恢复已经验证。
-没有自然语言日期澄清、任意条件脚本、通用外部事件订阅、加密原始载荷续跑或完整 work 操作页面。
+工作管理页已提供任务/步骤、批准指纹、对账、项目/前瞻、六类用量、预算及检索运行开关。
+仍没有自然语言日期澄清、任意条件脚本、通用外部事件网络订阅或加密原始载荷续跑。
 未知外部结果需要操作人核验，不能用缺少回执来证明“未发送”。

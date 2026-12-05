@@ -11,6 +11,7 @@ import zlib from 'node:zlib';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { createRouter } from './router.js';
+import { closeHttpServer } from './http-shutdown.js';
 import { MemoryV2 } from '../memory-v2/index.js';
 import { registerMemoryV2Routes } from '../memory-v2/routes.js';
 import { memorySessionView } from '../memory-v2/session-view.js';
@@ -3779,21 +3780,8 @@ function buildApp({
       await new Promise((resolve) => setTimeout(resolve, 20));
     }
     for (const client of sseClients) client.end();
-    await new Promise((resolve) => {
-      let settled = false;
-      const done = () => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        resolve();
-      };
-      const timer = setTimeout(() => {
-        server.closeAllConnections?.();
-        done();
-      }, 2000);
-      server.close(done);
-      server.closeIdleConnections?.();
-    });
+    await closeHttpServer(server);
+      await sessions.drain();
       releaseUsageRecorder();
       releaseResourceAccountant();
       memoryV2.close();

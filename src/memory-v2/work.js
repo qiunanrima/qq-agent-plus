@@ -249,6 +249,9 @@ export class MemoryV2Work {
       const run = this.db.prepare('SELECT * FROM work_runs WHERE run_id=?').get(identifier(runId));
       if (!run) fail('DENIED');
       const task = this.task(ctx, run.task_id);
+      // A disabled optional executor must not claim a lease or spend attempts.
+      // Deterministic direct work and existing reminders remain independent.
+      if (task.mode === 'isolated') this.feature('executor');
       if (!['pending', 'running', 'dispatching_external'].includes(run.status) || terminal(task.status)) return null;
       this.checkEpochs(ctx, task, run);
       const uncertain = this.db.prepare("SELECT 1 FROM work_steps WHERE run_id=? AND status IN ('dispatching_external','needs_reconcile')").get(runId);
@@ -278,7 +281,7 @@ export class MemoryV2Work {
       const item = this.scheduler?.items.find(item => item.id === task.scheduler_id);
       if (!item || ['canceled', 'expired'].includes(item.status) || item.occurrenceId !== run.occurrence_key) fail('CANCELED');
     }
-    this.triggers.assertTask(ctx, task.task_id);
+    this.triggers.assertTask(ctx, task.task_id, run.run_id);
     if (task.source_id) this.source(ctx, task.source_id);
     else if (this.store.noStorePolicy(ctx).includes('*')) fail('NO_STORE');
   }
@@ -305,12 +308,7 @@ export class MemoryV2Work {
     return this.tx(() => {
       const { task } = this.lease(ctx, claimed);
       const normalized = this.validateSteps([step], 'direct')[0];
-      const rules = this.triggers.toolRules(ctx, normalized.tool, `${claimed.run_id}:${normalized.key}`, normalized.args);
-      const tool = this.definition(normalized.tool);
-      if (rules.length) {
-        if (typeof tool.applyRules !== 'function') fail('RULE_ADAPTER_UNAVAILABLE');
-        normalized.args = sync(tool.applyRules(structuredClone(normalized.args), rules.map(entry => entry.rule)));
-      }
+      normalized.args = this.triggers.applyToolRules(ctx, normalized.tool, `${claimed.run_id}:${normalized.key}`, normalized.args);
       // Rules may alter arguments, never the owner, permission, or final target.
       const spec = this.resolve(ctx, task, normalized);
       const fingerprint = this.stepFingerprint(task, claimed.run_id, spec);
@@ -448,13 +446,18 @@ export class MemoryV2Work {
   }
   list(ctx) {
     const scope = this.assert(ctx, { inspect: true, allowFrozen: true });
-    if (!scope) return { tasks: [], runs: [], approvals: [], prospectives: [], projects: [] };
+    if (!scope) return { tasks: [], runs: [], steps: [], approvals: [], prospectives: [], projects: [] };
     const frozen = scope.frozen || this.store.assertContext(ctx, { allowFrozen: true }).frozen;
     return { tasks: this.db.prepare(`SELECT task_id,title,status,mode,revision,scheduler_id,delivery_scope FROM work_tasks
       WHERE scope_id=? AND caller_id=? ORDER BY created_at DESC LIMIT 100`).all(ctx.scopeId, ctx.actorId)
       .map(task => frozen ? { ...task, title: '' } : task),
     runs: this.db.prepare(`SELECT r.run_id,r.task_id,r.status,r.occurrence_key,r.attempt_count FROM work_runs r JOIN work_tasks t USING(task_id)
       WHERE t.scope_id=? AND t.caller_id=? ORDER BY r.created_at DESC LIMIT 100`).all(ctx.scopeId, ctx.actorId),
+    // Metadata supports per-step reconciliation even while disabled or frozen.
+    // Private receipt bodies remain behind result()'s delivery/epoch guards.
+    steps: this.db.prepare(`SELECT s.step_id,s.run_id,s.step_key,s.tool,s.risk,s.status,s.attempt_count
+      FROM work_steps s JOIN work_runs r USING(run_id) JOIN work_tasks t USING(task_id)
+      WHERE t.scope_id=? AND t.caller_id=? ORDER BY r.created_at DESC,s.rowid LIMIT 1600`).all(ctx.scopeId, ctx.actorId),
     approvals: frozen ? [] : this.db.prepare(`SELECT s.step_id,s.run_id,s.step_key,s.fingerprint,s.spec FROM work_steps s JOIN work_runs r USING(run_id)
       JOIN work_tasks t USING(task_id) WHERE t.scope_id=? AND t.caller_id=? AND r.status='waiting_user' AND s.risk='L2'`)
       .all(ctx.scopeId, ctx.actorId).map(step => ({ ...step, spec: parsed(step.spec) })),
@@ -585,6 +588,11 @@ export class MemoryV2Work {
             uncertain = true;
             this.db.prepare("UPDATE work_steps SET status='needs_reconcile' WHERE step_id=?").run(step.step_id);
           }
+          // A crashed attempt has stopped even when its external outcome is
+          // unknown. Keep the execution ledger aligned with the recovered step.
+          this.db.prepare(`UPDATE work_executions SET status=(SELECT status FROM work_steps WHERE step_id=?),finished_at=?
+            WHERE step_id=? AND attempt_no=? AND status IN ('running','dispatching_external')`)
+            .run(step.step_id, this.now(), step.step_id, step.attempt_count);
         }
         const status = uncertain ? 'needs_reconcile' : run.attempt_count < run.max_attempts ? 'pending' : 'failed';
         this.db.prepare('UPDATE work_runs SET status=?,lease_epoch=lease_epoch+1 WHERE run_id=?').run(status, run.run_id);
@@ -614,6 +622,9 @@ export class MemoryV2Work {
     const result = this.tx(() => {
       const stopped = terminal(task.status) ? task.status : task.status === 'paused_by_forget' ? 'paused_by_forget' : null;
       this.db.prepare('UPDATE work_steps SET status=?,receipt=? WHERE step_id=?').run(outcome === 'sent' ? 'completed' : 'failed', verified ? json(verified) : null, stepId);
+      this.db.prepare(`UPDATE work_executions SET status=?,finished_at=coalesce(finished_at,?)
+        WHERE step_id=? AND attempt_no=? AND status IN ('running','dispatching_external','needs_reconcile')`)
+        .run(outcome === 'sent' ? 'completed' : 'failed', this.now(), stepId, step.attempt_count);
       const remaining = this.db.prepare("SELECT 1 FROM work_steps WHERE run_id=? AND status IN ('dispatching_external','needs_reconcile')").get(run.run_id);
       const status = remaining ? 'needs_reconcile' : stopped ||
         (outcome === 'not_sent' && step.risk === 'L2' ? 'waiting_user' : 'pending');

@@ -9,12 +9,14 @@ process.env.QQ_AGENT_SKIP_NETWORK_PROBES = '1';
 process.env.QQ_AGENT_SKIP_INDEX_WARM = '1';
 globalThis.fetch = async () => { throw new Error('Synthetic fixture blocks external network'); };
 const { DEFAULT_CONFIG, updateConfig } = await import('../../src/core/config.js');
+const { EVOLUTION_HOST_DEFAULTS } = await import('../../src/memory-v2/config.js');
 const { createApp } = await import('../../src/console/app.js');
 const cfg = structuredClone(DEFAULT_CONFIG);
 Object.assign(cfg.server, { host: '127.0.0.1', port: E2E_PORT, token: E2E_TOKEN });
 cfg.runtime.mode = 'observe';
 Object.assign(cfg.api, { baseUrl: '', apiKey: '', model: '', priceRemoteUrl: 'none' });
-cfg.allow.groups = []; cfg.allow.private = ['10001', '10002', '10003', '10004'];
+cfg.allow.groups = []; cfg.allow.private = process.env.MEMORY_V2_P3_ACCEPTANCE === '1'
+  ? ['10005', '10006'] : ['10001', '10002', '10003', '10004'];
 for (const name of ['plugins', 'proactive', 'groupGame', 'autoUpdate', 'dailyMoments', 'qzoneInteractions', 'groupDigest', 'adminBriefing']) cfg[name].enabled = false;
 cfg.memoryV2 = { enabled: true, graduated: true,
   evolution: { enabled: true, proceduresEnabled: true, crossScopeEnabled: true } };
@@ -32,7 +34,10 @@ app.onebot.sendText = async () => { throw new Error('Synthetic fixture forbids s
 app.memoryV2.sync();
 const request = { url: '/synthetic-seed', headers: { 'x-console-token': E2E_TOKEN } };
 const baseTime = Date.now() - 15 * 86400000;
-for (const actorId of ['10001', '10002', '10003', '10004']) {
+// The independent P3 acceptance suite starts with retained sources but no
+// derived families. The established browser scenarios keep their original seed.
+const acceptance = process.env.MEMORY_V2_P3_ACCEPTANCE === '1';
+for (const actorId of acceptance ? ['10005', '10006'] : ['10001', '10002', '10003', '10004']) {
   const identity = { botId: '88888', kind: 'private', peerId: actorId, actorId };
   const ctx = app.memoryV2.context(identity);
   const operate = (action, input) => app.memoryV2.evolution.operate(request, ctx, action, input);
@@ -43,6 +48,7 @@ for (const actorId of ['10001', '10002', '10003', '10004']) {
       content: `SYNTHETIC_SOURCE_${actorId}_${index}`, occurredAt: baseTime + index * 7 * 86400000 });
     const row = app.memoryV2.store.db.prepare('SELECT event_id FROM raw_events WHERE platform_id=? AND scope_id=?').get(`${actorId}-${index}`, ctx.scopeId);
     source = { type: 'event', id: row.event_id };
+    if (acceptance) continue;
     growth = operate('recordGrowth', { ...(growth ? { familyId: growth.familyId } : {
       name: `drawing-${actorId}`, domain: 'knowledge', baselineId: baseline.id }), source,
     behavior: `SYNTHETIC_LOCAL_BEHAVIOR_${actorId}`, expectedVersion: growth?.version || 0 });
@@ -60,6 +66,11 @@ for (const actorId of ['10001', '10002', '10003', '10004']) {
     const run = app.memoryV2.store.db.prepare('SELECT id FROM evo_host_runs WHERE actor_id=? ORDER BY occurred_at LIMIT 1').get(actorId);
     await app.memoryV2.handleIngress({ ...identity, platformId: `${actorId}-rework`, content: `返工执行 ${run.id}`, occurredAt: Date.now() });
   }
+}
+if (acceptance) {
+  updateConfig({ memoryV2: { enabled: false, graduated: false,
+    evolution: { ...EVOLUTION_HOST_DEFAULTS } }, reminders: { enabled: false } });
+  app.memoryV2.sync();
 }
 await app.start();
 console.log('EVOLUTION_BROWSER_READY');

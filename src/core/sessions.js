@@ -99,6 +99,8 @@ export function personaLabelOfPrompt(systemPrompt) {
 }
 
 export class SessionRegistry {
+  #pendingWrites = new Set();
+
   /**
    * @param {number} keepFiles 保留最近多少个会话记录文件；**0 = 不限制**。
    *   注意：不能用 `x || 300` 兜底 —— 0 是 falsy 会被误当成"未设置"变回 300，
@@ -128,6 +130,13 @@ export class SessionRegistry {
 
   /** 控制台保存后即时生效，不必重启。 */
   setPersistIntervalMs(ms) { this.persistIntervalMs = clampPersistMs(ms); }
+
+  /** 停止会话生产者后等待在途写入；settle 排出的脏快照和临时文件清理也必须完成。 */
+  async drain() {
+    while (this.#pendingWrites.size) {
+      await Promise.allSettled([...this.#pendingWrites]);
+    }
+  }
 
   /** 存储策略随配置热更新（压缩天数 / 总量预算）；不重建索引。 */
   setStoragePolicy({ compressAfterDays, maxTotalMb } = {}) {
@@ -1034,7 +1043,7 @@ export class SessionRegistry {
       // 这条世代状态必须回收 —— 否则"finish 打断在途写"的每个会话都会在 Map 里留一条。
       if (!this.current.has(s.id)) this._writeStates.delete(s.id);
     };
-    (async () => {
+    const pending = (async () => {
       try {
         await fs.promises.mkdir(SESSIONS_DIR, { recursive: true, mode: 0o700 });
         await fs.promises.writeFile(tmp, payload, { encoding: 'utf8', mode: 0o600 });
@@ -1061,6 +1070,10 @@ export class SessionRegistry {
         settle();
       }
     })();
+    this.#pendingWrites.add(pending);
+    // finally 中的 settle 先登记 dirty 补写，再回收本次 Promise，drain 不会漏掉后继任务。
+    const forget = () => this.#pendingWrites.delete(pending);
+    pending.then(forget, forget);
   }
 
   #persist(s) {

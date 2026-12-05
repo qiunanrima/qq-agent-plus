@@ -140,7 +140,9 @@ test('design cases 21 and 24 in the real local host with synthetic adapters', as
     await boot();
   };
   t.after(async () => {
-    await app?.stop(); fs.rmSync(root, { recursive: true, force: true });
+    await app?.stop();
+    await waitFor(() => !app || ![...app.sessions._writeStates.values()].some(state => state.busy));
+    await fs.promises.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   });
   await boot();
 

@@ -11,7 +11,7 @@ const { DEFAULT_CONFIG, setRuntimeConfig } = await import('../src/core/config.js
 const { DailyMomentsManager, nextDailyMomentAt, momentIntervalDue, dayRecapReason } = await import('../src/features/daily-moments.js');
 const { MOMENT_PROMPT_VERSION } = await import('../src/llm/moment-prompt.js');
 
-after(() => fs.rmSync(root, { recursive: true, force: true }));
+after(() => fs.promises.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
 test('calculates the next daily run from the Shanghai wall clock', () => {
   const before = Date.parse('2026-09-12T15:29:00Z');
   const afterTarget = Date.parse('2026-09-12T15:31:00Z');

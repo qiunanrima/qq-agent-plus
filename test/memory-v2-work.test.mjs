@@ -95,6 +95,32 @@ function fixture(t, options = {}) {
 
 const readStep = { key: 'read', tool: 'mail.read', args: { mailbox: 'inbox' } };
 const mailStep = { key: 'send', tool: 'mail.send', args: { to: 'fixture@example.invalid', body: 'Synthetic mail', attachments: [] } };
+
+test('console step metadata is scoped, available while disabled/frozen and excludes private specs and receipts', async t => {
+  const f = fixture(t);
+  const ctx = f.store.context({ ...identity, kind: 'group', peerId: 'G1' });
+  const task = f.work.dispatchTask(ctx, { sourceId: f.source('Synthetic UI metadata', ctx), title: 'Synthetic UI metadata', mode: 'direct', steps: [readStep], deliveryScope: f.ctx.scopeId });
+  const runId = f.runOf(task.task_id).run_id;
+  await f.work.run(ctx, runId);
+  const steps = f.work.list(ctx).steps;
+  assert.equal(steps.length, 1);
+  assert.equal(steps[0].run_id, runId);
+  assert.equal(steps[0].status, 'completed');
+  assert.deepEqual(Object.keys(steps[0]).sort(), ['attempt_count', 'risk', 'run_id', 'status', 'step_id', 'step_key', 'tool']);
+  assert.doesNotMatch(JSON.stringify(steps), /One relevant message|Two messages|mail-result|mailbox|idem_key|fingerprint/);
+  assert.throws(() => f.work.result(ctx, runId), /DENIED/);
+  assert.match(f.work.result(f.ctx, runId).summary, /Two messages/);
+  const otherActor = f.store.context({ ...identity, kind: 'group', peerId: 'G1', actorId: 'U2' });
+  const otherScope = f.store.context({ ...identity, kind: 'group', peerId: 'G2' });
+  assert.deepEqual(f.work.list(otherActor).steps, []);
+  assert.deepEqual(f.work.list(otherScope).steps, []);
+  f.settings.enabled = false; f.work.sync();
+  assert.deepEqual(f.work.list(ctx).steps, steps);
+  f.work.planForget(ctx, [{ type: 'task', id: task.task_id }]);
+  assert.equal(f.work.list(ctx).tasks[0].title, '');
+  assert.deepEqual(f.work.list(ctx).steps, steps);
+});
+
 function direct(f, steps = [readStep], extra = {}) {
   return f.work.dispatchTask(f.ctx, { sourceId: f.source(), title: 'Synthetic task', mode: 'direct', steps, ...extra });
 }

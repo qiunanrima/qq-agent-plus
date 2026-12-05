@@ -6,7 +6,7 @@ export function registerWorkRoutes({ route, context, confirm, audit, memory }) {
   route('POST', '/api/memory-v2/work/records', body => {
     object(body, ['scopeId', 'actorId']);
     const ctx = context(body);
-    return { work: memory.work?.list(ctx) || { tasks: [], runs: [], approvals: [], projects: [], prospectives: [] } };
+    return { work: memory.work?.list(ctx) || { tasks: [], runs: [], steps: [], approvals: [], projects: [], prospectives: [] } };
   });
   route('POST', '/api/memory-v2/work/operate', async (body, request) => {
     object(body, ['scopeId', 'actorId', 'action', 'input', 'confirm']);

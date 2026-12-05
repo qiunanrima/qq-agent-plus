@@ -3,6 +3,7 @@ import { $, esc } from '../core/dom.js';
 import { state } from '../core/state.js';
 import { askForConfirmation, syncGraduatedFeatureNavigation } from '../core/dom-util.js';
 import { switchTab } from '../app.js';
+import { bindMemoryV2WorkPanel } from './memory-v2-work.js';
 
 function renderMemoryV2Experiment(c) {
   const config = c.memoryV2 || {};
@@ -71,7 +72,7 @@ async function loadMemoryV2() {
       <label>模式 <select name="mode"><option value="explicit">明确追忆</option><option value="current">当前事实</option>
         <option value="history">历史版本</option><option value="automatic">自动联想</option></select></label>
       <button class="btn btn-small" type="submit">模拟检索</button></form><pre id="memory-v2-result"></pre>
-    <section id="memory-v2-evolution"></section>`;
+    <section id="memory-v2-evolution"></section><section id="memory-v2-work"></section>`;
   const scopeSelect = box.querySelector('#memory-v2-scope');
   const actorSelect = box.querySelector('#memory-v2-actor');
   const feedback = box.querySelector('#memory-v2-feedback');
@@ -84,14 +85,15 @@ async function loadMemoryV2() {
   const evolutionPanel = bindEvolutionPanel(box.querySelector('#memory-v2-evolution'), {
     identity, visible, refresh, feedback: text => { feedback.textContent = text; }
   });
+  const workPanel = bindMemoryV2WorkPanel(box.querySelector('#memory-v2-work'), { identity, visible, refresh });
 
   async function loadRecords() {
     const ticket = ++revision;
     records = null;
     recordsBox.textContent = '正在读取'; resultBox.textContent = '';
-    if (!scopeSelect.value || !actorSelect.value) { recordsBox.textContent = '暂无记录。可在启用后发送明确的记忆或提醒指令。'; void evolutionPanel.load(); return; }
+    if (!scopeSelect.value || !actorSelect.value) { recordsBox.textContent = '暂无记录。可在启用后发送明确的记忆或提醒指令。'; void evolutionPanel.load(); void workPanel.load(); return; }
     try {
-      const [data] = await Promise.all([post('records'), evolutionPanel.load()]);
+      const [data] = await Promise.all([post('records'), evolutionPanel.load(), workPanel.load()]);
       if (!visible() || ticket !== revision) return;
       records = data;
       recordsBox.innerHTML = `<div class="memory-v2-controls"><button class="btn btn-small" type="button" data-memory-action="no-store">
@@ -121,6 +123,7 @@ async function loadMemoryV2() {
       if (!visible() || ticket !== refreshVersion) return;
       box.querySelector('#memory-v2-runtime').checked = status.enabled;
       evolutionPanel.status(status.evolution);
+      workPanel.status(status);
       box.querySelector('#memory-v2-status').textContent = status.errorCode || `${status.active ? '运行中' : '已停用'} · ${Number(status.storage?.memories || 0)} 条记忆`;
       box.querySelector('#memory-v2-capabilities').textContent = status.capabilities?.mailAdapter
         ? '邮件读取适配器已接入。未知投递须人工核对，只有确认未送达才允许重试。'
@@ -271,14 +274,15 @@ function bindEvolutionPanel(panel, { identity, visible, refresh, feedback }) {
     } catch (error) { if (request.valid()) records.textContent = `P3 读取失败：${error.message}`; }
   }
   configForm.addEventListener('submit', async event => {
-    event.preventDefault(); const button = configForm.querySelector('button');
+    event.preventDefault(); const request = capture(), button = configForm.querySelector('button');
     const patch = { maxContextChars: Number(configForm.elements.maxContextChars.value) };
     for (const key of ['enabled', 'proceduresEnabled', 'crossScopeEnabled']) patch[key] = configForm.elements[key].checked;
     if (patch.crossScopeEnabled && !state.config?.memoryV2?.evolution?.crossScopeEnabled
       && !await askForConfirmation('允许逐条审核后的通用经验跨会话使用？此开关不会自动批准任何条目。')) return;
+    if (!request.valid()) return;
     button.disabled = true;
-    try { await patchMemoryV2({ evolution: patch }); feedback('P3 设置已保存'); await refresh(); }
-    catch (error) { feedback(`P3 设置未保存：${error.message}`); }
+    try { await patchMemoryV2({ evolution: patch }); if (request.valid()) { feedback('P3 设置已保存'); await refresh(); } }
+    catch (error) { if (request.valid()) feedback(`P3 设置未保存：${error.message}`); }
     finally { button.disabled = false; }
   });
   panel.querySelector('[data-evolution-template]').addEventListener('click', () => {
@@ -319,8 +323,8 @@ function bindEvolutionPanel(panel, { identity, visible, refresh, feedback }) {
       const accepted = request.valid() && await askForConfirmation('确认删除来源及其历史成长、流程和发布内容？已送达内容、磁盘残留及旧备份需另行清理。');
       if (accepted && request.valid()) await request.post('forget/commit', { planId: plan.id, confirm: true });
       else await request.post('forget/cancel', { planId: plan.id, confirm: true });
-      await refresh();
-    } catch (error) { feedback(`删除尚未确认完成：${error.message}`); await refresh(); }
+      if (request.valid()) await refresh();
+    } catch (error) { if (request.valid()) { feedback(`删除尚未确认完成：${error.message}`); await refresh(); } }
   });
   records.addEventListener('click', async event => {
     const button = event.target.closest('[data-evolution-action]'); if (!button) return;
@@ -354,8 +358,8 @@ function bindEvolutionPanel(panel, { identity, visible, refresh, feedback }) {
       button.disabled = true;
       if (operation) await operate(request, operation, input);
       else await request.post(`forget/${action === 'forget-commit' ? 'commit' : 'cancel'}`, { planId: button.dataset.plan, confirm: true });
-      feedback('P3 操作已完成'); await refresh();
-    } catch (error) { feedback(`P3 操作未确认完成：${error.message}`); await refresh(); }
+      if (request.valid()) { feedback('P3 操作已完成'); await refresh(); }
+    } catch (error) { if (request.valid()) { feedback(`P3 操作未确认完成：${error.message}`); await refresh(); } }
     finally { button.disabled = false; }
   });
   return { status, load };

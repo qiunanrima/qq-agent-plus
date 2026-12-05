@@ -40,7 +40,11 @@ async function withConsole(t, seedConfig = () => {}) {
   seedConfig(cfg);
   updateConfig(cfg);
   const app = createApp({ log: () => {} });
-  t.after(async () => { await app.stop(); fs.rmSync(root, { recursive: true, force: true }); });
+  t.after(async () => {
+    await app.stop();
+    // Windows may briefly retain directory handles after the app has stopped.
+    fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  });
   await app.start();
   const request = async (route, { method = 'GET', body } = {}) => {
     const response = await fetch(`http://127.0.0.1:${port}${route}`, {

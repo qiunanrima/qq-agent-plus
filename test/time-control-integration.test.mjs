@@ -14,7 +14,7 @@ const { withTimeScope, watchTimeWindow } = await import('../src/core/time-gate.j
 const { testModelChat } = await import('../src/core/providers.js');
 const { detectModelVision } = await import('../src/llm/vision-scan.js');
 const { deepSeekSearch, customSearch } = await import('../src/llm/web-search.js');
-after(() => fs.rmSync(root, { recursive: true, force: true }));
+after(() => fs.promises.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
 
 function fixture(t, mode = 'legacy') {
   const cfg = structuredClone(DEFAULT_CONFIG);
@@ -59,6 +59,30 @@ function fixture(t, mode = 'legacy') {
   });
   return { cfg, app, receive, calls: () => calls, bodies };
 }
+
+test('app.stop waits for pending session writes before completing shutdown', async (t) => {
+  setRuntimeConfig(structuredClone(DEFAULT_CONFIG));
+  const app = createApp({ log: () => {} });
+  const entered = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  let stopping;
+  let settled = false;
+  t.after(() => stopping ?? app.stop());
+  app.sessions.drain = async () => { entered.resolve(); await release.promise; };
+  stopping = app.stop().then(() => { settled = true; });
+  try {
+    const first = await Promise.race([
+      entered.promise.then(() => 'draining'),
+      stopping.then(() => 'stopped')
+    ]);
+    assert.equal(first, 'draining', 'shutdown must reach and await the session writer');
+    assert.equal(settled, false);
+  } finally {
+    release.resolve();
+    await stopping;
+  }
+  assert.equal(settled, true);
+});
 
 test('private poke uses the sender for attribution and drops outgoing echoes', async (t) => {
   const { app } = fixture(t);

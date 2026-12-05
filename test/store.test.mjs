@@ -10,7 +10,10 @@ describe('ChatStore', () => {
   function fixture(t, cap = 0, opts = {}) {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qq-store-'));
     const store = new ChatStore(cap, { dataDir: dir, ...opts });
-    t.after(() => { store.close(); fs.rmSync(dir, { recursive: true, force: true }); });
+    t.after(async () => {
+      store.close();
+      await fs.promises.rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    });
     return { store, dir };
   }
   function append(store, mid, text = 'message') {
@@ -224,7 +227,7 @@ describe('ChatStore', () => {
 
   it('persists leases and recovers an interrupted unsent run after reopening', (t) => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qq-store-reopen-'));
-    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    t.after(() => fs.promises.rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
     let store = new ChatStore(0, { dataDir: dir });
     append(store, 1);
     store.claimUnread('group:1');
@@ -250,7 +253,7 @@ describe('ChatStore', () => {
 
   it('imports a legacy JSON once, preserving the original archive', (t) => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qq-store-import-'));
-    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    t.after(() => fs.promises.rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
     fs.mkdirSync(path.join(dir, 'messages'));
     const file = path.join(dir, 'messages/group_1.json');
     fs.writeFileSync(file, JSON.stringify({ chatKey: 'group:1', messages: [
@@ -307,8 +310,11 @@ describe('ChatStore', () => {
 
   it('restores active threads after reopening and expires them by deadline', (t) => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qq-thread-reopen-'));
-    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
     let store = new ChatStore(0, { dataDir: dir });
+    t.after(async () => {
+      store.close();
+      await fs.promises.rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    });
     const thread = store.upsertConversationThread('group:1', {
       participantIds: ['42'],
       continuationWindowMs: 60000,
@@ -319,7 +325,6 @@ describe('ChatStore', () => {
     store = new ChatStore(0, { dataDir: dir });
     assert.equal(store.getConversationThread('group:1').threadId, thread.threadId);
     assert.equal(store.getConversationThread('group:1', thread.expiresAt + 1), null);
-    store.close();
   });
 
   it('applies lifecycle idle deadlines, hard rollover and one-shot resume state', (t) => {
@@ -440,7 +445,7 @@ describe('ChatStore', () => {
 
   it('restores lifecycle provider turns after reopening', (t) => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qq-lifecycle-reopen-'));
-    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    t.after(() => fs.promises.rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
     let store = new ChatStore(0, { dataDir: dir });
     const thread = store.updateLifecycleThread('group:1', {
       disposition: 'active',
@@ -470,7 +475,7 @@ describe('ChatStore', () => {
 
   it('adds lifecycle columns to databases created by the threaded pilot', (t) => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qq-thread-migrate-'));
-    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    t.after(() => fs.promises.rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
     const filename = path.join(dir, 'messages.sqlite');
     const old = new DatabaseSync(filename);
     old.exec(`

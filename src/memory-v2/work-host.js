@@ -70,6 +70,11 @@ export class MemoryV2WorkHost extends MemoryV2Work {
     this.requestApproval = adapters.requestApproval || requestCliApproval;
     this.pendingApprovals = new Map();
   }
+  initialize() {
+    super.initialize();
+    // No ordinary read from the previous host can still finish after startup.
+    this.tx(() => this.triggers.recoverMailSummaryRules());
+  }
   status() {
     const initialized = this.exists();
     return { ...this.settings(), active: this.active, initialized,
@@ -123,6 +128,38 @@ export class MemoryV2WorkHost extends MemoryV2Work {
       fires.push(...this.triggers.topic(ctx, { sourceId: route.sourceId, topic, entered: true, quoted: false }));
     }
     return fires;
+  }
+  mailSummaryRules(turn, args) {
+    turn.guard();
+    const ctx = turn.ctx, scope = this.assert(ctx), generation = this.generation;
+    const task = { owner_id: ctx.actorId, delivery_scope: ctx.scopeId };
+    const key = `mail-summary:${id()}`;
+    // Ordinary reads use the same validation, final resource authorization and
+    // receipt settlement as executor steps. A rule never grants a permission.
+    const { finalArgs, spec } = this.tx(() => {
+      this.resolve(ctx, task, { key, tool: 'mail.read', args });
+      const finalArgs = this.triggers.applyToolRules(ctx, 'mail.read', key, args);
+      return { finalArgs, spec: this.resolve(ctx, task, { key, tool: 'mail.read', args: finalArgs }) };
+    });
+    const guard = () => {
+      turn.guard();
+      const current = this.assert(ctx);
+      if (this.generation !== generation || current.epoch !== scope.epoch) fail('STALE_EPOCH');
+      if (sync(this.canRun({ context: ctx, task })) !== true) fail('DENIED');
+      if (digest(this.resolve(ctx, task, { key, tool: 'mail.read', args: finalArgs })) !== digest(spec)) fail('APPROVAL_MISMATCH');
+    };
+    return { args: finalArgs, guard, fail: () => this.tx(() => this.triggers.failMailSummaryRules(ctx, key)), settle: () => {
+      guard();
+      this.tx(() => this.triggers.settleToolRules(ctx, 'mail.read', key, id()));
+    } };
+  }
+  observeEvent(ctx, input) {
+    object(input, ['eventId']);
+    // Management clients provide only a stable ID. The adapter supplies and
+    // verifies every event field; fires and runs are committed before returning.
+    return { fires: this.triggers.event(ctx, input.eventId).map(fire => ({
+      fireId: fire.fire_id, runId: fire.run_id, status: fire.status
+    })) };
   }
   async approve(ctx, input) {
     object(input, ['runId', 'stepKey', 'fingerprint', 'timeoutMs']);
@@ -251,6 +288,7 @@ export class MemoryV2WorkHost extends MemoryV2Work {
       case 'task.reconcile': object(input, ['stepId', 'outcome', 'receipt']); return this.reconcileStep(ctx, input);
       case 'prospective.create': return this.triggers.create(ctx, input);
       case 'prospective.status': object(input, ['pmId', 'expectedRevision', 'status']); return this.triggers.setStatus(ctx, input);
+      case 'event.observe': return this.observeEvent(ctx, input);
       default: fail('INVALID_INPUT');
     }
   }

@@ -32,7 +32,7 @@ test('换人设打时间戳', async (t) => {
   const app = createApp({ log: () => {} });
   t.after(async () => {
     await app.stop();
-    fs.rmSync(root, { recursive: true, force: true });
+    await fs.promises.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   });
   await app.start();
   const request = async (route, { method = 'GET', body } = {}) => {

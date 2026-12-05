@@ -83,6 +83,7 @@ export class WorkTriggers {
     if (input.projectId) this.work.projects.get(ctx, input.projectId);
     if (input.triggerType === 'state') this.work.projects.get(ctx, spec.projectId);
     if (input.triggerType === 'event') {
+      if (typeof this.work.resolveEvent !== 'function') fail('EVENT_ADAPTER_UNAVAILABLE');
       this.work.owner(ctx, ctx.actorId, `event-source:${spec.source}`);
       this.work.permission(ctx, { ownerId: ctx.actorId, destination, resource: `event-source:${spec.source}`, action: 'event.subscribe', risk: 'L0', args: spec });
     }
@@ -129,9 +130,17 @@ export class WorkTriggers {
       return this.get(ctx, pmId);
     });
   }
+  assertModule(pm) {
+    // Disabling soft triggers must not cancel a deterministic reminder already
+    // committed to the existing scheduler. Never exempt model/tool dispatches.
+    if (pm.trigger_type === 'time' && pm.action_mode === 'hint' && this.db.prepare(
+      'SELECT 1 FROM work_tasks WHERE task_id=? AND scheduler_id IS NOT NULL AND schedule_spec IS NOT NULL'
+    ).get(pm.task_id)) return;
+    this.work.feature('triggers');
+  }
   eligible(ctx, pm) {
     this.work.assert(ctx);
-    this.work.feature('triggers');
+    this.assertModule(pm);
     if (pm.status !== 'active') return false;
     if (pm.expires_at !== null && pm.expires_at <= this.work.now()) {
       this.db.prepare("UPDATE work_prospectives SET status='expired' WHERE pm_id=?").run(pm.pm_id);
@@ -174,17 +183,37 @@ export class WorkTriggers {
       return fire ? [fire] : [];
     });
   }
-  event(ctx, eventId) {
-    this.work.assert(ctx);
-    if (!this.work.resolveEvent) fail('EVENT_ADAPTER_UNAVAILABLE');
+  trustedEvent(ctx, eventId) {
+    if (typeof this.work.resolveEvent !== 'function') fail('EVENT_ADAPTER_UNAVAILABLE');
     const event = sync(this.work.resolveEvent({ context: ctx, eventId: identifier(eventId) }));
     if (!event || event.verified !== true || event.ownerId !== ctx.actorId || event.scopeId !== ctx.scopeId
       || event.botId !== ctx.botId || event.id !== eventId) fail('UNVERIFIED_EVENT');
+    if (event.expiresAt !== undefined && integer(event.expiresAt) <= this.work.now()) fail('EVENT_EXPIRED');
+    return event;
+  }
+  eventPermission(ctx, pm) {
+    const spec = parsed(pm.trigger_spec), resource = `event-source:${spec.source}`;
+    this.work.owner(ctx, ctx.actorId, resource);
+    for (const action of ['event.subscribe', 'event.read']) {
+      this.work.permission(ctx, { ownerId: ctx.actorId, destination: pm.disclosure_scope,
+        resource, action, risk: 'L0', args: spec });
+      this.work.permission(ctx, { ownerId: ctx.actorId, destination: pm.disclosure_scope,
+        resource, action, risk: 'L0', args: spec, phase: 'delivery' });
+    }
+  }
+  matchesEvent(pm, event) {
+    const spec = parsed(pm.trigger_spec);
+    return event.source === spec.source && event.eventType === spec.eventType
+      && (!spec.field || event.fields?.[spec.field] === spec.value);
+  }
+  event(ctx, eventId) {
+    this.work.assert(ctx);
+    this.work.feature('triggers');
+    const event = this.trustedEvent(ctx, eventId);
     return this.candidates(ctx, 'event').flatMap(pm => {
-      const spec = parsed(pm.trigger_spec);
-      if (event.source !== spec.source || event.eventType !== spec.eventType || spec.field && event.fields?.[spec.field] !== spec.value) return [];
-      this.work.owner(ctx, event.ownerId, `event-source:${spec.source}`);
-      this.work.permission(ctx, { ownerId: event.ownerId, destination: pm.disclosure_scope, resource: `event-source:${spec.source}`, action: 'event.read', risk: 'L0', args: {} });
+      if (!this.matchesEvent(pm, event)) return [];
+      if (pm.expires_at !== null && pm.expires_at <= this.work.now()) { this.eligible(ctx, pm); return []; }
+      this.eventPermission(ctx, pm);
       const fire = this.fire(ctx, pm.pm_id, digest(['event', event.source, event.id]), event.id);
       return fire ? [fire] : [];
     });
@@ -207,6 +236,18 @@ export class WorkTriggers {
     }
     return fires;
   }
+  applyToolRules(ctx, tool, occurrenceKey, args) {
+    const definition = this.work.definition(tool);
+    let normalized = sync(definition.validate(structuredClone(args)));
+    const rules = this.toolRules(ctx, tool, occurrenceKey, normalized);
+    if (rules.length) {
+      if (typeof definition.validateRule !== 'function' || typeof definition.applyRules !== 'function') fail('RULE_ADAPTER_UNAVAILABLE');
+      const checked = rules.map(entry => sync(definition.validateRule(structuredClone(entry.rule))));
+      normalized = sync(definition.validate(sync(definition.applyRules(structuredClone(normalized), checked))));
+    }
+    json(normalized);
+    return normalized;
+  }
   toolRules(ctx, tool, occurrenceKey, args = null) {
     this.work.assert(ctx);
     if (sync(this.work.features()).triggersEnabled === false) return [];
@@ -224,10 +265,33 @@ export class WorkTriggers {
     });
   }
   settleToolRules(ctx, tool, occurrenceKey, receiptId) {
+    this.work.assert(ctx);
     for (const pm of this.candidates(ctx, 'tool')) {
       if (parsed(pm.trigger_spec).tool !== tool) continue;
       const fire = this.db.prepare("SELECT * FROM work_fires WHERE pm_id=? AND occurrence_key=? AND status='pending'").get(pm.pm_id, digest(['tool', occurrenceKey]));
       if (fire && pm.action_mode === 'rule') this.settle(pm, fire, receiptId);
+    }
+  }
+  failMailSummaryRules(ctx, occurrenceKey) {
+    // Internal L0 cleanup must also work after a permission/epoch/disable fence.
+    // The random ordinary-read key cannot release another concurrent read.
+    this.db.prepare(`UPDATE work_fires SET status='failed' WHERE occurrence_key=? AND status='pending'
+      AND run_id IS NULL AND event_id IS NULL AND pm_id IN (
+        SELECT pm_id FROM work_prospectives WHERE scope_id=? AND owner_id=? AND trigger_type='tool'
+        AND action_mode='rule' AND json_extract(trigger_spec,'$.tool')='mail.read')`)
+      .run(digest(['tool', occurrenceKey]), ctx.scopeId, ctx.actorId);
+  }
+  recoverMailSummaryRules() {
+    // Tool-rule fires for executor steps also have a NULL run_id. prepareStep
+    // commits each fire and its step atomically, so preserve every matching key,
+    // regardless of step/run status (especially an unknown external outcome).
+    const executorKeys = new Set(this.db.prepare("SELECT run_id,step_key FROM work_steps WHERE tool='mail.read'").all()
+      .map(step => digest(['tool', `${step.run_id}:${step.step_key}`])));
+    const pending = this.db.prepare(`SELECT f.fire_id,f.occurrence_key FROM work_fires f
+      JOIN work_prospectives p USING(pm_id) WHERE f.status='pending' AND f.run_id IS NULL AND f.event_id IS NULL
+      AND p.trigger_type='tool' AND p.action_mode='rule' AND json_extract(p.trigger_spec,'$.tool')='mail.read'`).all();
+    for (const fire of pending) {
+      if (!executorKeys.has(fire.occurrence_key)) this.db.prepare("UPDATE work_fires SET status='failed' WHERE fire_id=? AND status='pending'").run(fire.fire_id);
     }
   }
   settle(pm, fire, receiptId) {
@@ -240,10 +304,15 @@ export class WorkTriggers {
   settleRun(ctx, runId, receiptId) {
     for (const fire of this.db.prepare("SELECT * FROM work_fires WHERE run_id=? AND status='pending'").all(runId)) this.settle(this.get(ctx, fire.pm_id), fire, receiptId);
   }
-  assertTask(ctx, taskId) {
+  assertTask(ctx, taskId, runId = null) {
     const pm = this.db.prepare('SELECT * FROM work_prospectives WHERE task_id=?').get(taskId);
     if (!pm) return;
-    this.work.feature('triggers');
+    this.assertModule(pm);
     if (pm.status !== 'active' || pm.expires_at !== null && pm.expires_at <= this.work.now()) fail('CANCELED');
+    if (pm.trigger_type === 'event') {
+      this.eventPermission(ctx, pm);
+      const fire = runId && this.db.prepare('SELECT event_id FROM work_fires WHERE pm_id=? AND run_id=?').get(pm.pm_id, runId);
+      if (fire && !this.matchesEvent(pm, this.trustedEvent(ctx, fire.event_id))) fail('UNVERIFIED_EVENT');
+    }
   }
 }

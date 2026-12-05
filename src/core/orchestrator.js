@@ -1106,15 +1106,20 @@ export class Orchestrator {
     return task;
   }
 
-  async temporaryReply({ content, identity }) {
+  async temporaryReply({ content, identity, signal, guard = () => {} }) {
     const kind = String(identity?.kind || '');
     const peerId = String(identity?.peerId || '');
     const actorId = String(identity?.actorId || '');
     const botId = String(this.onebot.selfId || '');
     const chatKey = `${kind}:${peerId}`;
-    if (!['private', 'group'].includes(kind) || !peerId || !actorId
-      || (kind === 'private' && peerId !== actorId) || !botId || !canRun(chatKey)
-      || this.paused || this.aborted) throw new Error('TEMPORARY_CHAT_UNAVAILABLE');
+    const assertCurrent = () => {
+      guard();
+      if (!['private', 'group'].includes(kind) || !peerId || !actorId
+        || (kind === 'private' && peerId !== actorId) || !botId || botId !== String(identity?.botId || '')
+        || botId !== String(this.onebot.selfId || '') || !canRun(chatKey)
+        || this.paused || this.aborted || signal?.aborted) throw new Error('TEMPORARY_CHAT_UNAVAILABLE');
+    };
+    assertCurrent();
     const input = String(content || '').trim().slice(0, 12000);
     if (!input) throw new Error('TEMPORARY_CHAT_UNAVAILABLE');
     const cfg = getConfig();
@@ -1127,8 +1132,9 @@ export class Orchestrator {
         { role: 'user', content: `【本轮临时消息；不保存为记忆、不引用持久化历史】\n${input}` }
       ],
       tools: [], toolChoice: 'none', cacheKey: '', privateContext: true,
-      purpose: 'chat', usageTracked: true, maxTokens: 1200
+      purpose: 'chat', usageTracked: true, maxTokens: 1200, signal
     });
+    assertCurrent();
     const answer = typeof response?.message?.content === 'string' ? response.message.content.trim() : '';
     return answer.slice(0, 4000) || '我这轮没能组织好回答，可以再问一次。';
   }
