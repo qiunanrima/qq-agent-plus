@@ -16,11 +16,11 @@ export class MemoryV2Work {
     authorize = () => false, verifyOwner = () => false, tools = {}, complete = null,
     resolveResource = null, resolveEvent = null, verifyDelivery = () => false,
     budget = null, budgetBucket = () => null, deletionJournal = null, journalDir = null,
-    releaseSlot = () => {}, canRun = () => true, features = () => ({}), maxRunMs = () => 120000,
+    releaseSlot = () => {}, recordOperation = () => {}, canRun = () => true, features = () => ({}), maxRunMs = () => 120000,
     now = store?.now || Date.now } = {}) {
     if (!store?.db || typeof enabled !== 'function') fail('ADAPTER_REQUIRED');
     Object.assign(this, { store, db: store.db, enabled, scheduler, effects, sender, authorize, verifyOwner,
-      complete, resolveResource, resolveEvent, verifyDelivery, budget, budgetBucket, journalDir, releaseSlot, canRun, features, maxRunMs, now });
+      complete, resolveResource, resolveEvent, verifyDelivery, budget, budgetBucket, journalDir, releaseSlot, recordOperation, canRun, features, maxRunMs, now });
     this.tools = new Map(Object.entries(tools));
     this.journal = deletionJournal; this.ownsJournal = false;
     this.ready = false; this.active = false; this.generation = 0; this.controller = null; this.stopped = false;

@@ -47,12 +47,14 @@ export class MemoryV2WorkHost extends MemoryV2Work {
       enabled: () => memory.active && !memory.stopped && memory.config().memoryV2?.enabled === true && settings().enabled,
       features: settings, maxRunMs: () => settings().maxRunMs,
       budget: memory.resources?.ledger,
+      recordOperation: tier => memory.resources?.operation(tier),
       budgetBucket: ({ tier }) => ({ ...resourceBucket(descriptor()), tokens: tier === 'executor' ? 16000 : 2000,
         cap: normalizeMaintenanceConfig(memory.config().memoryV2?.maintenance).dailyCaps[tier] }),
       complete: complete ? async request => {
         const result = await complete(request);
+        const usage = result.usage?.input !== undefined ? result.usage : providerUsage(result);
         return { message: result.message || result.choices?.[0]?.message,
-          usage: result.usage?.input !== undefined ? result.usage : providerUsage(result) };
+          usage: usage ? { ...usage, ...resourceBucket({ ...descriptor(), ...result }) } : null };
       } : null,
       authorize: adapters.authorize || memory.authorize,
       verifyOwner: adapters.verifyOwner || (({ context, ownerId }) => ownerId === context.actorId
@@ -74,6 +76,12 @@ export class MemoryV2WorkHost extends MemoryV2Work {
       schemaVersion: initialized ? this.db.prepare('SELECT version FROM work_meta').get().version : null,
       pending: initialized ? this.db.prepare("SELECT count(*) AS n FROM work_runs WHERE status='pending'").get().n : 0,
       needsReconcile: initialized ? this.db.prepare("SELECT count(*) AS n FROM work_steps WHERE status='needs_reconcile'").get().n : 0 };
+  }
+  actors(scopeId) {
+    if (!this.exists()) return [];
+    return this.db.prepare(`SELECT caller_id AS actor_id FROM work_tasks WHERE scope_id=?
+      UNION SELECT owner_id FROM work_projects WHERE scope_id=? UNION SELECT owner_id FROM work_prospectives WHERE scope_id=?`)
+      .all(scopeId, scopeId, scopeId).map(row => row.actor_id);
   }
   dispatchTurn(turn, args) {
     turn.guard();

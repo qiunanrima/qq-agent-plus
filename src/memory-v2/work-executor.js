@@ -1,11 +1,11 @@
-import { digest, fail, id, json, object, parsed, receipt, sync, text } from './work-common.js';
+import { digest, fail, id, identifier, json, object, parsed, receipt, sync, text } from './work-common.js';
 
 const codeOf = error => /^[A-Z_]+$/u.test(error?.code || '') ? error.code : 'EXECUTION_FAILED';
 const usageOf = usage => {
-  object(usage, ['input', 'cached', 'output', 'embeddings']);
+  object(usage, ['input', 'cached', 'output', 'embeddings', 'provider', 'model']);
   const result = { input: usage.input, cached: usage.cached || 0, output: usage.output, embeddings: usage.embeddings || 0 };
   if (Object.values(result).some(value => !Number.isSafeInteger(value) || value < 0) || result.cached > result.input) fail('INVALID_USAGE');
-  return result;
+  return { ...result, ...Object.fromEntries(['provider', 'model'].filter(name => usage[name] !== undefined).map(name => [name, identifier(usage[name])])) };
 };
 function abortable(promise, signal) {
   if (!signal) return promise;
@@ -75,6 +75,7 @@ export class WorkExecutor {
       }
       const beforeCall = () => this.guardStep(ctx, claimed, step);
       const task = beforeCall();
+      if (tool.deterministic) sync(this.work.recordOperation('direct'));
       invoked = true;
       const pending = Promise.resolve(tool.execute({ args: structuredClone(spec.args), context: ctx, ownerId: task.owner_id,
         destination: task.delivery_scope, idemKey: step.idem_key, beforeCall, signal: claimed.signal }));
@@ -118,9 +119,12 @@ export class WorkExecutor {
   async isolated(ctx, claimed, task) {
     if (typeof this.work.complete !== 'function') fail('EXECUTOR_UNAVAILABLE');
     const payload = parsed(task.payload), allowed = new Set(payload.allowedTools);
+    const aliases = new Map([...allowed].map(name => [name, /^[a-z0-9_-]{1,64}$/iu.test(name) ? name : `work_${digest(name).slice(0, 24)}`]));
+    if (new Set(aliases.values()).size !== aliases.size) fail('INVALID_INPUT');
+    const names = new Map([...aliases].map(([name, alias]) => [alias, name]));
     const tools = [...allowed].map(name => {
       const definition = this.work.definition(name);
-      return { type: 'function', function: { name, description: text(definition.description || name, 1000),
+      return { type: 'function', function: { name: aliases.get(name), description: text(definition.description || name, 1000),
         parameters: definition.parameters || { type: 'object', properties: {}, additionalProperties: false } } };
     });
     const messages = [
@@ -143,12 +147,14 @@ export class WorkExecutor {
         calls = message.tool_calls || [];
         if (!Array.isArray(calls) || calls.length > 4) fail('INVALID_MODEL_RESULT');
         calls = calls.map((call, index) => {
-          const name = call.function?.name;
+          const name = names.get(call.function?.name) || call.function?.name;
           if (!allowed.has(name)) fail('TOOL_UNAVAILABLE');
           let args;
           try { args = JSON.parse(call.function.arguments); } catch { fail('INVALID_INPUT'); }
           const normalized = this.work.validateSteps([{ key: `isolated:${turn}:${index}`, tool: name, args }], 'direct')[0];
-          return { id: `work:${turn}:${index}`, type: 'function', function: { name, arguments: json(normalized.args) } };
+          // Keep arguments structured at rest. Double-encoded JSON would make
+          // ordinary business keys look like credential-bearing free text.
+          return { id: `work:${turn}:${index}`, type: 'function', function: { name, arguments: normalized.args } };
         });
         this.work.tx(() => {
           this.work.lease(ctx, claimed);
@@ -156,17 +162,20 @@ export class WorkExecutor {
         });
       }
       if (!calls.length) return; // Model prose never becomes a success receipt.
-      messages.push({ role: 'assistant', content: null, tool_calls: calls });
+      messages.push({ role: 'assistant', content: null,
+        tool_calls: calls.map(call => ({ ...call, function: { name: aliases.get(call.function.name),
+          arguments: typeof call.function.arguments === 'string' ? call.function.arguments : json(call.function.arguments) } })) });
       for (let index = 0; index < calls.length; index++) {
         const call = calls[index], name = call.function?.name;
         if (!allowed.has(name)) fail('TOOL_UNAVAILABLE');
         let args;
-        try { args = JSON.parse(call.function.arguments); } catch { fail('INVALID_INPUT'); }
+        try { args = typeof call.function.arguments === 'string' ? JSON.parse(call.function.arguments) : call.function.arguments; }
+        catch { fail('INVALID_INPUT'); }
         // A stable ordinal is scoped to this instance, not provider call IDs.
         const key = `isolated:${turn}:${index}`;
         const result = await this.execute(ctx, claimed, { key, tool: name, args }, { includeData: true });
         if (!result) return;
-        messages.push({ role: 'tool', tool_call_id: call.id || id(), name, content: json({ kind: 'untrusted_tool_data', ...result }, 32000) });
+        messages.push({ role: 'tool', tool_call_id: call.id || id(), name: aliases.get(name), content: json({ kind: 'untrusted_tool_data', ...result }, 32000) });
       }
     }
     fail('EXECUTOR_LIMIT');

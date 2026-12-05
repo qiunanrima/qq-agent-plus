@@ -223,7 +223,8 @@ test('isolated worker loads only delegated tools and fresh context; receipt summ
   const task = direct(f, [], { mode: 'isolated', allowedTools: ['mail.read'], objective: 'Analyze synthetic files', slotId: 'TASK_SLOT' });
   const result = await f.work.run(f.ctx, f.runOf(task.task_id).run_id);
   assert.equal(result.status, 'completed'); assert.equal(f.modelCalls.length, 2);
-  assert.deepEqual(f.modelCalls[0].tools.map(tool => tool.function.name), ['mail.read']);
+  assert.deepEqual(f.modelCalls[0].tools.map(tool => tool.function.description), ['Read synthetic mail']);
+  assert.ok(f.modelCalls[0].tools.every(tool => /^[a-z0-9_-]{1,64}$/iu.test(tool.function.name)));
   assert.equal(f.modelCalls[0].cacheKey, ''); assert.equal(f.modelCalls[0].privateContext, true);
   assert.ok(!JSON.stringify(f.modelCalls).includes('RAW_MAIL_INJECTION'));
   assert.ok(!JSON.stringify(result).includes('All done')); assert.ok(result.summary.length <= 400);
