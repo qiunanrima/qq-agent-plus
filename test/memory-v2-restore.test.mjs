@@ -56,7 +56,14 @@ test('actual v2 snapshots taken before and after ingestion cannot resurrect a la
     const other = live.context({...identity,actorId:'V',peerId:'V'});
     const retained = live.recordEvent(other,{...event,content:'independent fixture'});
     live.reviseMemory(other,{sourceId:retained.event_id,factKey:'pref',content:'independent fixture'});
+    const job = live.enqueue(ctx,{batchKey:'extract',sourceIds:[source.event_id],payload:{text:event.content}});
+    const snapshot = live.saveSnapshot(ctx,{ticket:live.ticket(ctx),sourceIds:[memory.memory_id],content:event.content});
     await live.backup(after);
+    // Both caches expire before the user asks to forget. Their ids are unknown
+    // to the live deletion planner but still present in the older backup.
+    live.db.prepare('DELETE FROM async_jobs WHERE job_id=?').run(job.job_id);
+    live.db.prepare('DELETE FROM compiled_snapshots WHERE snapshot_id=?').run(snapshot);
+    live.db.prepare('DELETE FROM memory_lineage WHERE child_id IN (?,?)').run(job.job_id,snapshot);
     live.commitForget(ctx,live.planForget(ctx,memory.memory_id));
   } finally { live.close(); }
   for (const filename of [before,after]) {
@@ -67,6 +74,8 @@ test('actual v2 snapshots taken before and after ingestion cannot resurrect a la
       assert.throws(() => restored.recordEvent(ctx,event),{code:'DELETED_SOURCE'});
       assert.equal(restored.db.prepare('SELECT count(*) n FROM raw_events WHERE scope_id=?').get(ctx.scopeId).n,0);
       if (filename === after) {
+        assert.equal(restored.db.prepare('SELECT count(*) n FROM async_jobs').get().n,0);
+        assert.equal(restored.db.prepare('SELECT count(*) n FROM compiled_snapshots').get().n,0);
         const other = restored.context({...identity,actorId:'V',peerId:'V'});
         assert.equal(restored.retrieve(other,{factKey:'pref'})[0].content,'independent fixture');
       }

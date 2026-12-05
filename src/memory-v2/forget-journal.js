@@ -58,9 +58,14 @@ export class ForgetJournal {
   replayInto(db,apply) {
     db.exec('BEGIN IMMEDIATE');
     try {
-      for (const row of this.db.prepare('SELECT scope,kind,target FROM deletions ORDER BY seq').iterate()) {
+      db.exec('CREATE TABLE IF NOT EXISTS deletion_replay_cursor(identity TEXT PRIMARY KEY, seq INTEGER NOT NULL)');
+      const cursor = db.prepare('SELECT seq FROM deletion_replay_cursor WHERE identity=?').get(this.id)?.seq ?? 0;
+      const high = this.db.prepare('SELECT COALESCE(MAX(seq),0) AS seq FROM deletions').get().seq;
+      if (high < cursor) throw new Error('Deletion journal predates database checkpoint');
+      for (const row of this.db.prepare('SELECT scope,kind,target FROM deletions WHERE seq>? AND seq<=? ORDER BY seq').iterate(cursor,high)) {
         if (apply(db,row) !== true) throw new Error('Deletion replay not confirmed');
       }
+      db.prepare('INSERT INTO deletion_replay_cursor VALUES(?,?) ON CONFLICT(identity) DO UPDATE SET seq=excluded.seq').run(this.id,high);
       db.exec('COMMIT');
     } catch (e) { db.exec('ROLLBACK'); throw e; }
   }

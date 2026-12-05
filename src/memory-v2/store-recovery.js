@@ -27,7 +27,25 @@ const tables = {
   job:['async_jobs','job_id','scope_id'], reminder:['reminder_links','link_id','scope_id']
 };
 
-export function replayDeletion(db, { scope, kind, target }) {
+export function replayDeletion(db, root) {
+  const pending = [root];
+  const seen = new Set();
+  while (pending.length) {
+    const row = pending.pop();
+    const key = JSON.stringify([row.scope,row.kind,row.target]);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    // A historical snapshot can contain a derived job or cache that had already
+    // expired on the live database when the delete was requested.
+    for (const edge of db.prepare('SELECT child_type,child_id FROM memory_lineage WHERE parent_type=? AND parent_id=?').all(row.kind,row.target)) {
+      pending.push({scope:row.scope,kind:edge.child_type,target:edge.child_id});
+    }
+    if (!erase(db,row)) return false;
+  }
+  return true;
+}
+
+function erase(db, { scope, kind, target }) {
   if (!Object.hasOwn(tables,kind) && kind !== 'platform_event') return false;
   const info = db.prepare('SELECT cache_epoch FROM scopes WHERE scope_id=?').get(scope);
   if (!info) {
