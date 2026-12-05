@@ -4,9 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { after, beforeEach, test } from 'node:test';
 
-const temp = path.join(process.env.LOCALAPPDATA || os.tmpdir(), 'Temp', 'opencode');
-fs.mkdirSync(temp, { recursive: true });
-const root = fs.mkdtempSync(path.join(temp, 'memory-v2-work-host-'));
+const root = fs.mkdtempSync(path.join(os.tmpdir(), 'memory-v2-work-host-'));
 process.env.QQ_AGENT_DATA_DIR = root;
 process.env.QQ_AGENT_SKIP_NETWORK_PROBES = '1';
 const { MemoryV2 } = await import('../src/memory-v2/index.js');

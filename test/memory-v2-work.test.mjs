@@ -4,9 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { after, beforeEach, test } from 'node:test';
 
-const temp = path.join(process.env.LOCALAPPDATA || os.tmpdir(), 'Temp', 'opencode');
-fs.mkdirSync(temp, { recursive: true });
-const root = fs.mkdtempSync(path.join(temp, 'memory-v2-work-'));
+const root = fs.mkdtempSync(path.join(os.tmpdir(), 'memory-v2-work-'));
 process.env.QQ_AGENT_DATA_DIR = root;
 process.env.QQ_AGENT_SKIP_NETWORK_PROBES = '1';
 const { MemoryV2Store } = await import('../src/memory-v2/store.js');
@@ -521,22 +519,90 @@ test('canceling an external write immediately exposes its step for reconciliatio
   assert.doesNotMatch(JSON.stringify(f.store.db.prepare('SELECT * FROM work_runs').all()), /LATE_CANCELED_BODY/);
 });
 
-test('not-sent scheduler reconciliation recovers a failed rearm projection across restart', async t => {
-  const f = fixture(t), task = direct(f, [{ key: 'hint', tool: 'work.notify', args: { text: 'Confirmed retry only' } }],
-    { schedule: { at: BASE + 60000, timezone: 'UTC' } });
-  const send = f.sender.sendTextBatch;
-  f.sender.sendTextBatch = async (_key, _parts, options) => { options.beforeSend(); throw new Error('Synthetic unknown delivery'); };
+test('sent and not-sent scheduler decisions recover failed rearm projections across restart', async t => {
+  for (const outcome of ['sent', 'not_sent']) {
+    const f = fixture(t), task = direct(f, [{ key: 'hint', tool: 'work.notify', args: { text: 'Confirmed retry only' } }],
+      { schedule: { at: Date.now() + 60000, timezone: 'UTC' } });
+    const send = f.sender.sendTextBatch;
+    f.sender.sendTextBatch = async (_key, _parts, options) => { options.beforeSend(); throw new Error('Synthetic unknown delivery'); };
+    t.mock.timers.tick(60000);
+    const item = f.scheduler.due()[0]; assert.equal((await f.work.dispatchDue(item, 'B1')).status, 'needs_reconcile');
+    const step = f.store.db.prepare('SELECT * FROM work_steps').get();
+    t.mock.method(f.scheduler, 'rearmReconciledWork', () => { throw new Error('Synthetic scheduler projection failure'); });
+    assert.throws(() => f.work.reconcileStep(f.ctx, { stepId: step.step_id, outcome, receipt: { id: 'verified-remote' } }), /projection failure/);
+    assert.equal(f.runOf(task.task_id).status, 'pending'); assert.equal(item.status, 'failed');
+    f.reboot(); f.sender.sendTextBatch = send;
+    f.work.recoverSchedules('B1');
+    assert.equal(f.scheduler.due().length, 1);
+    assert.equal((await f.work.dispatchDue(f.scheduler.due()[0], 'B1')).status, 'completed');
+    assert.equal(f.sends.length, outcome === 'sent' ? 0 : 1); assert.equal(f.modelCalls.length, 0);
+  }
+});
+
+test('every unresolved step requires its own decision before a scheduled occurrence resumes', async t => {
+  const f = fixture(t), steps = ['first', 'second'].map(key => ({ key, tool: 'work.notify', args: { text: key } }));
+  const task = direct(f, steps, { schedule: { at: BASE + 60000, timezone: 'UTC' } });
   t.mock.timers.tick(60000);
-  const item = f.scheduler.due()[0]; assert.equal((await f.work.dispatchDue(item, 'B1')).status, 'needs_reconcile');
-  const step = f.store.db.prepare('SELECT * FROM work_steps').get();
-  t.mock.method(f.scheduler, 'rearmConfirmedUnsent', () => { throw new Error('Synthetic scheduler projection failure'); });
-  assert.throws(() => f.work.reconcileStep(f.ctx, { stepId: step.step_id, outcome: 'not_sent' }), /projection failure/);
-  assert.equal(f.runOf(task.task_id).status, 'pending'); assert.equal(item.status, 'failed');
-  f.reboot(); f.sender.sendTextBatch = send;
-  f.work.recoverSchedules('B1');
-  assert.equal(f.scheduler.due().length, 1);
+  const item = f.scheduler.due()[0], occurrence = f.scheduler.ensureOccurrenceId(item.id);
+  const run = f.work.enqueueRun(f.ctx, task.task_id, occurrence), claimed = f.work.claim(f.ctx, run.run_id, 'crashed-worker');
+  const pending = [];
+  for (const input of steps) {
+    const step = f.work.prepareStep(f.ctx, claimed, input);
+    f.work.startStep(f.ctx, claimed, step.step_id);
+    f.effects.begin({ kind: 'memory-v2-work', idemKey: step.idem_key });
+    pending.push(step);
+  }
+  t.mock.timers.tick(30001); f.work.recoverRuns(f.ctx); f.scheduler.failDelivery(item.id, 'needs_reconcile');
+  assert.equal(f.work.reconcileStep(f.ctx, { stepId: pending[0].step_id, outcome: 'sent', receipt: { id: 'first-remote' } }).status, 'needs_reconcile');
+  assert.equal(item.status, 'failed'); assert.deepEqual(f.scheduler.due(), []);
+  f.reboot(); f.work.recoverSchedules('B1'); assert.deepEqual(f.scheduler.due(), []);
+  assert.equal(f.work.reconcileStep(f.ctx, { stepId: pending[1].step_id, outcome: 'not_sent' }).status, 'pending');
   assert.equal((await f.work.dispatchDue(f.scheduler.due()[0], 'B1')).status, 'completed');
-  assert.equal(f.sends.length, 1); assert.equal(f.modelCalls.length, 0);
+  assert.deepEqual(f.sends.map(send => send.parts), [['second']]);
+  assert.equal(f.runOf(task.task_id).occurrence_key, occurrence);
+});
+
+test('reconciliation of an expired schedule cannot revive its task or retry an in-flight write', async t => {
+  const f = fixture(t), delayed = Promise.withResolvers();
+  const task = direct(f, [mailStep], { schedule: { at: BASE + 60000, timezone: 'UTC' } });
+  t.mock.timers.tick(60000);
+  const item = f.scheduler.due()[0]; await f.work.dispatchDue(item, 'B1');
+  const step = f.work.list(f.ctx).approvals[0];
+  f.work.approveStep(f.ctx, { runId: step.run_id, stepKey: step.step_key, fingerprint: step.fingerprint, expiresAt: Date.now() + 60000 });
+  f.tools['mail.send'].execute = input => { input.beforeCall(); f.calls.push({ accepted: true }); return delayed.promise; };
+  const running = f.work.dispatchDue(item, 'B1');
+  f.scheduler.markExpired(item.id); f.work.recoverSchedules('B1');
+  assert.equal(f.work.task(f.ctx, task.task_id).status, 'expired');
+  assert.equal(f.work.reconcileStep(f.ctx, { stepId: step.step_id, outcome: 'not_sent' }).status, 'expired');
+  delayed.resolve({ receipt: { id: 'late' } });
+  assert.equal((await running).status, 'expired');
+  f.reboot(); assert.deepEqual(f.scheduler.due(), []);
+  assert.equal(f.work.task(f.ctx, task.task_id).status, 'expired'); assert.equal(f.calls.length, 1);
+});
+
+test('budget settlement failures retain the reservation without retrying accepted writes', async t => {
+  const f = fixture(t); f.tools['mail.send'].deterministic = false;
+  f.tools['mail.send'].execute = async input => {
+    input.beforeCall(); f.calls.push({ accepted: true });
+    return { receipt: { id: 'accounted-later' }, usage: { input: 30, output: 10 } };
+  };
+  const task = direct(f, [mailStep]), runId = f.runOf(task.task_id).run_id;
+  await f.work.run(f.ctx, runId);
+  const step = f.work.list(f.ctx).approvals[0];
+  f.work.approveStep(f.ctx, { runId, stepKey: step.step_key, fingerprint: step.fingerprint, expiresAt: BASE + 60000 });
+  t.mock.method(f.work.budget, 'settle', () => { throw new Error('Synthetic accounting failure'); });
+  assert.equal((await f.work.run(f.ctx, runId)).status, 'completed');
+  assert.equal((await f.work.run(f.ctx, runId)).status, 'completed');
+  assert.equal(f.calls.length, 1); assert.equal(f.work.budget.totals('2026-12-05')[0].reserved, 100);
+});
+
+test('a final authorization mismatch before starting a tool releases its unused reservation', async t => {
+  const f = fixture(t); f.tools['mail.read'].deterministic = false;
+  const task = direct(f), runId = f.runOf(task.task_id).run_id;
+  const reserve = f.work.budget.reserve.bind(f.work.budget);
+  t.mock.method(f.work.budget, 'reserve', input => { const reservation = reserve(input); f.settings.resourceRevision = '2'; return reservation; });
+  assert.equal((await f.work.run(f.ctx, runId)).code, 'APPROVAL_MISMATCH');
+  assert.equal(f.calls.length, 0); assert.equal(f.work.budget.totals('2026-12-05')[0].reserved, 0);
 });
 
 test('work missed policies survive legacy expiry and recurring startup housekeeping', async t => {
