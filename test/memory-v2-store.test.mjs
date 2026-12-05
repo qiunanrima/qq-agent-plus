@@ -285,3 +285,17 @@ test('hybrid recall matches separated clues, ignores private distractors and abs
   f.remember(f.ctx,{factKey:'c',content:'设计稿结束于十一月'});
   assert.deepEqual(f.store.retrieve(f.ctx,{query:'设计稿',mode:'automatic'}),[]);
 });
+
+test('03 recover a unique shared phrase from an on-disk backup six months later', async t => {
+  const f = fixture(t);
+  const quote = '我们把那座小桥叫作青杏渡';
+  const remembered = f.remember(f.ctx,{content:quote,factKey:'bridge-name'});
+  const file = path.join(f.dir,'half-year.sqlite');
+  await f.store.backup(file);
+  const later = new MemoryV2Store({filename:file,now:()=>BASE+183*86400000});
+  try {
+    const rows = later.retrieve(later.context(f.identity()),{query:'青杏渡',mode:'explicit'});
+    assert.deepEqual(rows.map(x=>[x.memory_id,x.content]),[[remembered.memory_id,quote]]);
+    assert.deepEqual(later.retrieve(later.context(f.identity('U2','group','A')),{query:'青杏渡',mode:'explicit'}),[]);
+  } finally { later.close(); }
+});

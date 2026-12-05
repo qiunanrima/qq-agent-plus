@@ -66,7 +66,7 @@ SendQueue、SQLite、认证 HTTP/SSE 和重启执行，检查实际请求及投�
 | 编号 | 当前证据 | 范围或缺口 |
 | --- | --- | --- |
 | 01–02 | `memory-v2-topics.test.mjs`：图片换槽、明确线索恢复、实际生成输入 | 已验证；歧义线索需澄清，暂停槽不靠相似度拉回 |
-| 03 | store 的明确线索检索及下方小样本回放 | 尚未做半年后从持久快照恢复的专项回放 |
+| 03 | store 的明确线索检索及下方小样本回放 | 已从磁盘备份重开，时钟推进 183 天，核对唯一事件 ID、原文和另一会话的空结果 |
 | 04 | store 修订有效期、历史检索、Pin；runtime/console 邮件改口 | 已验证当前值、历史区间和旧生成失效；通用自然语言纠错入口未完成 |
 | 05 | store 旧作业提交；maintenance/maintenance-host 迟到抽取与纠错 | 已验证来源时序、epoch 和版本阻断 |
 | 06 | store 同昵称不同稳定身份、跨人变更拒绝 | 已验证存储层；没有单独的同昵称浏览器/宿主剧本 |
@@ -145,11 +145,11 @@ node --test --test-concurrency=1 test/llm.test.mjs test/reminders.test.mjs test/
 node node_modules/eslint/bin/eslint.js src/memory-v2/index.js src/memory-v2/routes.js src/console/app.js src/core/orchestrator.js src/core/reminders.js src/onebot/sender.js src/core/store.js src/core/sessions.js src/llm/llm.js ui/pages/memory-v2.js test/memory-v2-console.test.mjs test/helpers/memory-v2-browser-server.mjs test/memory-v2-browser/memory-v2.spec.mjs test/memory-v2.playwright.config.mjs
 ```
 
-全量 lint 现存错误：`agent-wechat.test.mjs` 的 `wechatBindingContext`、
+此前全量 lint 报告：`agent-wechat.test.mjs` 的 `wechatBindingContext`、
 `asset-observer.test.mjs` 的 `invalidateAssetCaches`、`character-life.test.mjs` 的
 `buildUserPrompt`/`lifeWillingness`、`persona-switch.test.mjs` 的 `ChatStore`、
 `tools-play.test.mjs` 的 `executeTool` 未使用；`browser/character-life.spec.mjs` 未声明 `document`。
-未修改这些独立文件来清理错误。所属文件定向 lint 命令通过；仓库整体尚不满足零 lint 错误。
+上述测试导入和浏览器全局声明已在本地提交 d96acbd 修正，全量 ESLint 复跑通过。
 
 备份恢复验证只涵盖独立记忆库/删除清单及模拟宿主重启，不涵盖真实部署全套数据与副作用账本的跨文件
 时间一致性，也未验证生产健康。这些限制以及上表未完成分支是后续验收事项，不能以套件通过数代替。
