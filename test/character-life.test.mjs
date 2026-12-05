@@ -6,11 +6,10 @@ import test from 'node:test';
 const dir = fs.mkdtempSync(path.join(os.tmpdir(),'qqa-life-'));
 process.env.QQ_AGENT_DATA_DIR = dir;
 const { updateConfig } = await import('../src/core/config.js');
-const { buildUserPrompt } = await import('../src/llm/prompt.js');
 const { openDatabase } = await import('../src/core/sqlite.js');
 const { formatQuoteRef } = await import('../src/core/util.js');
 const { interactionAdjustments, interactionKind } = await import('../src/character-life/emotion.js');
-const { lifeStatus, observeLife, analyzeLife, lifeWillingness, reflectLife, backupLife, clearLife } = await import('../src/character-life/index.js');
+const { lifeStatus, observeLife, analyzeLife, reflectLife, backupLife, clearLife } = await import('../src/character-life/index.js');
 test.after(() => fs.rmSync(dir, { recursive: true, force: true }));
 test('启停、去重、会话隔离和可视化数据', async () => {
   const now=Date.now();

@@ -8,7 +8,7 @@ import path from 'node:path';
 const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qq-tools-play-'));
 process.env.QQ_AGENT_DATA_DIR = dataDir;
 
-const { buildToolDefs, executeTool } = await import('../src/tools/tools-core.js');
+const { buildToolDefs } = await import('../src/tools/tools-core.js');
 const { ReminderStore } = await import('../src/core/reminders.js');
 
 const defs = buildToolDefs();

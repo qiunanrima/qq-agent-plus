@@ -11,7 +11,6 @@ process.on('exit', () => fs.rmSync(root, { recursive: true, force: true }));
 
 const {
   AssetObserver,
-  invalidateAssetCaches,
   buildSlangContextForChat,
   readSlangAssets
 } = await import('../src/console/asset-observer.js');

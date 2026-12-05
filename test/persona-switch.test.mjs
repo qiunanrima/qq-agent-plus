@@ -12,7 +12,6 @@ const root = fs.mkdtempSync(path.join(os.tmpdir(), 'qq-persona-switch-'));
 process.env.QQ_AGENT_DATA_DIR = root;
 const { DEFAULT_CONFIG, getConfig, updateConfig } = await import('../src/core/config.js');
 const { createApp } = await import('../src/console/app.js');
-const { ChatStore } = await import('../src/core/store.js');
 
 async function freePort() {
   const server = http.createServer();
