@@ -355,6 +355,7 @@ export class ReminderStore {
       // 静默返回空数组的后果是「提示没设成」——下一次 #save 会用空列表覆盖掉
       // 那份损坏文件，用户再也查不出提醒为什么消失（2026-09-29 审查 P2）。
       if (error?.code !== 'ENOENT') {
+        this.loadFailed = true;
         console.error(`[reminder] 读取 ${this.file} 失败，本次按"没有提醒"处理，原文件已备份为 .broken-<时间戳>：`, error?.message ?? error);
         try { fs.renameSync(this.file, `${this.file}.broken-${Date.now()}`); } catch { /* 备份失败就留在原处，至少不覆盖 */ }
       }
@@ -374,6 +375,9 @@ export class ReminderStore {
       fs.renameSync(tmp, this.file);
       fs.chmodSync(this.file, 0o600);
     } catch (error) {
+      if (this.items.some(item => item.memoryV2)) {
+        throw Object.assign(new Error('Reminder persistence failed'), { code: 'PERSISTENCE_FAILED', cause: error });
+      }
       // 落盘失败不影响内存态，但必须留痕：此前静默吞掉，磁盘满时用户看到"设好了"，
       // 重启后提醒全没了且没有任何线索（2026-09-29 审查 P2）。
       console.error('[reminder] 落盘失败（内存态继续用，重启会丢）:', error?.message ?? error);
@@ -384,6 +388,9 @@ export class ReminderStore {
     // 每个会话只保留最近 DONE_KEEP 条已完成（fired/expired/canceled），pending 不剪
     const byChat = new Map();
     for (const it of this.items) {
+      // v2 request keys fence bridge recovery even after terminal history would
+      // otherwise be pruned. Its module owns explicit privacy cleanup.
+      if (it.memoryV2) continue;
       if (it.status === 'pending') continue;
       const list = byChat.get(it.chatKey) || [];
       list.push(it);
@@ -401,7 +408,17 @@ export class ReminderStore {
    *  createdBy = 谁提的（"a 让你提醒 b"里的 a）；targetName = 提醒谁（b）。
    *  两者都是可选的事实信息，只用于到点派发时的话术归属（2026-10-10 用户反馈：
    *  此前不记归属，派发话术又套着"你给自己留过话"的框架，模型会自己圆归属）。 */
-  add({ chatKey, at, text, createdBy = '', targetName = '', repeat = null, quiet = null, eventAt = null }) {
+  add({ chatKey, at, text, createdBy = '', targetName = '', repeat = null, quiet = null, eventAt = null, requestKey = '', memoryV2 = null, recovery = false }) {
+    if (memoryV2 && (!requestKey || this.loadFailed)) throw Object.assign(new Error('Reminder recovery unavailable'), { code: 'PERSISTENCE_FAILED' });
+    if (requestKey) {
+      const existing = this.items.find(item => item.requestKey === requestKey);
+      if (existing) {
+        if (existing.chatKey !== chatKey || JSON.stringify(existing.memoryV2) !== JSON.stringify(memoryV2)) {
+          throw Object.assign(new Error('Reminder request conflict'), { code: 'CONFLICT' });
+        }
+        return { id: existing.id, at: existing.at };
+      }
+    }
     const when = Number(at);
     // 提醒正文是"用户可诱导模型原样搬运"的文本，落盘前统一弱化段头（提示注入面，2026-09-28 审查 P2）
     const body = sanitizeUserText(String(text || '').trim()).slice(0, MAX_REMINDER_TEXT);
@@ -409,7 +426,7 @@ export class ReminderStore {
     if (!body) throw new Error('提醒内容不能为空');
     if (!Number.isFinite(when)) throw new Error('提醒时间不合法');
     const now = Date.now();
-    if (when <= now + 5000) throw new Error('提醒时间必须晚于现在');
+    if (!(memoryV2 && recovery) && when <= now + 5000) throw new Error('提醒时间必须晚于现在');
     if (when - now > MAX_DELAY_MS) throw new Error('最多只能设到 30 天后');
     // #9：先把"早就过期、还没被巡检标掉"的项标成 expired（它们才是真占着 pending 名额的那批），
     // 再剪留档，最后判上限 —— 否则用户会因为一堆早该作废的提醒而被告知"满了"。
@@ -455,11 +472,14 @@ export class ReminderStore {
       deliveryAttempts: 0,
       firedAt: null,
       finishedAt: null,
+      ...(requestKey ? { requestKey } : {}),
+      ...(memoryV2 ? { memoryV2: { ...memoryV2 } } : {}),
       ...(repeatNormalized ? { repeat: repeatNormalized, fireCount: 0, dueKeys: [] } : {}),
       ...(repeatNormalized && quiet && quiet.start && quiet.end ? { quiet: { start: String(quiet.start).slice(0, 5), end: String(quiet.end).slice(0, 5) } } : {})
     };
     this.items.push(item);
-    this.#save();
+    try { this.#save(); }
+    catch (error) { this.items = this.items.filter(candidate => candidate !== item); throw error; }
     return { id: item.id, at: item.at };
   }
 
@@ -479,16 +499,17 @@ export class ReminderStore {
     return item;
   }
 
-  cancel({ id = '', chatKey = '' }) {
+  cancel({ id = '', chatKey = '', scrub = false }) {
     const key = String(id || '').trim();
     // 不传 id 时：取消该会话**最近一条**待触发（"算了别提醒了"这种口语）。
     // 之前的写法 find(… && true) 恒命中数组里最早的一条，reverse 兜底是死代码
     // （2026-09-29 审查 P2：同一会话有两条 pending 时会取消错条）
     const hit = key
-      ? this.items.find((it) => it.chatKey === chatKey && it.status === 'pending' && it.id === key)
+      ? this.items.find((it) => it.chatKey === chatKey && (it.status === 'pending' || (scrub && it.memoryV2)) && it.id === key)
       : [...this.items].reverse().find((it) => it.chatKey === chatKey && it.status === 'pending');
     if (!hit) return null;
     hit.status = 'canceled';
+    if (scrub && hit.memoryV2) { hit.text = ''; hit.createdBy = ''; hit.targetName = ''; delete hit.error; }
     hit.finishedAt = Date.now();
     this.#prune();
     this.#save();
@@ -534,7 +555,8 @@ export class ReminderStore {
     if (!hit) return '';
     if (!hit.occurrenceId) {
       hit.occurrenceId = crypto.randomBytes(6).toString('hex');
-      this.#save();
+      try { this.#save(); }
+      catch (error) { delete hit.occurrenceId; throw error; }
     }
     return hit.occurrenceId;
   }
@@ -582,6 +604,20 @@ export class ReminderStore {
     return hit;
   }
 
+  // Only a durable, explicit not-sent decision may reopen an uncertain v2
+  // occurrence. Keep its original identity and expiry deadline.
+  rearmConfirmedUnsent(id) {
+    const hit = this.items.find(item => item.id === id && item.memoryV2);
+    if (!hit || (hit.status !== 'failed' && hit.status !== 'pending') || !hit.occurrenceId) {
+      throw Object.assign(new Error('Reminder reconciliation conflict'), { code: 'CONFLICT' });
+    }
+    const previous = { ...hit };
+    hit.status = 'pending'; hit.finishedAt = null; delete hit.error;
+    try { this.#save(); }
+    catch (error) { Object.assign(hit, previous); throw error; }
+    return hit;
+  }
+
   /** 跳过一期（迟到太久/被挡）：按周期 re-arm 到下一次，但不算正常触发。 */
   skipOccurrence(id, now = Date.now()) {
     return this.markFired(id, now);
@@ -625,6 +661,7 @@ export class ReminderStore {
       return { ...it, rearmed: true, nextAt: next };
     }
     it.status = 'fired';
+    if (it.memoryV2) it.text = '';
     it.firedAt = now;
     it.finishedAt = now;
     this.#prune();
@@ -660,6 +697,7 @@ export class ReminderStore {
     const it = this.items.find((x) => x.id === id);
     if (!it) return null;
     it.status = 'expired';
+    if (it.memoryV2) it.text = '';
     it.finishedAt = now;
     this.#prune();
     this.#save();

@@ -9,6 +9,7 @@ import zlib from 'node:zlib';
 import crypto from 'node:crypto';
 import { promisify } from 'node:util';
 import { DATA_DIR, getConfig } from './config.js';
+import { memorySessionView } from '../memory-v2/session-view.js';
 import { estimateCost } from '../llm/llm.js';
 import { vendorOfConfig } from '../pricing/model-prices.js';
 import { todayKey } from './util.js';
@@ -360,7 +361,7 @@ export class SessionRegistry {
       fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
       const tmp = `${file}.${process.pid}.tmp`;
       try { fs.rmSync(tmp, { force: true }); } catch { /* 不存在就算了 */ }
-      fs.writeFileSync(tmp, JSON.stringify(session), { encoding: 'utf8', mode: 0o600, flush: true });
+      fs.writeFileSync(tmp, JSON.stringify(memorySessionView(session)), { encoding: 'utf8', mode: 0o600, flush: true });
       fs.renameSync(tmp, file);
       fs.chmodSync(file, 0o600);
       return true;
@@ -371,6 +372,7 @@ export class SessionRegistry {
   }
 
   #summary(s) {
+    s = memorySessionView(s);
     return {
       id: s.id,
       chatKey: s.chatKey,
@@ -453,7 +455,7 @@ export class SessionRegistry {
   get(id) {
     if (this.current.has(id)) {
       const s = this.current.get(id);
-      return structuredClone(s);
+      return structuredClone(memorySessionView(s));
     }
     return this.#readStored(id);
   }
@@ -472,7 +474,7 @@ export class SessionRegistry {
    * ⚠️ 返回的是活对象，调用方绝对不能改它；要改请用 get()。
    */
   peek(id) {
-    if (this.current.has(id)) return this.current.get(id);
+    if (this.current.has(id)) return memorySessionView(this.current.get(id));
     return this.#readStored(id);
   }
 
@@ -1016,7 +1018,7 @@ export class SessionRegistry {
     const gen = state.gen;
     let payload;
     try {
-      payload = JSON.stringify(s);
+      payload = JSON.stringify(memorySessionView(s));
     } catch (error) {
       state.busy = false;
       console.error('[sessions] 会话序列化失败:', error?.message ?? error);
@@ -1071,7 +1073,7 @@ export class SessionRegistry {
       try { fs.rmSync(tmp, { force: true }); } catch { /* 不存在就算了 */ }
       // 紧凑 JSON：运行中每 10 秒整份重写，缩进会白白多写三成字节（Issue #45）。
       // 文件仍可被 JSON.parse / 人眼查看，只是不再逐行缩进。
-      fs.writeFileSync(tmp, JSON.stringify(s), { encoding: 'utf8', mode: 0o600 });
+      fs.writeFileSync(tmp, JSON.stringify(memorySessionView(s)), { encoding: 'utf8', mode: 0o600 });
       fs.renameSync(tmp, sessionFile(s.id));
       fs.chmodSync(sessionFile(s.id), 0o600);
       if (s.status !== 'running' && s.status !== 'waiting') this.#bumpTodayUsage(s);

@@ -36,6 +36,7 @@ function graduatedFeatureState(c = state.config || {}) {
     slang: c.slangPilot?.graduated === true,
     incidents: c.incidentPilot?.graduated === true,
     'character-life': c.characterLife?.graduated === true,
+    'memory-v2': c.memoryV2?.graduated === true,
   };
 }
 

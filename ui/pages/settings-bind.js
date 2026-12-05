@@ -27,6 +27,7 @@ import { bindHumanizePreset, bindHumanizeRecommend, bindProactiveWindowEditor, l
 import { bindSearchTest } from './search-test.js';
 import { hydrateExtensionStatus } from './settings-extensions.js';
 import { bindLifeExperiment } from './character-life.js';
+import { bindMemoryV2Experiment } from './memory-v2.js';
 import {
   openBlocklistModal, openModelAddModal, openModelDeleteModal, openModelPicker, openPriceDialog,
   openWhitelistPicker, renderTimeRuleEditor, startListPoller, syncThinkingUi
@@ -300,6 +301,7 @@ function bindSettingsSaveAndSections() {
 
   if ((state.settingsSection || 'api') === 'experiments') {
     bindLifeExperiment();
+    bindMemoryV2Experiment();
     loadExperimentalFeatureStatuses();
     Object.entries({ '#launch-identity-feature': 'identity', '#launch-auto-friend-feature': 'auto-friend', '#launch-slang-feature': 'slang', '#launch-incident-feature': 'incidents' }).forEach(([selector, feature]) => {
       $(selector)?.addEventListener('click', () =>

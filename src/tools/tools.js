@@ -99,7 +99,7 @@ function safeToolArgs(raw) {
 export async function executeTool(defs, ctx, name, argsJson) {
   const cfg = getConfig();
   const settings = experimentalToolSchedulerConfig(cfg);
-  if (!settings.enabled) {
+  if (!settings.enabled || ctx.memoryV2) {
     return coreExecuteTool(defs, ctx, name, argsJson);
   }
 

@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { MemoryV2Store } from '../src/memory-v2/store.js';
+import { SCHEMA_VERSION } from '../src/memory-v2/schema.js';
 
 const BASE = Date.parse('2026-12-05T00:00:00Z');
 function fixture(t) {
@@ -33,7 +34,7 @@ test('empty migrations, FK enforcement, repeat open, consistent backup and resto
   const memory = f.remember();
   assert.equal(f.store.db.prepare('PRAGMA foreign_keys').get().foreign_keys, 1);
   assert.equal(f.store.db.prepare('PRAGMA journal_mode').get().journal_mode, 'delete');
-  assert.equal(f.store.db.prepare('PRAGMA user_version').get().user_version, 1);
+  assert.equal(f.store.db.prepare('PRAGMA user_version').get().user_version, SCHEMA_VERSION);
   const restored = path.join(f.dir, 'backup.sqlite');
   await f.store.backup(restored);
   const backupStore = new MemoryV2Store({ filename: restored });
@@ -43,6 +44,22 @@ test('empty migrations, FK enforcement, repeat open, consistent backup and resto
   } finally { backupStore.close(); }
   f.reopen();
   assert.equal(f.store.retrieve(f.store.context(f.identity()), { factKey: 'preference' }).length, 1);
+});
+
+test('v1 migration preserves pending intentions and scoped receipts across repeat opens', t => {
+  const f = fixture(t);
+  const source = f.source();
+  const link = f.store.stageReminder(f.ctx, { sourceId: source.event_id, at: BASE + 60000, content: 'Synthetic reminder' });
+  assert.equal(f.store.claimIngress(f.ctx, 'synthetic-command'), true);
+  f.store.db.exec('PRAGMA user_version=1');
+  f.reopen();
+  const ctx = f.store.context(f.identity());
+  assert.equal(f.store.reminderLinks(ctx)[0].link_id, link.link_id);
+  assert.equal(f.store.claimIngress(ctx, 'synthetic-command'), false);
+  f.store.settleReminder(ctx, link.link_id, 'expired');
+  f.reopen();
+  assert.equal(f.store.reminderLinks(f.store.context(f.identity()))[0].status, 'expired');
+  assert.equal(f.store.db.prepare('PRAGMA foreign_key_check').all().length, 0);
 });
 
 test('01 identity is account + conversation + native stable actor; forged contexts fail', t => {

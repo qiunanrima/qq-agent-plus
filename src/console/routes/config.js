@@ -570,6 +570,7 @@ export function registerConfigRoutes(router, deps = {}) {
     }
     auditWrite('config.update', 'config', { req, before: auditBefore, after: next, changed: changedTopKeys(auditBefore, next) });
     deps.syncLifeReflection?.();
+    deps.syncMemoryV2?.();
     orchestrator.subagents?.syncConfig();
     if (patch.agentWechat) { try { await deps.syncAgentWechat?.(); } catch { log('[agent-wechat] 微信同步失败，QQ 继续运行'); } }
     store.setMaxPerChat(next.store?.maxMessagesPerChat ?? 0);
@@ -712,6 +713,7 @@ export function registerConfigRoutes(router, deps = {}) {
       store.listChats().map((chatKey) => [chatKey, conversationConfigForChat(chatKey).mode])
     );
     const next = reloadConfig();
+    deps.syncMemoryV2?.();
     try { await deps.syncAgentWechat?.(); } catch { log('[agent-wechat] 微信同步失败，QQ 继续运行'); }
     deps.syncLifeReflection?.();
     orchestrator.subagents?.syncConfig();

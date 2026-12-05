@@ -18,6 +18,7 @@ import { chatNameOf, fmtTime, formatChatTitle } from '../core/format.js';
 import { state } from '../core/state.js';
 import { saveConfig } from './settings-save.js';
 import { renderLifeExperiment } from './character-life.js';
+import { renderMemoryV2Experiment } from './memory-v2.js';
 import { renderSubagentExperiment } from './subagents.js';
 import { renderWebFetchBrowserExperiment } from './web-fetch-browser.js';
 import { renderAgentWechatExperiment } from './agent-wechat.js';
@@ -72,6 +73,7 @@ function renderExperimentalSettingsSectionImpl(c) {
         </div>
       </div>
       ${renderLifeExperiment(c)}
+      ${renderMemoryV2Experiment(c)}
       ${renderSubagentExperiment(c)}
       ${renderWebFetchBrowserExperiment(c)}
       ${renderAntigravityExperiment(c)}

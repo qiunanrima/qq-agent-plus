@@ -4,7 +4,7 @@ import crypto from 'node:crypto';
 import { bindJournal, replayDeletion } from './store-recovery.js';
 import { openDatabase, backup } from '../core/sqlite.js';
 import { rankAuthorized } from './rank.js';
-import { SCHEMA, SCHEMA_VERSION } from './schema.js';
+import { SCHEMA, SCHEMA_VERSION, MIGRATE_V2 } from './schema.js';
 
 export function memoryError(code) {
   // No user text, query, provider errors or credentials in exception messages.
@@ -45,6 +45,7 @@ export class MemoryV2Store {
       const version = this.db.prepare('PRAGMA user_version').get().user_version;
       if (version > SCHEMA_VERSION) throw memoryError('NEWER_SCHEMA');
       if (!version) this.transaction(() => { this.db.exec(SCHEMA); this.db.exec(`PRAGMA user_version=${SCHEMA_VERSION}`); });
+      if (version === 1) this.transaction(() => { this.db.exec(MIGRATE_V2); this.db.exec(`PRAGMA user_version=${SCHEMA_VERSION}`); });
       if (filename !== ':memory:') {
         fs.chmodSync(filename, 0o600);
         this.transaction(() => {
@@ -107,6 +108,23 @@ export class MemoryV2Store {
     this.assertContext(ctx);
     const rules = this.db.prepare('SELECT selector FROM memory_policy_rules WHERE scope_id=? AND actor_id=?').all(ctx.scopeId, ctx.actorId);
     return !rules.some(rule => rule.selector === '*' || normalizeText(content).includes(rule.selector));
+  }
+  noStorePolicy(ctx) {
+    this.assertContext(ctx, { allowFrozen: true });
+    return this.db.prepare("SELECT selector FROM memory_policy_rules WHERE scope_id=? AND actor_id=? AND rule_type='no_store'")
+      .all(ctx.scopeId, ctx.actorId).map(rule => rule.selector);
+  }
+  isDeletedEvent(ctx, platformId) {
+    this.assertContext(ctx, { allowFrozen: true });
+    const target = platformKey(ctx.scopeId, platformId);
+    return Boolean(this.db.prepare("SELECT 1 FROM tombstones WHERE scope_id=? AND target_type='platform_event' AND target_id=?")
+      .get(ctx.scopeId, target) || (this.journal && this.db.prepare('SELECT 1 FROM forgotten_platform_events WHERE scope=? AND target=?').get(ctx.scopeId, target)));
+  }
+  claimIngress(ctx, platformId) {
+    this.assertContext(ctx, { allowFrozen: true });
+    platformId = text(platformId, 200);
+    return Boolean(this.db.prepare('INSERT OR IGNORE INTO ingress_receipts VALUES (?,?,?)')
+      .run(ctx.scopeId, ctx.actorId, platformKey(ctx.scopeId, platformId)).changes);
   }
   setNoStore(ctx, selector = '*', enabled = true) {
     this.assertContext(ctx);
@@ -367,6 +385,16 @@ export class MemoryV2Store {
       return { memoryId, scopeId: ctx.scopeId, epoch, targets, reminders };
     });
   }
+  cancelForget(ctx, expectedEpoch) {
+    return this.transaction(() => {
+      const scope = this.assertContext(ctx, { allowFrozen: true });
+      if (!scope.frozen || scope.cache_epoch !== expectedEpoch) throw memoryError('CONFLICT');
+      this.db.prepare("UPDATE reminder_links SET status=CASE WHEN scheduler_id IS NULL THEN 'pending' ELSE 'scheduled' END WHERE scope_id=? AND status='paused_by_forget'")
+        .run(ctx.scopeId);
+      this.db.prepare('UPDATE scopes SET frozen=0 WHERE scope_id=?').run(ctx.scopeId);
+      this.#bump(ctx.scopeId);
+    });
+  }
   commitForget(ctx, plan, { taskAction } = {}) {
     return this.transaction(() => {
       const scope = this.assertContext(ctx, { allowFrozen: true });
@@ -432,9 +460,9 @@ export class MemoryV2Store {
   }
   settleReminder(ctx, linkId, status, schedulerId = null) {
     this.assertContext(ctx, { allowFrozen: ['canceled', 'needs_reconcile'].includes(status) });
-    if (!['scheduled', 'canceled', 'completed', 'needs_reconcile'].includes(status)) throw memoryError('INVALID_INPUT');
-    this.db.prepare('UPDATE reminder_links SET status=?,scheduler_id=coalesce(?,scheduler_id),payload=CASE WHEN ? IN (\'canceled\',\'completed\') THEN \'{}\' ELSE payload END WHERE link_id=? AND scope_id=? AND actor_id=?')
-      .run(status, schedulerId, status, linkId, ctx.scopeId, ctx.actorId);
+    if (!['scheduled', 'canceled', 'completed', 'expired', 'failed', 'needs_reconcile'].includes(status)) throw memoryError('INVALID_INPUT');
+    return Boolean(this.db.prepare('UPDATE reminder_links SET status=?,scheduler_id=coalesce(?,scheduler_id),payload=CASE WHEN ? IN (\'canceled\',\'completed\',\'expired\',\'failed\') THEN \'{}\' ELSE payload END WHERE link_id=? AND scope_id=? AND actor_id=? AND (status NOT IN (\'canceled\',\'completed\',\'expired\',\'failed\') OR status=?)')
+      .run(status, schedulerId, status, linkId, ctx.scopeId, ctx.actorId, status).changes);
   }
 
   stats() {

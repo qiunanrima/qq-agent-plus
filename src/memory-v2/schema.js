@@ -1,6 +1,22 @@
 // A separate database; deliberately DELETE journal mode until deployment backup
 // tooling has an explicit contract for this module. Never imports legacy memory.
-export const SCHEMA_VERSION = 1;
+export const SCHEMA_VERSION = 2;
+const REMINDER_LINKS = `CREATE TABLE reminder_links (
+  link_id TEXT PRIMARY KEY, request_key TEXT NOT NULL UNIQUE,
+  scope_id TEXT NOT NULL REFERENCES scopes(scope_id), actor_id TEXT NOT NULL,
+  source_id TEXT NOT NULL REFERENCES raw_events(event_id) ON DELETE CASCADE,
+  scheduler_id TEXT, expected_epoch INTEGER NOT NULL,
+  status TEXT NOT NULL CHECK(status IN ('pending','scheduled','paused_by_forget','canceled','completed','expired','failed','needs_reconcile')),
+  payload TEXT NOT NULL
+);`;
+const INGRESS_RECEIPTS = `CREATE TABLE IF NOT EXISTS ingress_receipts (
+  scope_id TEXT NOT NULL REFERENCES scopes(scope_id), actor_id TEXT NOT NULL,
+  event_key TEXT NOT NULL, PRIMARY KEY(scope_id,actor_id,event_key));`;
+export const MIGRATE_V2 = `ALTER TABLE reminder_links RENAME TO reminder_links_v1;
+  ${REMINDER_LINKS}
+  INSERT INTO reminder_links SELECT * FROM reminder_links_v1;
+  DROP TABLE reminder_links_v1;
+  ${INGRESS_RECEIPTS}`;
 export const SCHEMA = `
 CREATE TABLE scopes (
   scope_id TEXT PRIMARY KEY, bot_id TEXT NOT NULL, kind TEXT NOT NULL CHECK(kind IN ('private','group')),
@@ -81,12 +97,6 @@ CREATE TABLE topic_slots (
   recent_ids TEXT NOT NULL, last_active_at INTEGER NOT NULL
 );
 CREATE INDEX topics_scope ON topic_slots(scope_id,status,last_active_at);
-CREATE TABLE reminder_links (
-  link_id TEXT PRIMARY KEY, request_key TEXT NOT NULL UNIQUE,
-  scope_id TEXT NOT NULL REFERENCES scopes(scope_id), actor_id TEXT NOT NULL,
-  source_id TEXT NOT NULL REFERENCES raw_events(event_id) ON DELETE CASCADE,
-  scheduler_id TEXT, expected_epoch INTEGER NOT NULL,
-  status TEXT NOT NULL CHECK(status IN ('pending','scheduled','paused_by_forget','canceled','completed','needs_reconcile')),
-  payload TEXT NOT NULL
-);
+${REMINDER_LINKS}
+${INGRESS_RECEIPTS}
 `;

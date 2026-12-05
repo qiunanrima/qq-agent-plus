@@ -22,6 +22,7 @@ import { SUBAGENT_DEFAULTS, normalizeSubagentConfig } from '../subagents/config.
 import { WEB_FETCH_BROWSER_DEFAULTS, normalizeWebFetchBrowserConfig } from '../web-fetch-browser/config.js';
 import { WECHAT_DEFAULTS, normalizeWechatConfig } from '../agent-wechat/config.js';
 import { ANTIGRAVITY_DEFAULTS } from '../antigravity-cli/config.js';
+import { MEMORY_V2_DEFAULTS, normalizeMemoryV2Config } from '../memory-v2/config.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 // 控制台把 updateConfig 的校验失败映射成 400：用显式标记，不靠匹配错误文案
@@ -53,6 +54,7 @@ export function getConfigConflict() {
 }
 
 export const DEFAULT_CONFIG = {
+  memoryV2: { ...MEMORY_V2_DEFAULTS },
   modelFallback: { ...MODEL_FALLBACK_DEFAULTS, order: [...MODEL_FALLBACK_DEFAULTS.order] },
   antigravityCli: { ...ANTIGRAVITY_DEFAULTS },
   codexCli: { ...CODEX_DEFAULTS },
@@ -1397,6 +1399,7 @@ function migrateConfig(parsed) {
     delete limits.memoryBlockChars;
   }
   out.webFetchBrowser = normalizeWebFetchBrowserConfig(out.webFetchBrowser);
+  out.memoryV2 = normalizeMemoryV2Config(out.memoryV2);
   // 名单/数组段统一归一化：手改或 API 传成字符串/对象时，入站路径的 .map、
   // 模型请求的 .find、设置页的 .join 会直接抛，机器人静默不回复。
   // 这里按"空名单/空数组"恢复，而不是把类型错误带进运行期。

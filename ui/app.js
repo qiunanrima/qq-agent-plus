@@ -44,6 +44,7 @@ import {
   renderIdentityFeaturePageImpl, renderIncidentFeaturePageImpl
 } from './pages/features.js';
 import { loadCharacterLife } from './pages/character-life.js';
+import { loadMemoryV2 } from './pages/memory-v2.js';
 import { loadPluginsPage } from './pages/plugins.js';
 import { stopQrPoll } from './pages/plugin-settings.js';
 import { refreshPendingBadge } from './pages/plugin-pending.js';
@@ -296,6 +297,7 @@ function switchTab(name) {
   if (name === 'sessions') loadSessions();
   if (name === 'chats') loadChats();
   if (name === 'character-life') void loadCharacterLife();
+  if (name === 'memory-v2') void loadMemoryV2();
   if (name === 'identity') loadIdentityFeaturePage();
   if (name === 'friends') loadFriendFeaturePage();
   if (name === 'slang') loadSlangFeaturePage();

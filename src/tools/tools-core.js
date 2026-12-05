@@ -3207,6 +3207,7 @@ export async function executeTool(defs, ctx, name, argsJson) {
   const args = normalizeToolArgumentAliases(def.name, parsed.args ?? {});
   try {
     ctx.signal?.throwIfAborted();
+    ctx.memoryV2?.beforeTool(def.name);
     const task = def.execute(ctx, args ?? {});
     const result = !ctx.signal
       ? await task
@@ -3223,6 +3224,8 @@ export async function executeTool(defs, ctx, name, argsJson) {
       ...(parsed.repaired || args !== parsed.args ? { argumentsRepaired: true } : {})
     };
   } catch (error) {
+    if (ctx.memoryV2) return { content: `错误：${/^[A-Z_]+$/u.test(error?.code || '') ? error.code : 'PRIVATE_TOOL_ERROR'}`,
+      isError: true, reportIncident: false, errorCode: error.code || 'PRIVATE_TOOL_ERROR' };
     return { content: `错误：${error?.message ?? error}`, isError: true };
   }
 }

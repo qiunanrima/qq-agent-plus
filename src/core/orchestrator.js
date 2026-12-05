@@ -239,6 +239,7 @@ export class Orchestrator {
     onebot,
     reminders = null,
     effects = null,
+    memoryV2 = null,
     getGames = null,
     emit = null,
     random = Math.random,
@@ -257,6 +258,7 @@ export class Orchestrator {
     this.reminders = reminders;
     // 出站副作用账本（可选）：日报/提醒/游戏终局用它做幂等与 unknown 留痕
     this.effects = effects;
+    this.memoryV2 = memoryV2;
     this.getPlugins = typeof getPlugins === 'function' ? getPlugins : null;
     this.getMcp = typeof getMcp === 'function' ? getMcp : null;
     this.getLifeFeed = typeof getLifeFeed === 'function' ? getLifeFeed : null;
@@ -335,6 +337,14 @@ export class Orchestrator {
       { code: 'CHAT_BLOCKED' }
     ));
     return decision;
+  }
+
+  invalidateMemoryScope(context) {
+    const keys = context ? [`${context.kind}:${context.peerId}`] : [...this.controllers.keys()];
+    for (const key of keys) {
+      this.controllers.get(key)?.abort(runCancelled('memory-changed'));
+      this.store.closeConversationThread?.(key, 'memory-changed');
+    }
   }
 
   enforceTimeControl() {
@@ -1478,11 +1488,11 @@ export class Orchestrator {
       }
     } catch (error) {
       const cancelled = isIntentionalCancellation(error, controller.signal) && !this.store.hasUncertainEffects(session.leaseId);
-      session.error = cancelled ? null : String(error?.message ?? error);
+      session.error = cancelled ? null : session.privateContext ? 'PRIVATE_CONTEXT_ERROR' : String(error?.message ?? error);
       if (cancelled) session.finishReason ||= '暂停或停止导致本轮取消';
       const timeClosed = error?.code === 'TIME_CONTROL_INACTIVE' || !isTimeActive(chatKey);
       if (!cancelled && !/Delivery uncertain; batch held/.test(session.error)) {
-        this.getIncidentPilot()?.capture(error, {
+        this.getIncidentPilot()?.capture(session.privateContext ? new Error('PRIVATE_CONTEXT_ERROR') : error, {
           source: 'orchestrator',
           category: 'session',
           severity: timeClosed ? 'info' : 'error',
@@ -1490,7 +1500,7 @@ export class Orchestrator {
           sessionId: session.id,
           details: { rounds: session.rounds, sentCount: session.sent.length }
         });
-        await this.#maybeSayFailureNotice(chatKey, {
+        if (!session.privateContext) await this.#maybeSayFailureNotice(chatKey, {
           triggerEntries,
           sentCount: session.sent.length,
           proactive,
@@ -1566,6 +1576,11 @@ export class Orchestrator {
     runId = ''
   }) {
     const mode = conversation?.mode || 'legacy';
+    if (session.privateContext) {
+      if (mode === 'lifecycle') this.store.commitLifecycleRun({ chatKey, leaseId, runId, persistThread: false, closeReason: 'private-context' });
+      else this.store.closeConversationThread?.(chatKey, 'private-context');
+      return;
+    }
     const currentMode = conversationConfigForChat(chatKey).mode;
     if (currentMode !== mode) {
       if (mode === 'lifecycle') {
@@ -1715,6 +1730,7 @@ export class Orchestrator {
     if (sendTool && budgetLeft && !(getConfig().codexCli?.enabled || (getConfig().antigravityCli?.enabled && getConfig().antigravityCli.transport === 'mcp'))) {
       try {
         const response = await chatCompletionWithRetry({ usageTracked: true,
+          privateContext: session.privateContext === true,
           messages: [...messages, {
             role: 'user',
             content: '你上一轮把回答写成了正文，没有调用 send_message —— 用户在 QQ 里收不到这段文字。'
@@ -1780,7 +1796,7 @@ export class Orchestrator {
         }
       } catch (error) {
         if (signal?.aborted) return;
-        log.warn(`[reply-guard] ${session.chatKey || ''} 纠正请求失败：${error?.message ?? error}`);
+        log.warn(`[reply-guard] ${session.chatKey || ''} 纠正请求失败：${session.privateContext ? 'PRIVATE_CONTEXT_ERROR' : error?.message ?? error}`);
       }
     }
 
@@ -1885,6 +1901,18 @@ export class Orchestrator {
     const asrEnabled = asrAvailable(cfg);
     const identityPilot = this.getIdentityPilot();
     const identityAvailable = identityPilotEnabled(cfg) && identityPilot?.active === true;
+    let memoryTurn = null;
+    if (this.memoryV2?.sync() && !channel && !cfg.codexCli?.enabled && !cfg.antigravityCli?.enabled && !cfg.modelFallback?.enabled) {
+      const actors = new Set((triggerEntries || []).filter(entry => !entry.self).map(entry => String(entry.senderId || '')).filter(Boolean));
+      const actorId = kind === 'private' ? String(chatId) : actors.size === 1 ? [...actors][0] : null;
+      if (actorId) memoryTurn = this.memoryV2.beginTurn({ botId: String(this.onebot.selfId || ''), kind, peerId: String(chatId), actorId }, {
+        onSensitive: () => {
+          session.privateContext = true;
+          this.store.closeConversationThread?.(chatKey, 'private-context');
+          this.sessions.update(session.id);
+        }
+      });
+    }
     const friendProposalAvailable = identityAvailable && friendProposalEnabled() && promptFriendProposalEnabled(cfg);
     // 模型自安排唤醒的独立开关：关掉后连工具带提示词一起摘掉，
     // 否则模型还会去调一个"安排了也不会开口"的工具（生成一串假的"我到点再说"）。
@@ -1962,6 +1990,7 @@ export class Orchestrator {
     // 授权由注册表自己收口（总开关 / enabledIds / 进程状态 / manifest 声明，默认拒）——
     // 内置工具的默认是"放行"（platformToolAllowed 对未登记工具返回 true），插件绝不能沿用那个默认。
     const pluginToolDefs = this.getPlugins?.()?.toolDefsFor?.({ chatKey }) ?? [];
+    if (memoryTurn) toolDefs.push(...this.memoryV2.toolDefs(memoryTurn));
     const mcpToolDefs = this.getMcp?.()?.toolDefsFor?.() ?? [];
     const builtinToolDefs = toolDefs;   // 前缀哈希用它（见下），插件/MCP 工具只按名字参与
     const personaBackground = new PersonaBackground({ dataDir: DATA_DIR });
@@ -1985,7 +2014,7 @@ export class Orchestrator {
       }
     } catch (error) { log.warn('[persona-background] 读取角色背景失败：', error.message); }
     signal?.throwIfAborted();
-    const researchTools = toolDefs.slice();
+    const researchTools = toolDefs.filter(def => def.feature !== 'memoryV2');
     toolDefs.push(...this.subagents.toolDefs({
       getTools: (ctx) => {
         const available = researchTools.filter((d) => !skillGateMessage(ctx.activeSkill, ctx.pendingSkillUse, d.name)
@@ -2234,7 +2263,8 @@ export class Orchestrator {
       store: this.store,
       identityPilot,
       stickers: this.stickers,
-      sender: this.sender,
+      sender: memoryTurn ? this.memoryV2.wrapSender(memoryTurn) : this.sender,
+      memoryV2: memoryTurn,
       session,
       // 自主节奏（paced）也会带 manual:true 派发；工具侧必须能区分“管理员手动”与“到点自动”。
       paced,
@@ -2251,6 +2281,7 @@ export class Orchestrator {
       // 本轮触发消息（remind 的 from 兜底要判断"是否只有一个发送者"；只带最小字段）
       triggerEntries: (triggerEntries || []).map((m) => ({
         senderId: m?.senderId || '', senderName: m?.senderName || '', self: Boolean(m?.self),
+        messageId: m?.mid == null ? '' : String(m.mid), occurredAt: Number(m?.ts) || 0,
         // 群管理授权要核对管理员这句到底说了什么；只留文本片段，不带媒体/原始段。
         text: safeSlice(String(m?.text || ''), 300)
       })),
@@ -2277,6 +2308,7 @@ export class Orchestrator {
     };
     for (let round = 0; round < maxRounds && !finish; round++) {
       signal.throwIfAborted();
+      memoryTurn?.guard();
       if (this.aborted || !canRun(chatKey)) throw runCancelled('access-changed');
       const maxRunTokens = runLimits.maxRunTokens;
       const requestPayloadChars = JSON.stringify({
@@ -2325,6 +2357,7 @@ export class Orchestrator {
       const cliFinishRecovery = createCliFinishRecovery();
       const executeOneTool = async (call, toolSignal = signal) => {
         toolSignal.throwIfAborted();
+        memoryTurn?.guard();
         if (!canRun(chatKey)) throw runCancelled('access-changed');
         const name = call?.function?.name ?? '';
         const argsRaw = call?.function?.arguments ?? '{}';
@@ -2354,8 +2387,9 @@ export class Orchestrator {
           // 工具报错也写一行 journal（Issue #17 反馈：只进控制台异常面板、journal 里查不到，
           // 排查时容易漏）。同一判定口径：reportIncident:false 的工具照旧不刷。
           // 脱敏走 incident-pilot 同款规则——错误串里可能带上 URL 查询串里的 access_token。
-          log.warn(`[tool] ${name} 出错：${redactText(String(result.content || '工具执行失败').replace(/\s+/g, ' '), 160)}`);
-          this.getIncidentPilot()?.capture(new Error(String(result.content || '工具执行失败')), {
+          const failure = session.privateContext ? 'PRIVATE_TOOL_ERROR' : String(result.content || '工具执行失败');
+          log.warn(`[tool] ${name} 出错：${redactText(failure.replace(/\s+/g, ' '), 160)}`);
+          this.getIncidentPilot()?.capture(new Error(failure), {
             source: `tool:${name}`,
             category: 'tool',
             severity: 'warning',
@@ -2434,6 +2468,7 @@ export class Orchestrator {
       if (channel) { mcpRun.platform = channel.platform || 'wechat'; mcpRun.approvalAllowed = category => category === 'native' && channel.allowed(chatKey) && channel.config().nativeApproval === true; mcpRun.channelEnabled = () => channel.allowed(chatKey); }
       // 网络抖动/5xx/429 会自动重试（同一轮请求，messages 不变，幂等不重复发言）
       const response = await chatCompletionWithRetry({ usageTracked: true,
+        privateContext: session.privateContext === true,
         onBackendAttempt: attempt => {
           session.model = attempt.model || `${attempt.vendor || 'API'}（默认模型未确认）`;
           session.vendor = attempt.vendor || vendorOfBaseUrl(getConfig(), attempt.originBaseUrl) || vendorOfConfig(getConfig());
@@ -2449,6 +2484,7 @@ export class Orchestrator {
         maxTokens: Math.max(256, Math.min(8192, maxRunTokens - runTokenUsage(session) - estimatedPromptTokens))
       });
       signal.throwIfAborted();
+      memoryTurn?.guard();
       session.model = response.model || session.model;
       if (response.backend) session.vendor = response.backend === 'agy' ? 'Antigravity CLI'
         : response.backend === 'codex' ? 'Codex CLI' : vendorOfBaseUrl(getConfig(), response.originBaseUrl) || vendorOfConfig(getConfig());
@@ -2618,7 +2654,7 @@ export class Orchestrator {
         : '本轮模型轮数用尽，已安全结束';
     }
     if (session.cliMcpCompleted) ensureCliSummary(session, triggerEntries, lastSentText(session));
-    const providerTranscriptDelta = conversationCfg.mode === 'lifecycle'
+    const providerTranscriptDelta = conversationCfg.mode === 'lifecycle' && !session.privateContext
       ? structuredClone(messages.slice(transcriptStart))
       : [];
     // 只剥掉我们在本轮准确添加的前缀，不能按标题匹配聊天正文或工具结果。
@@ -2641,7 +2677,7 @@ export class Orchestrator {
     });
     const containsInlineImage = hasInlineImage(providerTranscriptDelta);
     return {
-      providerTranscriptDelta: containsInlineImage ? [] : providerTranscriptDelta,
+      providerTranscriptDelta: containsInlineImage || session.privateContext ? [] : providerTranscriptDelta,
       forceThreadRollover: containsInlineImage ? 'multimodal-context' : ''
     };
   }
@@ -2825,10 +2861,13 @@ export class Orchestrator {
     // 控制台开关（设置 → 定时提醒）：关掉后不派发，已存数据保留，重新打开继续用
     if (getConfig().reminders?.enabled === false) return;
     const now = Date.now();
+    const botId = String(this.onebot.selfId || '');
+    this.memoryV2?.recoverReminders(botId);
     // 离线太久（迟到 >12 小时）的直接作废：不补发一串"迟到的提醒"。
     // 周期项例外：作废整条会让"每天 9 点吃药"永久消失，改为跳过这一期、re-arm 到下一次
     //（2026-10-31 盲审 P2；暂停/held 超过 12 小时也会走到这里）。
     for (const item of this.reminders.expired(now)) {
+      if (item.memoryV2 && !this.memoryV2?.sync()) continue;
       if (item.repeat && typeof item.repeat === 'object') {
         this.reminders.skipOccurrence(item.id, now);
         log.info(`[reminder] 周期提醒错过一期，已跳到下一次：${item.chatKey} id=${item.id}`);
@@ -2842,6 +2881,13 @@ export class Orchestrator {
     const byChat = new Map();
     for (const item of this.reminders.due(now)) {
       if (this.aborted) continue;
+      // Still selected by the original timer/store, with a deterministic v2
+      // adapter instead of feeding the reminder body to another model run.
+      if (item.memoryV2) {
+        if (!this.paused && canRun(item.chatKey)) void this.memoryV2?.dispatchDue(item, botId)
+          .catch(() => log.error('[memory-v2] REMINDER_DISPATCH_FAILED'));
+        continue;
+      }
       if (this.#remindersInFlight.has(item.id)) continue;
       if (!canRun(item.chatKey)) {
         // canRun 含 isTimeActive 与 runtime.mode（access.js）：静默段/观察模式下派不出去。

@@ -84,6 +84,12 @@ export class ChatStore {
       );
       -- getChatMeta 每 5 秒扫 outbox(chat_key,state)；没有索引会随历史行线性变慢。
       CREATE INDEX IF NOT EXISTS outbox_chat_state ON outbox(chat_key, state);
+      -- Content-free receipts survive normal outbox cleanup, so a protocol
+      -- echo cannot put a private tool result back into ordinary chat history.
+      CREATE TABLE IF NOT EXISTS private_message_receipts (
+        chat_key TEXT NOT NULL, message_id TEXT NOT NULL,
+        PRIMARY KEY(chat_key,message_id)
+      );
       -- held 自动释放按 run_id 查这批外发是否已终结；没有它每个 held 批次都扫全表。
       CREATE INDEX IF NOT EXISTS outbox_run_state ON outbox(run_id, state);
       -- 全局 state 统计/年龄查询用；outbox_chat_state 以 chat_key 开头用不上。
@@ -900,10 +906,27 @@ export class ChatStore {
   }
 
   finishSend(id, { messageId, error, outcome = 'unknown' } = {}) {
-    const state = error ? (outcome === 'failed' ? 'failed' : 'unknown') : 'sent';
-    this.db.prepare('UPDATE outbox SET state=?,message_id=?,error=? WHERE id=?')
-      .run(state, messageId == null ? null : String(messageId),
-        error ? String(error).slice(0, 1000) : null, id);
+    return this.#transaction(() => {
+      const entry = this.db.prepare('SELECT chat_key,payload FROM outbox WHERE id=?').get(id);
+      const privateContext = entry && JSON.parse(entry.payload).privateContext === true;
+      if (privateContext && messageId != null) {
+        this.db.prepare('INSERT OR IGNORE INTO private_message_receipts VALUES (?,?)').run(entry.chat_key, String(messageId));
+      }
+      if (privateContext && messageId == null && !error) error = 'PRIVATE_RECEIPT_MISSING';
+      const state = error ? (outcome === 'failed' ? 'failed' : 'unknown') : 'sent';
+      this.db.prepare('UPDATE outbox SET state=?,message_id=?,error=? WHERE id=?')
+        .run(state, messageId == null ? null : String(messageId),
+          error ? String(error).slice(0, 1000) : null, id);
+    });
+  }
+
+  isPrivateContextMessage(chatKey, messageId) {
+    if (messageId != null && this.db.prepare('SELECT 1 FROM private_message_receipts WHERE chat_key=? AND message_id=?')
+      .get(chatKey, String(messageId))) return true;
+    // Without a receipt a self echo may belong to an in-flight or ambiguous
+    // private send. Ordinary sends already append their own history records.
+    return this.db.prepare("SELECT payload FROM outbox WHERE chat_key=? AND state IN ('sending','unknown')")
+      .all(chatKey).some(entry => JSON.parse(entry.payload).privateContext === true);
   }
 
   /**

@@ -10,6 +10,9 @@ import zlib from 'node:zlib';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { createRouter } from './router.js';
+import { MemoryV2 } from '../memory-v2/index.js';
+import { registerMemoryV2Routes } from '../memory-v2/routes.js';
+import { memorySessionView } from '../memory-v2/session-view.js';
 import { createMetrics } from './metrics.js';
 import { registerStorageRoutes } from './storage.js';
 
@@ -360,6 +363,9 @@ function buildApp({
   log = defaultConsoleLog,
   autoUpdateOptions = {},
   asrInstaller = null,
+  // Trusted host adapters only. Neither config patches nor model arguments can
+  // install authorization or mail access; an unconfigured host fails closed.
+  memoryV2Adapters = {},
   // 事件流的两个阈值只在测试里改（见 test/sse-stream.test.mjs）：默认值就是生产口径
   sseBacklogLimit = 1 << 20,
   sseHeartbeatMs = 20_000
@@ -568,6 +574,10 @@ function buildApp({
   sseHeartbeat.unref?.();
 
   const emit = (type, payload) => {
+    if (type === 'session-end' && payload?.sessionId) {
+      const view = sessions.peek(payload.sessionId);
+      if (view?.privateContext) payload = { ...payload, finishReason: view.finishReason, error: view.error };
+    }
     bus.emit(type, payload);
     let line = null;
     if (type === 'session-update' && payload?.sessionId) {
@@ -702,6 +712,9 @@ function buildApp({
   let identityPilotError = '';
   // 定时提醒：落盘持久化（重启不丢），到点由编排器走主动唤醒让模型说出来
   const reminders = new ReminderStore();
+  const memoryV2 = new MemoryV2({ dataDir: DATA_DIR, config: getConfig, reminders, effects, sender,
+    authorize: memoryV2Adapters.authorize, readMail: memoryV2Adapters.readMail,
+    onInvalidate: context => orchestrator.invalidateMemoryScope(context) });
   // 周期提醒的启动对账：错过多次只补最近一次（12h 窗内留作晚触发，超窗跳到下一期）
   {
     const touched = reminders.reconcileRecurring();
@@ -778,6 +791,7 @@ function buildApp({
     onebot,
     reminders,
     effects,
+    memoryV2,
     getGames: () => groupGame,
     getPlugins: () => pluginRegistry,
     getMcp: () => mcpManager,
@@ -786,6 +800,10 @@ function buildApp({
     getIdentityPilot: () => identityPilot,
     getIncidentPilot: () => incidentPilot
   });
+  function syncMemoryV2() {
+    try { memoryV2.sync(); } catch { log('[memory-v2] STORAGE_UNAVAILABLE'); }
+  }
+  syncMemoryV2();
   let lifeReflectionTimer;
   let lifeReflectionFirstTick;
   let lifeReflectionBusy = false;
@@ -1298,7 +1316,9 @@ function buildApp({
 
   async function resolveReply(chatKey, messageId) {
     try {
+      if (store.isPrivateContextMessage(chatKey, messageId)) return null;
       const msg = await onebot.getMsg(messageId);
+      if (store.isPrivateContextMessage(chatKey, messageId)) return null;
       // OneBot 的 message_id 是全局的：引用的可能是别的群/私聊消息。入站富化只能把
       // 当前会话里的引用原文带进历史，否则跨会话内容会被复制到本群并送进模型。
       const [kind, chatId] = String(chatKey).split(':');
@@ -1358,6 +1378,7 @@ function buildApp({
   }
 
   async function resolveReplyWithLocal(chatKey, mid, budget, cfgNow) {
+    if (store.isPrivateContextMessage(chatKey, mid)) return null;
     const remote = await budget.run(resolveReply(chatKey, mid), null);
     if (remote) return remote;
     const local = store.findByMid(chatKey, mid);
@@ -1492,7 +1513,7 @@ function buildApp({
     if (!isSelf) orchestrator.onIncoming(chatKey, stored);
   }
 
-  async function ingestMessage(kind, id, event, arrivedInactive = false) {
+  async function ingestMessage(kind, id, event, arrivedInactive = false, { catchup = false } = {}) {
     const cfgNow = getConfig();
     if (Number(event.time) * 1000 < (Number(cfgNow.store?.historyStartAt) || 0)) return;
     if (!allowed(kind, id, cfgNow)) return; // 白名单外的聊天完全不记录
@@ -1501,11 +1522,12 @@ function buildApp({
     const segments = Array.isArray(event.message) ? event.message : null;
     const senderId = String(event.sender?.user_id ?? event.user_id ?? '');
     const senderName = String(event.sender?.card || event.sender?.nickname || senderId || '');
-    const isSelf = senderId === onebot.selfId;
+    const isSelf = event.post_type === 'message_sent' || senderId === String(onebot.selfId || '');
 
     // 屏蔽名单：被屏蔽群员的消息直接丢弃 —— 不存档、不触发会话、不进提示词背景。
     // 放在最前面：连合并转发展开这种网络请求都不值得为它做。
     if (kind === 'group' && senderId && (cfgNow.blocklist?.[id] || []).map(String).includes(senderId)) return;
+    if (isSelf && store.isPrivateContextMessage(chatKey, event.message_id)) return;
     const media = segments ? extractMediaFromSegments(segments) : [];
     const mentionsSelf = Boolean(segments?.some((segment) =>
       segment?.type === 'at'
@@ -1526,6 +1548,22 @@ function buildApp({
     if (!isSelf && matchesBlacklistKeyword(text, cfgNow.store?.blacklistKeywords)) {
       log(`[ingest] ${chatKey} 命中消息关键词黑名单，已丢弃`);
       return;
+    }
+
+    // Privacy commands and policies run before media downloads, enrichment,
+    // ChatStore, session creation, plugins, or background extraction can see text.
+    if (!isSelf) {
+      try {
+        const result = await memoryV2.handleIngress({ botId: String(onebot.selfId || ''), kind, peerId: id,
+          actorId: senderId, platformId: event.message_id == null ? '' : String(event.message_id),
+          content: segments ? sanitizeUserText(segments.filter(segment => segment?.type === 'text')
+            .map(segment => String(segment.data?.text || '')).join('').trim()) : text,
+          occurredAt: event.time ? Math.round(Number(event.time) * 1000) : Date.now(), executeCommands: !catchup });
+        if (result?.handled) return;
+      } catch {
+        log('[memory-v2] INGRESS_BLOCKED');
+        return;
+      }
     }
 
     // 合并转发：占位符 → 展开真实内容（模型要读懂、看懂转发的聊天记录）
@@ -1736,7 +1774,7 @@ function buildApp({
           const ts = Math.round(Number(item?.time || 0) * 1000) || Date.now();
           const fresh = isFreshForReply(ts, Date.now(), windowMs);  // 窗口内的按新消息处理，更早的只补记录
           if (!fresh) recordedOnly += 1;
-          await ingestMessage(kind, id, item, !fresh);
+          await ingestMessage(kind, id, item, !fresh, { catchup: true });
           added += 1;
         }
         const line = catchupLogLine(chatKey, added, recordedOnly);
@@ -2998,12 +3036,14 @@ function buildApp({
     dailyMoments, lifeFeed, qzoneInteractions, groupDigest, adminBriefing,
     safeConfigWithAsrStatus, syncLifeReflection,
     syncIncidentPilot, syncIdentityPilot, syncSlangPilot, syncAgentWechat: () => agentWechat.sync(),
+    syncMemoryV2,
     getConfigConflict, getBoundServerHost: () => boundServerHost,
     dataDir: DATA_DIR, configLog: moduleLog('config'), mcpLog: moduleLog('mcp'), stableJson
   });
 
   // 群游戏结束 / 群日报 / 管理员早报 / 提醒 管理
   registerManagerRoutes(router, { json, readBody, auditWrite, getConfig, groupGame, groupDigest, adminBriefing, reminders });
+  registerMemoryV2Routes(router, { json, readBody, memory: memoryV2, auditWrite, getBotId: () => String(onebot.selfId || '') });
 
   // 生活层（见闻）
   registerLifeFeedRoutes(router, { json, readBody, lifeFeed, auditWrite, orchestrator });
@@ -3241,7 +3281,7 @@ function buildApp({
   router.add('GET', /^\/api\/sessions\/([\w-]+)$/, async (req, res, params) => {
     const s = sessions.get(params[1]);
     if (!s) return json(res, 404, { error: '会话不存在' });
-    return json(res, 200, buildSessionView(s, store));
+    return json(res, 200, buildSessionView(memorySessionView(s), store));
   });
 
   router.add('GET', /^\/api\/chats\/(group|private)_(\d+)\/unknown-operations$/, async (req, res, params) => {
@@ -3695,7 +3735,9 @@ function buildApp({
     clearTimeout(lifeReflectionFirstTick);
     lifeReflectionController?.abort();
     onebot.close();
+    memoryV2.stop();
     await orchestrator.abortAll();
+    await memoryV2.drain();
     // 等待所有在途入站/富化收尾。用循环重新取集合而不是一次快照：正在收尾的 ingress
     // 任务可能在 await 期间又入队一条 deferred（Issue #85 停服竞态）。
     for (let round = 0; round < 100; round += 1) {
@@ -3722,6 +3764,7 @@ function buildApp({
       server.closeIdleConnections?.();
     });
       releaseUsageRecorder();
+      memoryV2.close();
       store.close();
     } finally {
       // 锁释放放到最后：store/session/插件都收尾完，新实例才能起来写同一目录。
@@ -3738,6 +3781,7 @@ function buildApp({
     sender,
     sessions,
     orchestrator,
+    memoryV2,
     dailyMoments,
     lifeFeed,
     qzoneInteractions,
