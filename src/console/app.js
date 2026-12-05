@@ -69,7 +69,7 @@ import { registerPriceRoutes } from './routes/prices.js';
 import { registerOnebotRoutes } from './routes/onebot.js';
 import { registerPersonaRoutes } from './routes/persona.js';
 import { registerSearchRoutes } from './routes/search.js';
-import { setUntrackedUsageRecorder, chatCompletion, cachedTokensOfUsage, llmRuntimeStats, addUsage, emptyUsage } from '../llm/llm.js';
+import { setUntrackedUsageRecorder, setResourceAccountant, chatCompletion, cachedTokensOfUsage, llmRuntimeStats, addUsage, emptyUsage } from '../llm/llm.js';
 import { matchesBlacklistKeyword } from '../core/keyword-rules.js';
 import { imageGenKeyStale } from '../llm/image-gen.js';
 import { TTS_SERVICES, ttsKeyServices, ttsServiceOf } from '../llm/tts-presets.js';
@@ -714,7 +714,26 @@ function buildApp({
   const reminders = new ReminderStore();
   const memoryV2 = new MemoryV2({ dataDir: DATA_DIR, config: getConfig, reminders, effects, sender,
     authorize: memoryV2Adapters.authorize, readMail: memoryV2Adapters.readMail,
+    workAdapters: { ...memoryV2Adapters.work,
+      canRun: request => String(onebot.selfId || '') === request.context.botId && !orchestrator.paused && !orchestrator.aborted
+        && getConfig().runtime?.mode === 'active' && !getConfig().runtime?.paused
+        && chatAllowed(`${request.context.kind}:${request.context.peerId}`)
+        && isTimeActive(`${request.context.kind}:${request.context.peerId}`)
+        && chatAllowed(memoryV2.work.chatKey(request.task.delivery_scope)) && isTimeActive(memoryV2.work.chatKey(request.task.delivery_scope))
+        && (memoryV2Adapters.work?.canRun?.(request) ?? true) },
+    workModel: memoryV2Adapters.work?.complete || (args => chatCompletion({ ...args, resourceAccounting: false, retryThinkingParams: false })),
+    maintenanceModel: args => chatCompletion({ ...args, resourceAccounting: false, retryThinkingParams: false }),
+    maintenanceDescriptor: () => ({ baseUrl: getConfig().api?.baseUrl, model: getConfig().api?.model }),
+    maintenanceBotId: () => String(onebot.selfId || ''),
+    maintenanceCanRun: () => !orchestrator.paused && !orchestrator.aborted && !orchestrator.runningChats.size
+      && getConfig().runtime?.mode === 'active' && isTimeActive(),
+    maintenanceAuthorize: context => String(onebot.selfId || '') === context.botId
+      && chatAllowed(`${context.kind}:${context.peerId}`) && isTimeActive(`${context.kind}:${context.peerId}`)
+      && getConfig().runtime?.mode === 'active' && !getConfig().runtime?.paused && !orchestrator.paused && !orchestrator.aborted
+      && (context.kind !== 'group' || !idList(getConfig().blocklist?.[context.peerId]).includes(context.actorId)),
+    authorizeConsole: request => authorize(request) ? 'console-administrator' : null,
     onInvalidate: context => orchestrator.invalidateMemoryScope(context) });
+  const releaseResourceAccountant = setResourceAccountant((request, complete) => memoryV2.accountModel(request, complete));
   // 周期提醒的启动对账：错过多次只补最近一次（12h 窗内留作晚触发，超窗跳到下一期）
   {
     const touched = reminders.reconcileRecurring();
@@ -1558,7 +1577,8 @@ function buildApp({
           actorId: senderId, platformId: event.message_id == null ? '' : String(event.message_id),
           content: segments ? sanitizeUserText(segments.filter(segment => segment?.type === 'text')
             .map(segment => String(segment.data?.text || '')).join('').trim()) : text,
-          occurredAt: event.time ? Math.round(Number(event.time) * 1000) : Date.now(), executeCommands: !catchup });
+          occurredAt: event.time ? Math.round(Number(event.time) * 1000) : Date.now(), executeCommands: !catchup,
+          replyTo: replySegment?.data?.id ?? null, hasImages: media.some(item => item.kind === 'image') });
         if (result?.handled) return;
       } catch {
         log('[memory-v2] INGRESS_BLOCKED');
@@ -3026,6 +3046,7 @@ function buildApp({
   });
   registerStatusRoutes(router, {
     json, getConfig, sessions, onebot, orchestrator, incidentPilotStatus,
+    memoryV2Status: () => memoryV2.status(),
     effects, uiDir: UI_DIR, version: PKG.version, getConfigConflict,
     buildUsageStats, buildUsageBreakdown
   });
@@ -3764,6 +3785,7 @@ function buildApp({
       server.closeIdleConnections?.();
     });
       releaseUsageRecorder();
+      releaseResourceAccountant();
       memoryV2.close();
       store.close();
     } finally {

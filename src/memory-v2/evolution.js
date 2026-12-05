@@ -39,6 +39,13 @@ const CATEGORIES = { general_knowledge: 'knowledge', verified_capability: 'capab
 const own = (o, k) => Object.hasOwn(o, k);
 const hash = value => createHash('sha256').update(value).digest('hex');
 const keyOf = s => JSON.stringify([s.scopeId, s.type, s.id]);
+// Store only a digest of verification metadata. A receipt, directive or scene
+// changing without a correctly bumped upstream revision must still fence use.
+const proofOf = s => hash(JSON.stringify([s.type, s.id, s.botId, s.scopeId, s.actorId, s.kind,
+  s.occurredAt, s.revision, s.status, s.verified, s.runId ?? null, s.procedureId ?? null,
+  s.outcome ?? null, s.receiptId ?? null, s.sceneId ?? null,
+  s.directive?.kind ?? null, s.directive?.runId ?? null, s.directive?.outputFormat ?? null,
+  s.toolVersions ? Object.entries(s.toolVersions).sort(([a], [b]) => a.localeCompare(b)) : null]));
 const fail = code => { throw Object.assign(new Error(`memory-v2-evolution: ${code}`), { code }); };
 function object(value, keys) {
   if (!value || typeof value !== 'object' || Array.isArray(value)
@@ -93,7 +100,7 @@ CREATE TABLE evo_versions (id TEXT PRIMARY KEY, family_id TEXT NOT NULL REFERENC
 CREATE UNIQUE INDEX evo_current ON evo_versions(family_id) WHERE is_current=1;
 CREATE TABLE evo_sources (scope_id TEXT NOT NULL, type TEXT NOT NULL CHECK(type IN ('event','execution')),
   id TEXT NOT NULL, bot_id TEXT NOT NULL, actor_id TEXT NOT NULL, kind TEXT NOT NULL,
-  occurred_at INTEGER NOT NULL, revision INTEGER NOT NULL, PRIMARY KEY(scope_id,type,id));
+  occurred_at INTEGER NOT NULL, revision INTEGER NOT NULL, proof_hash TEXT NOT NULL, PRIMARY KEY(scope_id,type,id));
 CREATE TABLE evo_links (version_id TEXT NOT NULL REFERENCES evo_versions(id), scope_id TEXT NOT NULL,
   type TEXT NOT NULL, source_id TEXT NOT NULL, role TEXT NOT NULL,
   PRIMARY KEY(version_id,scope_id,type,source_id,role));
@@ -112,7 +119,7 @@ CREATE TABLE evo_trials (id TEXT PRIMARY KEY, family_id TEXT NOT NULL REFERENCES
 CREATE TABLE evo_tombstones (scope_id TEXT NOT NULL, type TEXT NOT NULL, source_id TEXT NOT NULL,
   PRIMARY KEY(scope_id,type,source_id));
 CREATE TABLE evo_forget_plans (id TEXT PRIMARY KEY, bot_id TEXT NOT NULL, scope_id TEXT NOT NULL,
-  actor_id TEXT NOT NULL, sources TEXT NOT NULL, status TEXT NOT NULL CHECK(status IN ('pending','completed')));
+  actor_id TEXT NOT NULL, sources TEXT NOT NULL, status TEXT NOT NULL CHECK(status IN ('pending','committing','completed')));
 `;
 
 export class MemoryV2Evolution {
@@ -127,9 +134,10 @@ export class MemoryV2Evolution {
   #generation = 0;
   #tickets = new WeakMap();
   #transaction;
+  #restoreRequired;
 
   constructor({ db, authenticate, resolveEvidence, deletionJournal, config = () => ({}), now = Date.now,
-    transaction } = {}) {
+    transaction, restoreRequired = false } = {}) {
     if (!db?.prepare || !db?.exec || typeof authenticate !== 'function' || typeof resolveEvidence !== 'function'
       || !deletionJournal?.id || typeof deletionJournal.record !== 'function'
       || typeof deletionJournal.replayInto !== 'function' || typeof config !== 'function'
@@ -137,6 +145,7 @@ export class MemoryV2Evolution {
     this.#db = db; this.#authenticate = authenticate; this.#resolve = resolveEvidence;
     this.#journal = deletionJournal; this.#config = config; this.#now = now;
     this.#transaction = transaction;
+    this.#restoreRequired = restoreRequired === true;
   }
 
   #tx(fn) {
@@ -165,15 +174,15 @@ export class MemoryV2Evolution {
     catch { this.#generation++; this.#state = ''; fail('INVALID_CONFIG'); }
     const state = JSON.stringify([config.enabled, config.crossScopeEnabled]);
     if (state !== this.#state) { this.#generation++; this.#state = state; }
-    if (!this.#ready && (config.enabled || this.#exists())) {
+    if (!this.#ready && (config.enabled || this.#exists() || this.#restoreRequired)) {
       if (this.#db.prepare('PRAGMA foreign_keys').get().foreign_keys !== 1) fail('FOREIGN_KEYS_REQUIRED');
       this.#tx(() => {
         if (!this.#exists()) {
           this.#db.exec(SCHEMA);
-          this.#db.prepare('INSERT INTO evo_meta(singleton,schema_version,journal_id) VALUES(1,1,?)').run(this.#journal.id);
+          this.#db.prepare('INSERT INTO evo_meta(singleton,schema_version,journal_id) VALUES(1,2,?)').run(this.#journal.id);
         }
         const meta = this.#meta();
-        if (meta.schema_version !== 1) fail('UNSUPPORTED_SCHEMA');
+        if (meta.schema_version !== 2) fail('UNSUPPORTED_SCHEMA');
         if (meta.journal_id !== this.#journal.id) fail('DELETION_JOURNAL_MISMATCH');
       });
       // Replay must finish before #ready is set, even while runtime is disabled.
@@ -186,15 +195,15 @@ export class MemoryV2Evolution {
     }
     return config;
   }
-  #access(context, { write = false, maintenance = false } = {}) {
+  #access(context, { write = false, maintenance = false, allowPending = false } = {}) {
     const actor = this.#actor(context), config = this.sync();
     if (write && !maintenance && !config.enabled) fail('DISABLED');
     if (!this.#ready) return { actor, config, empty: true };
-    if (!maintenance && this.#meta().blocked) fail('DELETION_PENDING');
+    if (!allowPending && this.#meta().blocked) fail('DELETION_PENDING');
     return { actor, config, empty: false };
   }
   status(context) {
-    const { actor, config, empty } = this.#access(context, { maintenance: true });
+    const { actor, config, empty } = this.#access(context, { maintenance: true, allowPending: true });
     this.#admin(actor);
     return { ...config, initialized: !empty, blocked: !empty && Boolean(this.#meta().blocked),
       ruleVersion: EVOLUTION_RULES.version };
@@ -221,7 +230,7 @@ export class MemoryV2Evolution {
       ON s.scope_id=l.scope_id AND s.type=l.type AND s.id=l.source_id WHERE l.version_id=?
       ORDER BY s.scope_id,s.type,s.id,l.role`).all(id).map(s => ({ scopeId: s.scope_id, type: s.type,
       id: s.id, botId: s.bot_id, actorId: s.actor_id, kind: s.kind, occurredAt: s.occurred_at,
-      revision: s.revision, role: s.role }));
+      revision: s.revision, proofHash: s.proof_hash, role: s.role }));
   }
   #version(f, status, body, sources = []) {
     const current = this.#current(f.id), id = randomUUID(), version = (current?.version ?? 0) + 1;
@@ -252,17 +261,16 @@ export class MemoryV2Evolution {
   }
   #rememberSource(s) {
     const prior = this.#db.prepare('SELECT * FROM evo_sources WHERE scope_id=? AND type=? AND id=?').get(s.scopeId, s.type, s.id);
-    if (prior && (prior.revision !== s.revision || prior.kind !== s.kind || prior.actor_id !== s.actorId
-      || prior.bot_id !== s.botId || prior.occurred_at !== s.occurredAt)) fail('SOURCE_CHANGED');
-    this.#db.prepare('INSERT OR IGNORE INTO evo_sources VALUES(?,?,?,?,?,?,?,?)')
-      .run(s.scopeId, s.type, s.id, s.botId, s.actorId, s.kind, s.occurredAt, s.revision);
+    if (prior && prior.proof_hash !== proofOf(s)) fail('SOURCE_CHANGED');
+    this.#db.prepare('INSERT OR IGNORE INTO evo_sources VALUES(?,?,?,?,?,?,?,?,?)')
+      .run(s.scopeId, s.type, s.id, s.botId, s.actorId, s.kind, s.occurredAt, s.revision, proofOf(s));
   }
   #live(a, sources) {
     if (!sources.length) return false;
     return sources.every(old => {
       try {
         const s = this.#resolveSource(a, { type: old.type, id: old.id }, 'validate', old.scopeId);
-        return s.revision === old.revision && s.kind === old.kind && s.actorId === old.actorId && s.occurredAt === old.occurredAt;
+        return s.revision === old.revision && proofOf(s) === old.proofHash;
       } catch { return false; }
     });
   }
@@ -271,8 +279,8 @@ export class MemoryV2Evolution {
       && s.outcome === 'succeeded' && typeof s.receiptId === 'string' && s.receiptId.trim())) fail('UNSUPPORTED_EVIDENCE');
   }
   provenance(context, source, { sceneId = null } = {}) {
-    const { actor, empty } = this.#access(context);
-    if (empty) fail('DISABLED');
+    const { actor, config, empty } = this.#access(context);
+    if (empty || !config.enabled) fail('DISABLED');
     const s = this.#resolveSource(actor, source);
     if (s.kind === 'fiction' && (!sceneId || s.sceneId !== sceneId)) fail('FICTION_SCENE_REQUIRED');
     const types = { setting: ['character_setting', 'fictional_background', false],
@@ -301,12 +309,12 @@ export class MemoryV2Evolution {
     });
   }
   #observations(familyId) {
-    return this.#db.prepare(`SELECT o.*,s.bot_id,s.actor_id,s.kind,s.occurred_at,s.revision
+    return this.#db.prepare(`SELECT o.*,o.rowid AS ordinal,s.bot_id,s.actor_id,s.kind,s.occurred_at,s.revision,s.proof_hash
       FROM evo_observations o JOIN evo_sources s ON s.scope_id=o.scope_id AND s.type=o.type AND s.id=o.source_id
-      WHERE o.family_id=? AND o.eligible=1 ORDER BY s.occurred_at,o.id`).all(familyId);
+      WHERE o.family_id=? AND o.eligible=1 ORDER BY s.occurred_at,o.rowid`).all(familyId);
   }
   #observationSource(o) { return { scopeId: o.scope_id, type: o.type, id: o.source_id, botId: o.bot_id,
-    actorId: o.actor_id, kind: o.kind, occurredAt: o.occurred_at, revision: o.revision }; }
+    actorId: o.actor_id, kind: o.kind, occurredAt: o.occurred_at, revision: o.revision, proofHash: o.proof_hash }; }
   #growth(f, reason) {
     const observations = this.#observations(f.id);
     const supports = observations.filter(o => o.polarity === 'support'), counters = observations.filter(o => o.polarity === 'counter');
@@ -315,12 +323,31 @@ export class MemoryV2Evolution {
     const windowStart = supports[0]?.occurred_at ?? null, windowEnd = supports.at(-1)?.occurred_at ?? null;
     const spanDays = windowStart === null ? 0 : (windowEnd - windowStart) / DAY;
     const confidence = Math.min(0.95, supportDays / (supportDays + counterDays + 2));
-    const active = supportDays >= EVOLUTION_RULES.minDays && spanDays >= EVOLUTION_RULES.minSpanDays && confidence >= 0.6;
-    const sign = Math.sign(supports.reduce((n, o) => n + o.direction, 0));
-    const change = f.domain === 'tendency' && active ? sign * Math.min(EVOLUTION_RULES.maxTendencyChange,
-      EVOLUTION_RULES.tendencyStep * (1 + Math.floor(spanDays / 30))) : 0;
+    // Quorum belongs to each exact proposed behavior, not its family label.
+    // Otherwise three old successes could certify an unrelated new sentence.
+    const behaviors = [...new Set(supports.map(o => o.behavior))].filter(behavior => {
+      const rows = supports.filter(o => o.behavior === behavior), n = days(rows);
+      return n >= EVOLUTION_RULES.minDays && (rows.at(-1).occurred_at - rows[0].occurred_at) / DAY >= EVOLUTION_RULES.minSpanDays
+        && n / (n + counterDays + 2) >= 0.6;
+    });
+    const active = behaviors.length > 0;
+    // At most one vote per day and one bounded adjustment per 30 evidence days
+    // of elapsed time. Same-day bursts cannot flip direction or accelerate it.
+    const daily = new Map();
+    for (const o of [...supports].sort((a, b) => a.ordinal - b.ordinal)) {
+      const day = Math.floor(o.occurred_at / DAY);
+      if (behaviors.includes(o.behavior) && !daily.has(day)) daily.set(day, o);
+    }
+    let change = 0, adjusted = null, seen = 0, first = null;
+    if (f.domain === 'tendency' && active) for (const [day, o] of [...daily].sort(([a], [b]) => a - b)) {
+      first ??= day; seen++;
+      if (seen < EVOLUTION_RULES.minDays || day - first < EVOLUTION_RULES.minSpanDays || (adjusted !== null && day - adjusted < 30)) continue;
+      change = Math.max(-EVOLUTION_RULES.maxTendencyChange, Math.min(EVOLUTION_RULES.maxTendencyChange,
+        Math.round((change + o.direction * EVOLUTION_RULES.tendencyStep) * 100) / 100));
+      adjusted = day;
+    }
     return this.#version(f, active ? 'active' : supports.length ? 'candidate' : 'revoked', {
-      domain: f.domain, baselineRef: f.baseline_id, behaviors: [...new Set(supports.map(o => o.behavior))],
+      domain: f.domain, baselineRef: f.baseline_id, behaviors,
       counterexamples: [...new Set(counters.map(o => o.behavior))], supportDays, counterDays, confidence,
       stability: spanDays, windowStart, windowEnd, change, reason,
       observationIds: observations.map(o => o.id)
@@ -439,9 +466,9 @@ export class MemoryV2Evolution {
     if (spec.effects.some(effect => !['read', 'send', 'delete', 'permission'].includes(effect))) fail('INVALID_INPUT');
     return spec;
   }
-  #procedure(f, spec, reason, { paused = false, skill = false } = {}) {
+  #procedure(f, spec, reason, { paused = false, skill = false, extraSources = [] } = {}) {
     const trials = this.#db.prepare('SELECT * FROM evo_trials WHERE family_id=? AND spec_id=? ORDER BY sequence,id').all(f.id, spec.id);
-    const body = JSON.parse(spec.body), sources = [];
+    const body = JSON.parse(spec.body), sources = [...extraSources];
     const source = this.#db.prepare('SELECT * FROM evo_sources WHERE scope_id=? AND type=? AND id=?').get(spec.scope_id, spec.type, spec.source_id);
     if (!source) fail('INVALID_SOURCE');
     const convert = s => ({ scopeId: s.scope_id, type: s.type, id: s.id });
@@ -488,6 +515,7 @@ export class MemoryV2Evolution {
     return this.#tx(() => {
       const f = this.#family(actor, input.familyId), current = this.#cas(f.id, input.expectedVersion);
       if (f.kind !== 'procedure' || current.status !== 'active') fail('PROCEDURE_PAUSED');
+      if (!this.#live(actor, this.#links(current.id))) fail('SOURCE_CHANGED');
       const s = this.#resolveSource(actor, input.source), body = JSON.parse(current.body);
       if (s.type !== 'execution' || s.kind !== 'execution' || s.scopeId !== actor.scopeId || s.actorId !== actor.actorId
         || !['succeeded', 'failed', 'unknown'].includes(s.outcome) || s.procedureId !== current.id
@@ -519,7 +547,9 @@ export class MemoryV2Evolution {
       this.#db.prepare("UPDATE evo_trials SET outcome='rejected',feedback_scope=?,feedback_id=? WHERE id=?").run(s.scopeId, s.id, trial.id);
       const body = JSON.parse(current.body), spec = this.#db.prepare('SELECT * FROM evo_specs WHERE id=?').get(body.specId);
       // Rework of an old specification still pauses its current replacement.
-      return this.#procedure(f, spec, 'user_rework', { paused: true });
+      return this.#procedure(f, spec, 'user_rework', { paused: true,
+        extraSources: [{ scopeId: s.scopeId, type: s.type, id: s.id, role: 'rework' },
+          { scopeId: trial.scope_id, type: trial.type, id: trial.source_id, role: 'reworked_execution' }] });
     });
   }
   promoteSkill(context, { familyId, expectedVersion }) {
@@ -590,9 +620,10 @@ export class MemoryV2Evolution {
     }
     return { items, ticket: this.#ticket(actor, dependencies, config) };
   }
-  loadProcedures(context, { trigger, toolVersions }) {
+  loadProcedures(context, { trigger, toolVersions, includeCandidates = false }) {
     const { actor, config, empty } = this.#access(context), currentTools = tools(toolVersions);
     trigger = identifier(trigger);
+    if (typeof includeCandidates !== 'boolean') fail('INVALID_INPUT');
     if (empty || !config.enabled) return { procedures: [], ticket: null };
     const versions = this.#db.prepare(`SELECT v.* FROM evo_versions v JOIN evo_families f ON f.id=v.family_id
       WHERE f.kind='procedure' AND f.bot_id=? AND f.scope_id=? AND f.owner_id=? AND v.is_current=1 AND v.status='active' ORDER BY f.id`)
@@ -600,7 +631,7 @@ export class MemoryV2Evolution {
     const procedures = [], dependencies = [];
     for (const v of versions) {
       const body = JSON.parse(v.body), sources = this.#links(v.id);
-      if (body.stage === 'candidate' || body.trigger !== trigger || !this.#live(actor, sources)
+      if ((body.stage === 'candidate' && !includeCandidates) || body.trigger !== trigger || !this.#live(actor, sources)
         || Object.entries(body.toolVersions).some(([name, version]) => currentTools[name] !== version)) continue;
       dependencies.push(...sources);
       const { specId: _specId, reason: _reason, ...spec } = body;
@@ -619,7 +650,7 @@ export class MemoryV2Evolution {
   }
 
   planForget(context, { sources }) {
-    const { actor, empty } = this.#access(context, { maintenance: true });
+    const { actor, empty } = this.#access(context, { maintenance: true, allowPending: true });
     if (empty) fail('NOT_FOUND');
     sources = list(sources, 100); if (!sources.length) fail('INVALID_INPUT');
     return this.#tx(() => {
@@ -630,7 +661,7 @@ export class MemoryV2Evolution {
           AND (?=1 OR (scope_id=? AND actor_id=?)) ORDER BY scope_id`).all(r.type, r.id, actor.botId,
           actor.isAdmin ? 1 : 0, actor.scopeId, actor.actorId);
         if (!s.length) {
-          const resolved = this.#resolveSource(actor, r);
+          const resolved = this.#resolveSource(actor, r, 'deletion');
           s = [{ scope_id: resolved.scopeId, type: resolved.type, id: resolved.id }];
         }
         for (const row of s) {
@@ -645,20 +676,30 @@ export class MemoryV2Evolution {
       return { id, sources: targets.size, status: 'quarantined' };
     });
   }
-  commitForget(context, { planId }) {
-    const { actor, empty } = this.#access(context, { maintenance: true });
+  commitForget(context, { planId }, { complete = null } = {}) {
+    const { actor, empty } = this.#access(context, { maintenance: true, allowPending: true });
+    if (complete !== null && typeof complete !== 'function') fail('INVALID_INPUT');
     if (empty) fail('NOT_FOUND');
     const plan = this.#db.prepare('SELECT * FROM evo_forget_plans WHERE id=? AND bot_id=?').get(identifier(planId), actor.botId);
     if (!plan || (!actor.isAdmin && (plan.scope_id !== actor.scopeId || plan.actor_id !== actor.actorId))) fail('DENIED');
-    if (plan.status === 'completed') return { deleted: true, scope: 'evolution_only' };
+    if (plan.status === 'completed') return this.#tx(() => {
+      if (complete) syncValue(complete());
+      return { deleted: true, scope: 'evolution_only' };
+    });
     const sources = JSON.parse(plan.sources);
+    // Once journal append has been attempted cancellation cannot safely reopen
+    // readers: append may have committed even if its acknowledgement failed.
+    this.#tx(() => this.#db.prepare("UPDATE evo_forget_plans SET status='committing' WHERE id=?").run(plan.id));
     // Journal BEFORE local erasure: a crash/rollback cannot resurrect an older
     // backup. If append fails, the durable quarantine remains in force.
     syncValue(this.#journal.record(sources.map(s => ({ scope: s.scopeId, kind: s.type, target: s.id }))));
     return this.#tx(() => {
       for (const s of sources) this.#erase(s);
+      // The trusted host joins source/index cleanup to this local transaction.
+      // Durable journal append remains outside it, and failures keep quarantine.
+      if (complete) syncValue(complete());
       this.#db.prepare("UPDATE evo_forget_plans SET status='completed' WHERE id=?").run(plan.id);
-      const pending = this.#db.prepare("SELECT 1 FROM evo_forget_plans WHERE status='pending'").get();
+      const pending = this.#db.prepare("SELECT 1 FROM evo_forget_plans WHERE status!='completed'").get();
       this.#db.prepare('UPDATE evo_meta SET blocked=? WHERE singleton=1').run(pending ? 1 : 0); this.#bump();
       return { deleted: true, scope: 'evolution_only' };
     });
@@ -669,6 +710,26 @@ export class MemoryV2Evolution {
   retractEvidence(context, input) {
     const plan = this.planForget(context, input);
     return this.commitForget(context, { planId: plan.id });
+  }
+  cancelForget(context, { planId }) {
+    const { actor, empty } = this.#access(context, { maintenance: true, allowPending: true });
+    if (empty) fail('NOT_FOUND');
+    return this.#tx(() => {
+      const plan = this.#db.prepare('SELECT * FROM evo_forget_plans WHERE id=? AND bot_id=?').get(identifier(planId), actor.botId);
+      if (!plan || (!actor.isAdmin && (plan.scope_id !== actor.scopeId || plan.actor_id !== actor.actorId))) fail('DENIED');
+      if (plan.status !== 'pending') fail('DELETION_PENDING');
+      this.#db.prepare('DELETE FROM evo_forget_plans WHERE id=?').run(plan.id);
+      const pending = this.#db.prepare("SELECT 1 FROM evo_forget_plans WHERE status!='completed'").get();
+      this.#db.prepare('UPDATE evo_meta SET blocked=? WHERE singleton=1').run(pending ? 1 : 0); this.#bump();
+      return { canceled: true };
+    });
+  }
+  pendingForgetPlans(context) {
+    const { actor, empty } = this.#access(context, { maintenance: true, allowPending: true });
+    if (empty) return [];
+    return this.#db.prepare(`SELECT id,sources FROM evo_forget_plans WHERE bot_id=? AND status!='completed'
+      AND (?=1 OR (scope_id=? AND actor_id=?)) ORDER BY id`).all(actor.botId, actor.isAdmin ? 1 : 0, actor.scopeId, actor.actorId)
+      .map(p => ({ id: p.id, sources: JSON.parse(p.sources).length, status: 'quarantined' }));
   }
   #erase(s) {
     const changed = this.#db.prepare('INSERT OR IGNORE INTO evo_tombstones VALUES(?,?,?)').run(s.scopeId, s.type, s.id).changes;
@@ -685,6 +746,10 @@ export class MemoryV2Evolution {
     this.#db.prepare('DELETE FROM evo_specs WHERE scope_id=? AND type=? AND source_id=?').run(s.scopeId, s.type, s.id);
     for (const row of affected) {
       const f = this.#db.prepare('SELECT * FROM evo_families WHERE id=?').get(row.family_id);
+      // Human labels may themselves quote the erased material. Retain stable
+      // internal IDs, not a forgotten private phrase in a family name/domain.
+      this.#db.prepare('UPDATE evo_families SET name=?,domain=? WHERE id=?')
+        .run(f.id, f.kind === 'procedure' ? 'procedure' : f.domain, f.id);
       if (f.kind === 'growth') this.#growth(f, 'source_removed');
       if (f.kind === 'procedure') {
         const spec = this.#db.prepare('SELECT * FROM evo_specs WHERE family_id=? ORDER BY sequence DESC,id LIMIT 1').get(f.id);

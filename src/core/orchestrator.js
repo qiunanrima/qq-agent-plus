@@ -1576,9 +1576,10 @@ export class Orchestrator {
     runId = ''
   }) {
     const mode = conversation?.mode || 'legacy';
-    if (session.privateContext) {
-      if (mode === 'lifecycle') this.store.commitLifecycleRun({ chatKey, leaseId, runId, persistThread: false, closeReason: 'private-context' });
-      else this.store.closeConversationThread?.(chatKey, 'private-context');
+    if (session.privateContext || session.topicContext) {
+      const closeReason = session.privateContext ? 'private-context' : 'topic-context';
+      if (mode === 'lifecycle') this.store.commitLifecycleRun({ chatKey, leaseId, runId, persistThread: false, closeReason });
+      else this.store.closeConversationThread?.(chatKey, closeReason);
       return;
     }
     const currentMode = conversationConfigForChat(chatKey).mode;
@@ -1902,16 +1903,26 @@ export class Orchestrator {
     const identityPilot = this.getIdentityPilot();
     const identityAvailable = identityPilotEnabled(cfg) && identityPilot?.active === true;
     let memoryTurn = null;
-    if (this.memoryV2?.sync() && !channel && !cfg.codexCli?.enabled && !cfg.antigravityCli?.enabled && !cfg.modelFallback?.enabled) {
-      const actors = new Set((triggerEntries || []).filter(entry => !entry.self).map(entry => String(entry.senderId || '')).filter(Boolean));
-      const actorId = kind === 'private' ? String(chatId) : actors.size === 1 ? [...actors][0] : null;
+    const memoryToolsAvailable = !cfg.codexCli?.enabled && !cfg.antigravityCli?.enabled && !cfg.modelFallback?.enabled;
+    if (this.memoryV2?.sync() && !channel) {
+      const lastActor = (triggerEntries || []).filter(entry => !entry.self && entry.senderId).at(-1);
+      const actorId = kind === 'private' ? String(chatId) : lastActor ? String(lastActor.senderId) : null;
       if (actorId) memoryTurn = this.memoryV2.beginTurn({ botId: String(this.onebot.selfId || ''), kind, peerId: String(chatId), actorId }, {
+        isCurrentIdentity: context => String(this.onebot.selfId || '') === context.botId,
         onSensitive: () => {
           session.privateContext = true;
           this.store.closeConversationThread?.(chatKey, 'private-context');
           this.sessions.update(session.id);
         }
       });
+    }
+    const topicContext = memoryTurn ? this.memoryV2.prepareTopicTurn(memoryTurn, triggerEntries)
+      : this.memoryV2?.sync() && !channel ? { triggerEntries: [], store: { recent: () => [] } } : null;
+    if (topicContext) {
+      triggerEntries = topicContext.triggerEntries;
+      session.topicContext = true;
+      this.store.closeConversationThread?.(chatKey, 'topic-context');
+      thread = null;
     }
     const friendProposalAvailable = identityAvailable && friendProposalEnabled() && promptFriendProposalEnabled(cfg);
     // 模型自安排唤醒的独立开关：关掉后连工具带提示词一起摘掉，
@@ -1990,7 +2001,7 @@ export class Orchestrator {
     // 授权由注册表自己收口（总开关 / enabledIds / 进程状态 / manifest 声明，默认拒）——
     // 内置工具的默认是"放行"（platformToolAllowed 对未登记工具返回 true），插件绝不能沿用那个默认。
     const pluginToolDefs = this.getPlugins?.()?.toolDefsFor?.({ chatKey }) ?? [];
-    if (memoryTurn) toolDefs.push(...this.memoryV2.toolDefs(memoryTurn));
+    if (memoryTurn && memoryToolsAvailable) toolDefs.push(...this.memoryV2.toolDefs(memoryTurn));
     const mcpToolDefs = this.getMcp?.()?.toolDefsFor?.() ?? [];
     const builtinToolDefs = toolDefs;   // 前缀哈希用它（见下），插件/MCP 工具只按名字参与
     const personaBackground = new PersonaBackground({ dataDir: DATA_DIR });
@@ -2000,7 +2011,7 @@ export class Orchestrator {
       backgroundPrompt = personaBackground.prompt(persona);
       toolDefs.push(...personaBackground.toolDefs(persona));
       if (backgroundPrompt) {
-        const recent = this.store.recent(chatKey, { limit: 8, scope: 'chat' })
+        const recent = (topicContext?.store || this.store).recent(chatKey, { limit: 8, scope: 'chat' })
           .filter((m) => m.eventKind !== 'game-secret');
         const triggered = new Set((triggerEntries || []).map((m) => m.id));
         const scanText = [...recent.filter((m) => !triggered.has(m.id)), ...(triggerEntries || [])]
@@ -2085,7 +2096,7 @@ export class Orchestrator {
       .digest('hex');
 
     let priorProviderMessages = [];
-    if (conversationCfg.mode === 'lifecycle' && thread?.mode === 'lifecycle'
+    if (!topicContext && conversationCfg.mode === 'lifecycle' && thread?.mode === 'lifecycle'
       && ['active', 'listening'].includes(thread.state)) {
       if (thread.promptHash && thread.promptHash !== promptPrefixHash) {
         this.store.closeConversationThread?.(chatKey, 'prompt-prefix-changed');
@@ -2116,6 +2127,7 @@ export class Orchestrator {
 
     // 动态上下文只供本轮读取，不写入生命周期 transcript。
     const snapshotParts = humanLines ? [humanLines] : [];
+    if (topicContext?.clarification) snapshotParts.push(topicContext.clarification);
     const bindingContext = channel?.bindingContext?.(chatKey, (triggerEntries || []).map(row => row.senderId))
       || (!channel ? wechatBindingContext(cfg.agentWechat, { chatKey, participantIds: (triggerEntries || []).map(row => row.senderId) }) : '');
     if (bindingContext) snapshotParts.push(bindingContext);
@@ -2123,7 +2135,7 @@ export class Orchestrator {
       snapshotParts,
       chatKey, kind, chatId, chatName,
       triggerEntries,
-      store: this.store,
+      store: topicContext?.store || this.store,
       stickerEntries,
       gameContext: this.getGames?.()?.summaryFor(chatKey) || '',
       slangContext,
@@ -2884,7 +2896,12 @@ export class Orchestrator {
       // Still selected by the original timer/store, with a deterministic v2
       // adapter instead of feeding the reminder body to another model run.
       if (item.memoryV2) {
-        if (!this.paused && canRun(item.chatKey)) void this.memoryV2?.dispatchDue(item, botId)
+        // Queue delays may outlive the active bot account or runtime permission.
+        // The same live guard is checked again at the final transport boundary.
+        if (!this.paused && canRun(item.chatKey)) void this.memoryV2?.dispatchDue(item, botId, {
+          isCurrentIdentity: ctx => ctx.botId === String(this.onebot.selfId || '')
+            && !this.paused && !this.aborted && canRun(item.chatKey)
+        })
           .catch(() => log.error('[memory-v2] REMINDER_DISPATCH_FAILED'));
         continue;
       }
@@ -3262,7 +3279,8 @@ export class Orchestrator {
     }
     try {
       if (timeoutMs) signal = AbortSignal.any([...(signal ? [signal] : []), AbortSignal.timeout(timeoutMs)]);
-       const response = await chatCompletion({ usageTracked: true, messages, tools, signal, maxTokens, temperature: 0.2, purpose: 'judge', thinkingIntent });
+       const response = await chatCompletion({ usageTracked: true, messages, tools, signal, maxTokens, temperature: 0.2,
+         purpose: 'judge', thinkingIntent, resourceTier: usageSource === 'subagent' ? 'executor' : 'chat' });
        this.#recordExternalUsage(response, '', usageSource);
       if (session) this.#recordAuxiliaryUsage(session, response);
       return response;

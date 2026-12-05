@@ -1,4 +1,5 @@
 import { memoryError } from './store.js';
+import { registerWorkRoutes } from './work-routes.js';
 
 // The host router authenticates every route. These identity selectors belong to
 // the console administrator; model tools never accept scope or actor overrides.
@@ -16,6 +17,7 @@ export function registerMemoryV2Routes(router, { json, readBody, memory, auditWr
   const context = body => memory.scopeContext(body);
   const confirm = body => { if (body.confirm !== true) throw memoryError('CONFIRMATION_REQUIRED'); };
   const audit = (action, ctx, req) => auditWrite(`memory-v2.${action}`, ctx.scopeId, { req, ok: true });
+  registerWorkRoutes({ route, context, confirm, audit, memory });
 
   route('GET', '/api/memory-v2/status', () => memory.status());
   route('GET', '/api/memory-v2/scopes', () => ({ scopes: memory.scopes() }));
@@ -51,19 +53,19 @@ export function registerMemoryV2Routes(router, { json, readBody, memory, auditWr
     confirm(body); const ctx = context(body);
     const plan = memory.planForget(ctx, String(body.memoryId || ''));
     audit('forget-plan', ctx, req);
-    return { plan: { memoryId: plan.memoryId, epoch: plan.epoch, targetCount: plan.targets.length, reminders: plan.reminders } };
+    return { plan: { memoryId: plan.memoryId, epoch: plan.epoch, targetCount: plan.targets.length, reminders: plan.reminders,
+      ...(plan.work ? { work: plan.work } : {}) } };
   });
   route('POST', '/api/memory-v2/forget/commit', (body, req) => {
     confirm(body); const ctx = context(body);
-    const plan = memory.forgetPlans.get(`${ctx.scopeId}:${ctx.actorId}`);
+    const plan = memory.recoverForgetPlan(ctx, body.memoryId, body.epoch);
     if (!plan || plan.memoryId !== body.memoryId || plan.epoch !== body.epoch) throw memoryError('CONFLICT');
-    const result = memory.commitForget(ctx, plan, body.taskAction);
+    const result = memory.commitForget(ctx, plan, body.taskAction, body.minimal);
     audit('forget-commit', ctx, req); return result;
   });
   route('POST', '/api/memory-v2/forget/cancel', (body, req) => {
     confirm(body); const ctx = context(body);
-    memory.store.cancelForget(ctx, body.epoch);
-    memory.forgetPlans.delete(`${ctx.scopeId}:${ctx.actorId}`);
+    memory.cancelForget(ctx, body.epoch);
     memory.invalidate(ctx); audit('forget-cancel', ctx, req); return {};
   });
   route('POST', '/api/memory-v2/reminders/cancel', (body, req) => {
@@ -75,5 +77,30 @@ export function registerMemoryV2Routes(router, { json, readBody, memory, auditWr
     confirm(body); const ctx = context(body);
     const result = memory.reconcileReminder(ctx, String(body.schedulerId || ''), body.outcome);
     audit('reminder-reconcile', ctx, req); return result;
+  });
+  route('POST', '/api/memory-v2/evolution/records', (body, req) => {
+    const ctx = context(body);
+    return { ...memory.evolution.operate(req, ctx, 'inspect'), sources: memory.evolution.sourceList(req, ctx) };
+  });
+  route('POST', '/api/memory-v2/evolution/source', (body, req) => {
+    const ctx = context(body);
+    return { source: memory.evolution.sourceDetails(req, ctx, body.source) };
+  });
+  route('POST', '/api/memory-v2/evolution/operate', (body, req) => {
+    confirm(body);
+    if (Object.keys(body).some(key => !['scopeId', 'actorId', 'action', 'input', 'confirm'].includes(key))) throw memoryError('INVALID_INPUT');
+    const ctx = context(body);
+    const result = memory.evolution.operate(req, ctx, body.action, body.input);
+    audit('evolution-change', ctx, req); return { result };
+  });
+  route('POST', '/api/memory-v2/evolution/forget/plan', (body, req) => {
+    confirm(body); const ctx = context(body);
+    const plan = memory.evolution.planSourceForget(req, ctx, body.sources);
+    audit('evolution-forget-plan', ctx, req); return { plan };
+  });
+  for (const action of ['commit', 'cancel']) route('POST', `/api/memory-v2/evolution/forget/${action}`, (body, req) => {
+    confirm(body); const ctx = context(body);
+    const result = memory.evolution.finishSourceForget(req, ctx, { planId: body.planId, cancel: action === 'cancel' });
+    audit(`evolution-forget-${action}`, ctx, req); return result;
   });
 }

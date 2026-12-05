@@ -93,3 +93,12 @@
 - [ROLEPLAY.md](ROLEPLAY.md)
 - [SUBAGENTS.md](SUBAGENTS.md)
 - [WEB_SEARCH.md](WEB_SEARCH.md)
+
+## 记忆与轻量任务 v2
+
+- [设计与验收场景](MEMORY_V2_DESIGN.md)
+- [本地实施计划与回放结果](MEMORY_V2_PLAN.md)
+- [运行、备份与恢复](MEMORY_V2_OPERATIONS.md)
+- [后台抽取与预算](MEMORY_V2_MAINTENANCE.md)
+- [成长模块接入说明](MEMORY_V2_P3_HANDOFF.md)
+- [验证记录与已知限制](MEMORY_V2_VERIFICATION.md)

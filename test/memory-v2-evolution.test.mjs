@@ -62,7 +62,7 @@ function fixture(t, initial = { enabled: true }) {
   const getBaseline = () => baseline ??= domain.defineBaseline(admin, { name: 'core-v1', text: 'Stable synthetic identity; afraid of thunder.', tendencies: { caution: 0.4 } });
   const growth = (c = u1, extra = {}) => domain.recordGrowth(c, { name: `trait-${++serial}`, domain: 'habit',
     baselineId: getBaseline().id, source: source(c), behavior: 'Take a short pause before answering.', expectedVersion: 0, ...extra });
-  const mature = (c = u1, domainName = 'knowledge', behaviors = ['Separate light and shadow.', 'Check large shapes.', 'Compare values.']) => {
+  const mature = (c = u1, domainName = 'knowledge', behaviors = Array(3).fill('Separate light and shadow.')) => {
     let g;
     for (let i = 0; i < 3; i++) {
       if (i) now += 7 * DAY;
@@ -95,6 +95,20 @@ test('defaults are off; construction, graduation and disabled reads create no mu
   assert.throws(() => f.growth(), code('DISABLED'));
   assert.throws(() => normalizeEvolutionConfig({ enabled: 'yes' }));
   assert.throws(() => normalizeEvolutionConfig({ enabled: true, unknown: true }));
+});
+
+test('proof-bearing schema is versioned and incompatible standalone versions fail before evidence is read', t => {
+  const f = fixture(t); f.growth();
+  assert.equal(f.db.prepare('SELECT schema_version FROM evo_meta').get().schema_version, 2);
+  const sources = f.db.prepare('SELECT * FROM evo_sources').all();
+  for (const version of [1, 3]) {
+    f.db.prepare('UPDATE evo_meta SET schema_version=?').run(version);
+    const reopened = new MemoryV2Evolution(f.options);
+    const calls = f.calls();
+    assert.throws(() => reopened.compile(f.u1), code('UNSUPPORTED_SCHEMA'));
+    assert.equal(f.calls(), calls);
+    assert.deepEqual(f.db.prepare('SELECT * FROM evo_sources').all(), sources);
+  }
 });
 
 test('authenticated actor context and genuine canonical sources cannot be supplied by model arguments', t => {
@@ -151,7 +165,7 @@ test('deduplication, counterexamples, bounded tendencies, ordinary decay and det
 });
 
 test('14 group B receives only exact administrator-reviewed general text; group A narrative stays local', t => {
-  const f = fixture(t), g = f.mature(f.a, 'knowledge', ['A_PRIVATE_DRAWING_MARKER', 'Unique red umbrella episode.', 'Distinctive private wording.']);
+  const f = fixture(t), g = f.mature(f.a, 'knowledge', Array(3).fill('A_PRIVATE_DRAWING_MARKER: unique red umbrella episode.'));
   assert.deepEqual(f.domain.compile(f.b).items, []);
   assert.throws(() => f.domain.proposePublication(f.a, { growthIds: [g.id], category: 'general_knowledge', text: 'Study light and shadow.' }), code('CROSS_SCOPE_DISABLED'));
   f.config({ enabled: true, crossScopeEnabled: true });
@@ -209,14 +223,14 @@ test('13 multiple bases recompute from surviving independently attributed observ
   let g = f.growth(f.u1, { source: secret, behavior: 'REMOVABLE_SECRET' });
   const originalId = g.id;
   for (let i = 0; i < 3; i++) {
-    f.advance(7 * DAY); g = f.growth(f.u1, { familyId: g.familyId, expectedVersion: g.version, behavior: `Clean independent habit ${i}.` });
+    f.advance(7 * DAY); g = f.growth(f.u1, { familyId: g.familyId, expectedVersion: g.version, behavior: 'Clean independently confirmed habit.' });
   }
   const other = f.mature(f.u2);
   f.domain.retractEvidence(f.u1, { sources: [secret] });
   const versions = f.domain.inspect(f.u1, { familyId: g.familyId })[0].versions;
   const recomputed = versions.at(-1);
   assert.equal(recomputed.status, 'active'); assert.equal(recomputed.body.supportDays, 3);
-  assert.equal(recomputed.body.behaviors.length, 3);
+  assert.equal(recomputed.body.behaviors.length, 1);
   assert.ok(!JSON.stringify(versions).includes('REMOVABLE_SECRET'));
   assert.equal(versions.find(v => v.id === originalId).status, 'redacted');
   assert.equal(f.domain.compile(f.u2).items.length, 1);
@@ -365,8 +379,11 @@ test('journal failure leaves durable quarantine, retry is idempotent and foreign
   assert.throws(() => f.domain.commitForget(f.u1, { planId: plan.id }));
   assert.equal(f.domain.status(f.admin).blocked, true);
   assert.throws(() => f.domain.compile(f.u1), code('DELETION_PENDING'));
+  assert.throws(() => f.domain.inspect(f.admin), code('DELETION_PENDING'));
   const reopened = new MemoryV2Evolution(f.options);
   assert.throws(() => reopened.compile(f.u1), code('DELETION_PENDING'));
+  assert.deepEqual(reopened.pendingForgetPlans(f.u1), [plan]);
+  assert.deepEqual(reopened.pendingForgetPlans(f.u2), []);
   f.journal.fail = false; reopened.commitForget(f.u1, { planId: plan.id });
   assert.equal(reopened.commitForget(f.u1, { planId: plan.id }).deleted, true);
   assert.ok(!JSON.stringify(reopened.inspect(f.u1, { familyId: g.familyId })).includes('QUARANTINED_SECRET'));

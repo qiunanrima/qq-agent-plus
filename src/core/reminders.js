@@ -531,6 +531,9 @@ export class ReminderStore {
    *  否则一条永远发不出去的提醒会每 5 分钟重试、永远不过期（2026-10-21 复审 P1）。 */
   expired(now = Date.now()) {
     return this.items.filter((it) => {
+      // Work owns its explicit missed/grace policy and any admitted occurrence.
+      // Generic expiry must not advance an uncertain external write to a new run.
+      if (it.memoryV2?.workTaskId) return false;
       if (it.status !== 'pending') return false;
       const at = Number(it.at) || 0;
       const originalAt = Number(it.originalAt) || at;
@@ -674,6 +677,7 @@ export class ReminderStore {
   reconcileRecurring(now = Date.now(), { quiet = null } = {}) {
     const touched = [];
     for (const it of this.items) {
+      if (it.memoryV2?.workTaskId) continue;
       if (it.status !== 'pending' || !it.repeat || typeof it.repeat !== 'object') continue;
       if (Number(it.at) > now) continue;
       const lateMs = now - Number(it.at);
