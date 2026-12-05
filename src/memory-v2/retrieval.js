@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
-import { memoryError, normalizeText } from './store.js';
+import { memoryError } from './error.js';
+import { normalizeText } from './normalize-text.js';
 import { clusterKey, cues, rankAuthorized } from './rank.js';
 import { RETRIEVAL_SCHEMA } from './retrieval-schema.js';
 import { normalizeRetrievalConfig } from './retrieval-config.js';

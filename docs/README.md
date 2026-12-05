@@ -102,3 +102,5 @@
 - [后台抽取与预算](MEMORY_V2_MAINTENANCE.md)
 - [成长模块接入说明](MEMORY_V2_P3_HANDOFF.md)
 - [验证记录与已知限制](MEMORY_V2_VERIFICATION.md)
+- [检索机制与索引维护](MEMORY_V2_RETRIEVAL.md)
+- [项目、任务与执行器](MEMORY_V2_WORK.md)

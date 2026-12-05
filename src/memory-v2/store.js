@@ -9,7 +9,8 @@ import { ReminderContinuations } from './reminder-continuations.js';
 
 import { memoryError } from './error.js';
 export { memoryError };
-export const normalizeText = value => String(value).normalize('NFKC').toLocaleLowerCase().replace(/\s+/gu, ' ').trim();
+import { normalizeText } from './normalize-text.js';
+export { normalizeText };
 const id = () => crypto.randomUUID();
 const platformKey = (scopeId, platformId) => crypto.createHash('sha256').update(JSON.stringify([scopeId, platformId])).digest('hex');
 const row = value => value ? { ...value } : null;
