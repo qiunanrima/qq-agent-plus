@@ -1,6 +1,6 @@
 // A separate database; deliberately DELETE journal mode until deployment backup
 // tooling has an explicit contract for this module. Never imports legacy memory.
-export const SCHEMA_VERSION = 2;
+export const SCHEMA_VERSION = 3;
 const REMINDER_LINKS = `CREATE TABLE reminder_links (
   link_id TEXT PRIMARY KEY, request_key TEXT NOT NULL UNIQUE,
   scope_id TEXT NOT NULL REFERENCES scopes(scope_id), actor_id TEXT NOT NULL,
@@ -17,6 +17,10 @@ export const MIGRATE_V2 = `ALTER TABLE reminder_links RENAME TO reminder_links_v
   INSERT INTO reminder_links SELECT * FROM reminder_links_v1;
   DROP TABLE reminder_links_v1;
   ${INGRESS_RECEIPTS}`;
+export const MIGRATE_V3 = `CREATE TABLE IF NOT EXISTS forget_plans (
+  scope_id TEXT PRIMARY KEY REFERENCES scopes(scope_id), actor_id TEXT NOT NULL,
+  memory_id TEXT NOT NULL, epoch INTEGER NOT NULL
+);`;
 export const SCHEMA = `
 CREATE TABLE scopes (
   scope_id TEXT PRIMARY KEY, bot_id TEXT NOT NULL, kind TEXT NOT NULL CHECK(kind IN ('private','group')),
@@ -99,4 +103,5 @@ CREATE TABLE topic_slots (
 CREATE INDEX topics_scope ON topic_slots(scope_id,status,last_active_at);
 ${REMINDER_LINKS}
 ${INGRESS_RECEIPTS}
+${MIGRATE_V3}
 `;

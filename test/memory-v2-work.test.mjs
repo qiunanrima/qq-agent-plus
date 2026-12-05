@@ -74,7 +74,7 @@ function fixture(t, options = {}) {
     } });
   let work = new MemoryV2Work(args()); work.sync();
   let ctx = store.context(identity), n = 0;
-  t.after(async () => { await work.drain(); work.close(); store.close(); chat.close(); });
+  t.after(async () => { work.stop(); await work.drain(); work.close(); store.close(); chat.close(); });
   const source = (content = 'Synthetic delegation', context = ctx) => store.recordEvent(context, { platformId: `M${++n}`, content, occurredAt: Date.now() }).event_id;
   const runOf = taskId => store.db.prepare('SELECT * FROM work_runs WHERE task_id=? ORDER BY created_at,rowid DESC').get(taskId);
   return { directory, filename, chat, settings, tools, calls, sends, modelCalls, releases, permissions, eventMap, sender, source, runOf,
@@ -130,6 +130,20 @@ test('projects preserve formal decision revisions, reject stale updates, archive
   assert.equal(projects.list(f.ctx).length, 0); assert.equal(projects.find(f.ctx, 'Synthetic project').revision, 6);
   const other = f.store.context({ ...identity, botId: 'B2' });
   assert.throws(() => projects.get(other, project.project_id), /DENIED/);
+});
+
+test('no-store policy rejects generated item and resource text without changing project history', t => {
+  const f = fixture(t), projects = f.work.projects;
+  const project = projects.create(f.ctx, { sourceId: f.source(), title: 'Synthetic project', goal: 'Keep authorized metadata' });
+  const marker = 'SYNTHETIC_EXCLUDED_PROJECT_DETAIL';
+  f.store.setNoStore(f.ctx, marker);
+  const sourceId = f.source('Update project metadata');
+  assert.throws(() => projects.item(f.ctx, { projectId: project.project_id, expectedRevision: 1, sourceId, title: marker }), /NO_STORE/);
+  assert.throws(() => projects.resource(f.ctx, { projectId: project.project_id, expectedRevision: 1, sourceId,
+    kind: 'file', ref: 'fixture-file', revision: '1', summary: marker }), /NO_STORE/);
+  const saved = projects.get(f.ctx, project.project_id, { history: true });
+  assert.equal(saved.revision, 1); assert.deepEqual(saved.items, []); assert.deepEqual(saved.resources, []);
+  assert.equal(saved.revisions.length, 1); assert.equal(JSON.stringify(saved).includes(marker), false);
 });
 
 test('one source deduplicates queue creation; a fresh delegation gets a new run; direct reads need no model', async t => {
@@ -474,6 +488,7 @@ test('an in-flight result cannot be joined by a different actor or scope', async
   assert.equal((await running).status, 'completed');
   f.settings.enabled = false; f.work.sync();
   assert.equal(f.work.result(f.ctx, runId).summary, 'Private owner result');
+  f.settings.owner = 'U2'; assert.throws(() => f.work.result(f.ctx, runId), /OWNER_UNVERIFIED/);
 });
 
 test('a changed final delivery scope invalidates a previously approved public write', async t => {
@@ -578,6 +593,35 @@ test('reconciliation of an expired schedule cannot revive its task or retry an i
   assert.equal((await running).status, 'expired');
   f.reboot(); assert.deepEqual(f.scheduler.due(), []);
   assert.equal(f.work.task(f.ctx, task.task_id).status, 'expired'); assert.equal(f.calls.length, 1);
+});
+
+test('owner reconciliation preserves deletion quarantine and cannot reopen a deleted scheduled task', async t => {
+  for (const outcome of ['sent', 'not_sent']) for (const choice of ['cancel', 'commit']) {
+    const f = fixture(t), task = direct(f, [{ key: 'hint', tool: 'work.notify', args: { text: 'SYNTHETIC_DELETE_PENDING_WRITE' } }],
+      { schedule: { at: Date.now() + 60000, timezone: 'UTC' } });
+    const send = f.sender.sendTextBatch;
+    f.sender.sendTextBatch = async (_key, _parts, options) => { options.beforeSend(); throw new Error('Synthetic unknown delivery'); };
+    t.mock.timers.tick(60000);
+    const item = f.scheduler.due()[0];
+    assert.equal((await f.work.dispatchDue(item, 'B1')).status, 'needs_reconcile');
+    const step = f.store.db.prepare('SELECT * FROM work_steps').get();
+    const plan = f.work.planForget(f.ctx, [{ type: 'task', id: task.task_id }]);
+    if (choice === 'commit') f.work.commitForget(f.ctx, plan, { taskAction: 'cancel' });
+    const status = choice === 'commit' ? 'canceled' : 'paused_by_forget';
+    assert.equal(f.work.reconcileStep(f.ctx, { stepId: step.step_id, outcome, receipt: { id: 'verified-owner-decision' } }).status, status);
+    assert.equal(f.work.task(f.ctx, task.task_id, { inspect: true, allowFrozen: true }).status, status);
+    assert.deepEqual(f.scheduler.due(), []);
+    if (choice === 'cancel') f.work.cancelForget(f.ctx, plan);
+    f.reboot(); f.sender.sendTextBatch = send; f.work.recoverSchedules('B1');
+    if (choice === 'commit') {
+      assert.deepEqual(f.scheduler.due(), []);
+      assert.equal(f.work.task(f.ctx, task.task_id).status, 'canceled');
+      assert.equal((await f.work.run(f.ctx, step.run_id)).status, 'canceled');
+    } else {
+      assert.equal((await f.work.dispatchDue(f.scheduler.due()[0], 'B1')).status, 'completed');
+    }
+    assert.equal(f.sends.length, choice === 'cancel' && outcome === 'not_sent' ? 1 : 0);
+  }
 });
 
 test('budget settlement failures retain the reservation without retrying accepted writes', async t => {

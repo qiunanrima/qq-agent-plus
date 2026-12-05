@@ -8,6 +8,9 @@
 4. P3 加入可回滚的成长、流程学习和只读模拟，实验默认关闭。
 5. 按设计第 13 节逐项记录真实测试结果，完成恢复演练、前端冒烟和成本对照。未测项保持待验。
 
+P2 项目、五种触发及隔离执行的配置、适配器契约、管理接口、迁移、删除恢复、回退和验证边界见
+[MEMORY_V2_WORK.md](MEMORY_V2_WORK.md)。
+
 ## 接入核查（a559a15）
 
 - 私聊和群聊经 src/console/app.js 的 handleOneBotEvent 按会话串行进入 ingestOneBotEvent，再到 ingestMessage。群屏蔽及白名单校验已在入库前。其后的富化、appendIncoming、appendSelf 和消息回显均须考虑免记。只在 v2 库过滤会让原文留在聊天历史。

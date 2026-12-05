@@ -516,6 +516,46 @@ export class ReminderStore {
     return hit;
   }
 
+  // The memory owner supplies a durable, approved minimal projection. Preserve
+  // its occurrence identity across restore; copy no previous payload fields.
+  projectMinimal(entry) {
+    if (!entry?.scheduler_id || !entry.link_id || !entry.bot_id || !entry.actor_id || !entry.scope_id
+      || !entry.request_key || !entry.occurrence_id || !Number.isSafeInteger(entry.at)
+      || !validTimezone(entry.timezone) || typeof entry.text !== 'string' || entry.text.length > MAX_REMINDER_TEXT) {
+      throw Object.assign(new Error('Invalid reminder projection'), { code: 'INVALID_INPUT' });
+    }
+    const status = { scheduled: 'pending', needs_reconcile: 'failed', completed: 'fired',
+      canceled: 'canceled', expired: 'expired', failed: 'failed' }[entry.status];
+    if (!status || (status === 'pending' && !entry.text)) throw Object.assign(new Error('Invalid reminder projection'), { code: 'INVALID_INPUT' });
+    const value = { id: entry.scheduler_id, chatKey: `private:${entry.actor_id}`, at: entry.at,
+      originalAt: entry.at, text: entry.text, createdBy: '', targetName: '', status,
+      requestKey: entry.request_key, occurrenceId: entry.occurrence_id,
+      memoryV2: { botId: entry.bot_id, actorId: entry.actor_id, scopeId: entry.scope_id, linkId: entry.link_id, retained: true },
+      ...(entry.status === 'needs_reconcile' ? { error: 'needs_reconcile' } : {}) };
+    const existing = this.items.find(item => item.id === value.id);
+    // The scheduler owns bounded retry timing, counts and expiry. Only an
+    // already-minimal projection may contribute these numeric fields; an old
+    // source-backed snapshot contributes no payload or metadata.
+    if (existing?.memoryV2?.retained === true && existing.occurrenceId === entry.occurrence_id) {
+      for (const key of ['at', 'originalAt', 'deliveryAttempts']) {
+        if (Number.isSafeInteger(existing[key]) && existing[key] >= 0) value[key] = existing[key];
+      }
+    }
+    if (existing && JSON.stringify(existing) === JSON.stringify(value)) return existing;
+    if (this.loadFailed) throw Object.assign(new Error('Reminder recovery unavailable'), { code: 'PERSISTENCE_FAILED' });
+    if (existing && existing.memoryV2?.linkId !== entry.link_id) throw Object.assign(new Error('Reminder projection conflict'), { code: 'CONFLICT' });
+    const previous = existing && { ...existing };
+    if (existing) { for (const key of Object.keys(existing)) delete existing[key]; Object.assign(existing, value); }
+    else this.items.push(value);
+    try { this.#save(); }
+    catch (error) {
+      if (existing) { for (const key of Object.keys(existing)) delete existing[key]; Object.assign(existing, previous); }
+      else this.items = this.items.filter(item => item !== value);
+      throw error;
+    }
+    return existing || value;
+  }
+
   list(chatKey, { includeDone = false } = {}) {
     return this.items
       .filter((it) => it.chatKey === chatKey && (includeDone || it.status === 'pending'))
@@ -619,6 +659,16 @@ export class ReminderStore {
     try { this.#save(); }
     catch (error) { Object.assign(hit, previous); throw error; }
     return hit;
+  }
+
+  // Work may resume the same admitted occurrence once every uncertain step
+  // has an owner decision. Completed steps remain protected by work receipts;
+  // this does not create a new occurrence or authorize another external write.
+  rearmReconciledWork(id) {
+    if (!this.items.some(item => item.id === id && item.memoryV2?.workTaskId)) {
+      throw Object.assign(new Error('Work reconciliation conflict'), { code: 'CONFLICT' });
+    }
+    return this.rearmConfirmedUnsent(id);
   }
 
   /** 跳过一期（迟到太久/被挡）：按周期 re-arm 到下一次，但不算正常触发。 */

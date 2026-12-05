@@ -58,6 +58,10 @@ export class ResourceLedger {
       WHERE id=? AND settled=0`).run(input,cached,output,embeddings,provider,model,id).changes === 1;
   }
 
+  embeddingAttempt(id) {
+    return this.db.prepare('UPDATE memory_v2_usage SET embeddings=1 WHERE id=? AND settled=0').run(id).changes === 1;
+  }
+
   totals(day) {
     return this.db.prepare(`SELECT tier,provider,model,SUM(reserved) AS reserved,SUM(input) AS input,
       SUM(cached) AS cached,SUM(output) AS output,SUM(embeddings) AS embeddings,COUNT(*) AS calls,

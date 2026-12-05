@@ -25,7 +25,7 @@ export function registerMemoryV2Routes(router, { json, readBody, memory, auditWr
   route('POST', '/api/memory-v2/simulate', body => {
     const ctx = context(body);
     if (!['current', 'explicit', 'history', 'automatic'].includes(body.mode)) throw memoryError('INVALID_INPUT');
-    return { memories: memory.store.retrieve(ctx, { query: String(body.query || ''), mode: body.mode }) };
+    return memory.store.simulateRecall(ctx, { query: String(body.query || ''), mode: body.mode });
   });
   route('POST', '/api/memory-v2/source', body => ({ sources: memory.sources(context(body), body.memoryId) }));
   route('POST', '/api/memory-v2/pin', (body, req) => {

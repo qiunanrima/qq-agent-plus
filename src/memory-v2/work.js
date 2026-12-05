@@ -420,6 +420,7 @@ export class MemoryV2Work {
     if (scope.epoch !== run.expected_epoch || this.store.ticket(origin).epoch !== run.source_epoch
       || this.store.ticket(ctx).epoch !== run.delivery_epoch) fail('STALE_EPOCH');
     if (task.source_id) this.source(origin, task.source_id, { inspect: true });
+    this.owner(origin, task.owner_id, `task:${task.task_id}`);
     this.permission(ctx, { ownerId: task.owner_id, destination: ctx.scopeId, resource: `task:${task.task_id}`,
       action: 'task.result', risk: 'L0', args: {}, phase: 'delivery' });
     if (ctx.scopeId !== task.delivery_scope) fail('PRIVATE_DELIVERY_REQUIRED');
@@ -506,17 +507,18 @@ export class MemoryV2Work {
         if (!task.scheduler_id) this.schedule(ctx, task);
         const item = this.scheduler.items.find(item => item.id === task.scheduler_id);
         if (item && ['canceled', 'expired'].includes(item.status)) {
+          const expired = item.status === 'expired';
           this.cancelTask(ctx, task.task_id);
-          if (item.status === 'expired') this.db.prepare("UPDATE work_tasks SET status='expired' WHERE task_id=?").run(task.task_id);
+          if (expired) this.db.prepare("UPDATE work_tasks SET status='expired' WHERE task_id=?").run(task.task_id);
         }
         if (item?.status === 'failed' && item.occurrenceId) {
           const run = this.db.prepare("SELECT * FROM work_runs WHERE task_id=? AND occurrence_key=? AND status IN ('pending','waiting_user')")
             .get(task.task_id, item.occurrenceId);
           const steps = run && this.db.prepare('SELECT * FROM work_steps WHERE run_id=?').all(run.run_id);
-          // Finish a durable not-sent decision whose scheduler projection failed.
+          // Finish a durable owner decision whose scheduler projection failed.
           if (steps?.length && !steps.some(step => ['dispatching_external', 'needs_reconcile'].includes(step.status))
             && steps.some(step => { const effect = this.effects?.get('memory-v2-work', step.idem_key);
-              return effect?.state === 'failed' && effect.detail.resolvedBy === 'manual'; })) this.scheduler.rearmConfirmedUnsent(item.id);
+              return ['sent', 'failed'].includes(effect?.state) && effect.detail.resolvedBy === 'manual'; })) this.scheduler.rearmReconciledWork(item.id);
         }
       } catch { /* Keep pending and frozen work; no network and no content logging. */ }
     }
@@ -610,16 +612,16 @@ export class MemoryV2Work {
     // same owner decision after a crash is safe and never sends a second copy.
     if (effect && !['unknown', outcome === 'sent' ? 'sent' : 'failed'].includes(effect.state)) fail('CONFLICT');
     const result = this.tx(() => {
-      const canceled = task.status === 'canceled';
+      const stopped = terminal(task.status) ? task.status : task.status === 'paused_by_forget' ? 'paused_by_forget' : null;
       this.db.prepare('UPDATE work_steps SET status=?,receipt=? WHERE step_id=?').run(outcome === 'sent' ? 'completed' : 'failed', verified ? json(verified) : null, stepId);
       const remaining = this.db.prepare("SELECT 1 FROM work_steps WHERE run_id=? AND status IN ('dispatching_external','needs_reconcile')").get(run.run_id);
-      const status = remaining ? 'needs_reconcile' : canceled ? 'canceled'
-        : outcome === 'not_sent' && step.risk === 'L2' ? 'waiting_user' : 'pending';
+      const status = remaining ? 'needs_reconcile' : stopped ||
+        (outcome === 'not_sent' && step.risk === 'L2' ? 'waiting_user' : 'pending');
       this.db.prepare('UPDATE work_runs SET status=?,lease_epoch=lease_epoch+1 WHERE run_id=?').run(status, run.run_id);
-      if (!canceled) this.db.prepare('UPDATE work_tasks SET status=? WHERE task_id=?').run(status, task.task_id);
+      if (!stopped) this.db.prepare('UPDATE work_tasks SET status=? WHERE task_id=?').run(status, task.task_id);
       return { status, outcome };
     });
-    if (outcome === 'not_sent' && task.scheduler_id && task.status !== 'canceled' && result.status !== 'needs_reconcile') this.scheduler.rearmConfirmedUnsent(task.scheduler_id);
+    if (task.scheduler_id && ['pending', 'waiting_user'].includes(result.status)) this.scheduler.rearmReconciledWork(task.scheduler_id);
     return result;
   }
 

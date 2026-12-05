@@ -7,6 +7,8 @@ import { MemoryV2EvolutionHost } from './evolution-host.js';
 import { MemoryMaintenance } from './maintenance.js';
 import { MaintenanceBudget, resourceStatus } from './maintenance-budget.js';
 import { MemoryV2WorkHost } from './work-host.js';
+import { deliverPrivateMail, privateMailRequest } from './private-mail.js';
+import { MemoryV2Conversation } from './conversation.js';
 
 const SEND_METHODS = new Set(['sendTextBatch']);
 const PRIVATE_TOOLS = new Set(['send_message', 'finish', 'recall_memory', 'summarize_mail']);
@@ -16,17 +18,17 @@ const output = data => ({ content: JSON.stringify(data) });
 // keep their existing scheduler; the maintenance module owns its bounded loop.
 export class MemoryV2 {
   constructor({ dataDir, config = () => ({}), reminders = null, effects = null, sender = null,
-    now = Date.now, authorize = () => false, readMail = null, temporaryReply = null,
+    now = Date.now, authorize = () => false, readMail = null, mailCanRun = () => false, temporaryReply = null,
     onInvalidate = () => {}, authorizeConsole = () => null, maintenanceModel = null,
     maintenanceDescriptor = () => ({}), maintenanceBotId = () => '', maintenanceCanRun = () => true,
     maintenanceAuthorize = () => true, workAdapters = {}, workModel = null,
-    workDescriptor = maintenanceDescriptor } = {}) {
+    workDescriptor = maintenanceDescriptor, embeddingAdapter = null } = {}) {
     if (!dataDir) throw memoryError('EXPLICIT_DATABASE_REQUIRED');
     this.filename = path.join(dataDir, 'memory-v2', 'memory.sqlite');
     // ops restore swaps the entire data directory. Keep its deletion authority outside that tree.
     this.journalDir = path.resolve(dataDir) + '.memory-v2-deletions';
     this.config = config; this.reminders = reminders; this.effects = effects; this.sender = sender;
-    this.now = now; this.authorize = authorize; this.readMail = readMail;
+    this.now = now; this.authorize = authorize; this.readMail = readMail; this.mailCanRun = mailCanRun;
     this.temporaryReply = temporaryReply; this.onInvalidate = onInvalidate;
     this.authorizeConsole = authorizeConsole; this.evolution = null;
     this.maintenanceOptions = { complete: maintenanceModel, descriptor: maintenanceDescriptor,
@@ -39,21 +41,28 @@ export class MemoryV2 {
     this.stopped = false; this.controller = null; this.lastError = '';
     this.forgetPlans = new Map();
     this.topics = null;
+    this.conversation = null;
+    this.retrievalOptions = { embeddingAdapter, config: () => this.config().memoryV2?.retrieval || {} };
   }
 
   sync() {
     if (this.stopped) return false;
     const enabled = normalizeMemoryV2Config(this.config().memoryV2).enabled;
-    if (enabled && !this.store) {
-      try { this.store = new MemoryV2Store({ filename: this.filename, journalDir: this.journalDir, now: this.now }); this.lastError = ''; }
+    // Existing stores must apply privacy/restore fences even while runtime work
+    // is disabled. Never-enabled installations still create no storage.
+    if (!this.store && (enabled || fs.existsSync(this.filename))) {
+      try { this.store = new MemoryV2Store({ filename: this.filename, journalDir: this.journalDir, now: this.now, retrieval: this.retrievalOptions }); this.lastError = ''; }
       catch { this.active = false; this.lastError = 'STORAGE_UNAVAILABLE'; throw memoryError(this.lastError); }
     }
+    this.#syncReminderPrivacy();
     this.#syncEvolution();
+    this.#syncConversation();
+    this.store?.retrieval.synchronize();
     if (enabled !== this.active) {
       this.generation++;
       this.active = enabled;
       if (enabled) this.controller = new AbortController();
-      else { this.controller?.abort(memoryError('DISABLED')); this.maintenance?.stop(); this.onInvalidate(null); }
+      else { this.controller?.abort(memoryError('DISABLED')); this.maintenance?.stop(); this.store?.retrieval.invalidate(); this.onInvalidate(null); }
     }
     if (enabled) { this.#syncMaintenance(); this.maintenance.start(); }
     this.#syncWork();
@@ -63,8 +72,10 @@ export class MemoryV2 {
     if (!this.store || this.maintenance) return;
     const config = () => this.config().memoryV2?.maintenance || {};
     this.resources = new MaintenanceBudget(this.store, { config, now: this.now });
+    this.store.retrieval.budget = this.resources;
+    this.store.retrieval.guard = () => { if (!this.active || this.stopped || !this.config().memoryV2?.enabled) throw memoryError('DISABLED'); };
     this.maintenance = new MemoryMaintenance(this.store, { ...this.maintenanceOptions,
-      config, budget: this.resources, now: this.now, invalidate: ctx => this.invalidate(ctx),
+      config, budget: this.resources, now: this.now, invalidate: ctx => this.invalidate(ctx), retrieval: this.store.retrieval,
       guard: () => { if (!this.active || this.stopped || !this.config().memoryV2?.enabled) throw memoryError('DISABLED'); },
       prepare: (botId, idleMs) => {
         const router = this.topics ||= new TopicRouter(this.store, { now: this.now });
@@ -88,6 +99,10 @@ export class MemoryV2 {
     if (!this.work) this.work = new MemoryV2WorkHost(this, this.workOptions);
     this.work.sync();
   }
+  #syncConversation() {
+    if (!this.store || this.conversation) return;
+    this.conversation = new MemoryV2Conversation(this.store, { now: this.now, invalidate: ctx => this.invalidate(ctx) });
+  }
   #syncEvolution() {
     if (!this.store) return;
     if (!this.evolution) this.evolution = new MemoryV2EvolutionHost({ store: this.store,
@@ -99,15 +114,37 @@ export class MemoryV2 {
   inspect() {
     // Opening an existing disabled feature for inspection is explicit. A never
     // enabled module does not mkdir, create SQLite, or start background work.
-    if (!this.store && fs.existsSync(this.filename)) this.store = new MemoryV2Store({ filename: this.filename, journalDir: this.journalDir, now: this.now });
+    if (!this.store && fs.existsSync(this.filename)) this.store = new MemoryV2Store({ filename: this.filename, journalDir: this.journalDir, now: this.now, retrieval: this.retrievalOptions });
+    this.#syncReminderPrivacy();
     this.#syncEvolution();
     this.#syncMaintenance();
     this.#syncWork();
     return this.store;
   }
-  stop() { this.stopped = true; this.active = false; this.generation++; this.controller?.abort(memoryError('DISABLED')); this.maintenance?.stop(); this.work?.stop(); this.onInvalidate(null); }
+  #syncReminderPrivacy() {
+    if (!this.store || !this.reminders) return;
+    for (const entry of this.store.continuations.all()) {
+      if (this.inFlight.has(entry.scheduler_id)) continue;
+      const item = this.reminders.items.find(item => item.id === entry.scheduler_id);
+      if (entry.status === 'scheduled' && item?.memoryV2?.retained === true && item.occurrenceId === entry.occurrence_id
+        && ['canceled', 'expired', 'failed'].includes(item.status) && item.error !== 'needs_reconcile') {
+        const ctx = this.store.context({ botId: entry.bot_id, kind: 'private', peerId: entry.actor_id, actorId: entry.actor_id });
+        this.store.continuations.settle(ctx, entry.link_id, item.status);
+      }
+      this.reminders.projectMinimal(this.store.continuations.get(entry.link_id));
+    }
+    for (const item of this.reminders.items) {
+      if (!item.memoryV2 || item.memoryV2.workTaskId || this.inFlight.has(item.id)
+        || this.store.continuations.get(item.memoryV2.linkId)) continue;
+      if (this.store.db.prepare("SELECT 1 FROM tombstones WHERE scope_id=? AND target_type='reminder' AND target_id=?")
+        .get(item.memoryV2.scopeId, item.memoryV2.linkId) && (item.text || item.status !== 'canceled')) {
+        this.reminders.cancel({ id: item.id, chatKey: item.chatKey, scrub: true });
+      }
+    }
+  }
+  stop() { this.stopped = true; this.active = false; this.generation++; this.controller?.abort(memoryError('DISABLED')); this.maintenance?.stop(); this.work?.stop(); this.store?.retrieval.invalidate(); this.onInvalidate(null); }
   async drain() { await Promise.allSettled([...this.tasks, this.maintenance?.running, this.work?.drain()].filter(Boolean)); }
-  close() { this.stop(); this.work?.close(); this.work = null; this.evolution?.close(); this.evolution = null; this.store?.close(); this.store = null; this.topics = null; this.maintenance = null; this.resources = null; }
+  close() { this.stop(); this.work?.close(); this.work = null; this.evolution?.close(); this.evolution = null; this.store?.close(); this.store = null; this.topics = null; this.conversation = null; this.maintenance = null; this.resources = null; }
   status() {
     try { this.sync(); } catch { /* Report a code, never SQLite text. */ }
     try { this.inspect(); } catch { this.lastError = 'STORAGE_UNAVAILABLE'; }
@@ -116,9 +153,10 @@ export class MemoryV2 {
       storage: this.store ? this.store.stats() : null, scheduler: 'existing-reminder-loop',
       evolution: this.lastError ? null : this.evolution?.status() || null,
       maintenance: this.maintenance?.status() || null,
+      retrieval: this.store?.retrieval.status() || null,
       work: this.work?.status() || null,
       resources: this.resources?.status() || resourceStatus(this.config().memoryV2?.maintenance, this.now()),
-      capabilities: { scopedRecall: true, toolRules: true, reminders: true, mailAdapter: Boolean(this.readMail), vectors: false,
+      capabilities: { scopedRecall: true, toolRules: true, reminders: true, mailAdapter: Boolean(this.readMail), vectors: Boolean(this.store?.retrieval.descriptor()),
         growth: Boolean(this.evolution && !this.lastError) } };
   }
   context(identity) {
@@ -167,6 +205,8 @@ export class MemoryV2 {
   }
   prepareTopicTurn(turn, entries = []) {
     turn.guard();
+    const fiction = this.conversation?.prepareTurn(turn, entries);
+    if (fiction) return fiction;
     const topics = this.topicRouter();
     let route = null;
     for (const entry of entries.filter(entry => !entry.self && entry.eventKind !== 'game-secret')) {
@@ -211,6 +251,7 @@ export class MemoryV2 {
           ? AbortSignal.any([options.signal, this.controller.signal]) : options.signal || this.controller?.signal;
         const result = await value.call(target, chatKey, content, { ...options, signal, privateContext: turn.sensitive || options.privateContext === true,
           beforeSend: () => { turn.guard(); options.beforeSend?.(); } });
+        if (turn.fictionSceneId) this.conversation?.recordFictionReply(turn, result?.sent);
         if (turn.topicRoute && !turn.sensitive && !options.privateContext) {
           try { turn.guard(); this.topics.recordReply(turn.ctx, turn.topicRoute, result?.sent); }
           catch { this.lastError = 'TOPIC_REPLY_UNAVAILABLE'; }
@@ -221,6 +262,12 @@ export class MemoryV2 {
   }
 
   recall(turn, args) {
+    return this.#recall(turn, args, false);
+  }
+  recallAsync(turn, args) {
+    return this.#recall(turn, args, true);
+  }
+  #recall(turn, args, asynchronous) {
     turn.guard();
     if (++turn.recalls > 1) throw memoryError('RECALL_LIMIT');
     if (Object.keys(args).some(key => !['query', 'intent'].includes(key))) throw memoryError('INVALID_INPUT');
@@ -228,10 +275,14 @@ export class MemoryV2 {
     if (!['explicit', 'current', 'history'].includes(intent)) throw memoryError('INVALID_INPUT');
     turn.markSensitive();
     this.accountOperation('recall');
-    return this.store.retrieve(turn.ctx, { query: String(args.query || ''), mode: intent }).map(memory => ({
+    const project = memories => memories.map(memory => ({
       id: memory.memory_id, revision: memory.revision, content: memory.content,
       evidence: memory.epistemic_type, validFrom: memory.valid_from, validUntil: memory.valid_until
     }));
+    const options = { query: String(args.query || ''), mode: intent };
+    if (!asynchronous) return project(this.store.retrieve(turn.ctx, options));
+    return this.store.retrieveAsync(turn.ctx, options, { signal: this.controller?.signal, guard: turn.guard })
+      .then(memories => { turn.guard(); return project(memories); });
   }
 
   toolRules(turn) {
@@ -243,7 +294,11 @@ export class MemoryV2 {
   }
   async summarizeMail(turn) {
     turn.guard();
-    if (turn.ctx.kind !== 'private') throw memoryError('DENIED');
+    if (turn.ctx.kind === 'group') {
+      const source = turn.topicRoute && this.store.db.prepare("SELECT * FROM raw_events WHERE event_id=? AND scope_id=? AND actor_id=? AND kind='user'")
+        .get(turn.topicRoute.sourceId, turn.ctx.scopeId, turn.ctx.actorId);
+      return deliverPrivateMail(this, turn, source && { platformId: source.platform_id, content: source.content });
+    }
     // Keep the dependency for every later guard, including the final queued
     // transport call. A result generated before revocation is still private.
     turn.requirePermission('mail.read');
@@ -292,9 +347,9 @@ export class MemoryV2 {
       { name: 'recall_memory', feature: 'memoryV2', description: '只读查询当前会话的有来源记忆，每轮最多一次。无结果不得捏造；历史结果保留有效时间。结果仅限本会话回复，读取后不能调用其他外部工具。',
         parameters: { type: 'object', additionalProperties: false, properties: {
           query: { type: 'string' }, intent: { type: 'string', enum: ['explicit', 'current', 'history'] }
-        }, required: ['query'] }, execute: async (_ctx, args) => output({ memories: this.recall(turn, args) }) },
+        }, required: ['query'] }, execute: async (_ctx, args) => output({ memories: await this.recallAsync(turn, args) }) },
       ...(this.work?.sync() ? this.work.toolDefs(turn) : []),
-      { name: 'summarize_mail', feature: 'memoryV2', description: '在获准私聊中只读整理本人的邮件。应用已确认的筛选规则；不能发送、删除、移动或标记邮件。',
+      { name: 'summarize_mail', feature: 'memoryV2', description: '在获准私聊中只读整理本人的邮件。主人在群里明确要求“整理我的邮件并私聊我”时仅向本人私聊交付，群工具只返回状态。应用已确认的筛选规则；不能发送、删除、移动或标记邮件。',
         parameters: { type: 'object', additionalProperties: false, properties: {} }, execute: async (_ctx, args) => {
           if (Object.keys(args).length) throw memoryError('INVALID_INPUT');
           return output(await this.summarizeMail(turn));
@@ -358,7 +413,7 @@ export class MemoryV2 {
         if (link.status === 'needs_reconcile' && link.scheduler_id) {
           const item = this.reminders.items.find(entry => entry.id === link.scheduler_id);
           const effect = item?.occurrenceId && this.effects?.get('reminder', `reminder:${item.id}:${item.occurrenceId}`);
-          if (effect?.detail.resolvedBy === 'manual' && ['sent', 'failed'].includes(effect.state)) {
+          if (!link.retained && effect?.detail.resolvedBy === 'manual' && ['sent', 'failed'].includes(effect.state)) {
             this.reconcileReminder(ctx, item.id, effect.state === 'sent' ? 'sent' : 'not_sent');
           }
         }
@@ -417,11 +472,12 @@ export class MemoryV2 {
       const result = await this.wrapSender(turn).sendTextBatch(item.chatKey, [`提醒：${item.text}`], {
         privateContext: true,
         beforeSend: () => { this.#reminderContext(item, botId); },
-        onTransportStart: () => { transportStarted = true; }
+        onTransportStart: () => { this.store.continuations.begin(link.link_id); transportStarted = true; }
       });
       if (!Array.isArray(result?.sent) || !result.sent.length || result.failed?.length
         || result.sent.some(entry => entry.messageId == null || String(entry.messageId) === '')) throw memoryError('DELIVERY_UNKNOWN');
       delivered = true;
+      if (link.retained) this.store.settleReminder(ctx, link.link_id, 'completed');
       this.accountOperation('direct');
       if (!this.effects.settle(effectId, 'sent', { count: result.sent.length })) throw memoryError('DELIVERY_UNKNOWN');
       this.reminders.markFired(item.id, this.now());
@@ -442,6 +498,7 @@ export class MemoryV2 {
           this.reminders.failDelivery(item.id, 'needs_reconcile');
           if (ctx && link) this.store.settleReminder(ctx, link.link_id, 'needs_reconcile');
         } else if (transportStarted && item.status === 'pending') {
+          if (link?.retained) this.store.settleReminder(ctx, link.link_id, 'scheduled');
           const retry = this.reminders.retryLater(item.id, this.now() + 5 * 60000);
           if (retry.exhausted) this.store.settleReminder(ctx, link.link_id, 'failed');
         }
@@ -473,7 +530,8 @@ export class MemoryV2 {
       actors: [...new Set([...store.db.prepare(`SELECT actor_id FROM raw_events WHERE scope_id=? UNION SELECT subject_id FROM memories WHERE source_scope=?
         UNION SELECT actor_id FROM reminder_links WHERE scope_id=? UNION SELECT actor_id FROM memory_policy_rules WHERE scope_id=?`)
         .all(scope.scope_id, scope.scope_id, scope.scope_id, scope.scope_id).map(entry => entry.actor_id),
-      ...(this.evolution?.actors(scope.scope_id) || [])])].sort() }));
+      ...store.continuations.actors(scope.scope_id), ...(this.evolution?.actors(scope.scope_id) || []),
+      ...(this.work?.actors(scope.scope_id) || [])])].sort() }));
   }
   records(ctx) {
     this.store.assertContext(ctx, { allowFrozen: true });
@@ -503,12 +561,34 @@ export class MemoryV2 {
     const link = this.store.reminderLinks(ctx).find(entry => entry.scheduler_id === schedulerId);
     const item = this.reminders?.items.find(entry => entry.id === schedulerId && entry.chatKey === `${ctx.kind}:${ctx.peerId}`);
     if (!link || link.status !== 'needs_reconcile' || !item?.occurrenceId || !['sent', 'not_sent'].includes(outcome)) throw memoryError('CONFLICT');
-    const effect = this.effects?.get('reminder', `reminder:${item.id}:${item.occurrenceId}`);
+    let effect = this.effects?.get('reminder', `reminder:${item.id}:${item.occurrenceId}`);
     const state = outcome === 'sent' ? 'sent' : 'failed';
+    if (link.retained) {
+      if (effect?.state === 'sent' && outcome !== 'sent') throw memoryError('CONFLICT');
+      // A restored host ledger may predate the send. The separately retained
+      // unknown fence still requires this explicit operator decision.
+      if (!effect || ['planned', 'failed'].includes(effect.state)) {
+        const began = this.effects.begin({ kind: 'reminder', chatKey: item.chatKey, idemKey: `reminder:${item.id}:${item.occurrenceId}` });
+        this.effects.settle(began.id, 'unknown');
+        effect = this.effects.get('reminder', `reminder:${item.id}:${item.occurrenceId}`);
+      }
+      if (effect?.state === 'sent' && outcome === 'sent') {
+        this.store.settleReminder(ctx, link.link_id, 'completed');
+        this.#syncReminderPrivacy();
+        return { reconciled: true, outcome };
+      }
+    }
     if (!effect || (effect.state !== 'unknown' && !(effect.state === state && effect.detail.resolvedBy === 'manual'))) throw memoryError('CONFLICT');
     // Persist the manual decision first. Recovery can finish the two local
     // projections after a crash without repeating an unknown external write.
     if (effect.state === 'unknown' && !this.effects.resolve(effect.id, state)) throw memoryError('CONFLICT');
+    if (link.retained) {
+      // Retained decisions live outside the restorable host ledger. An older
+      // manual host receipt must never resolve a newer uncertain attempt.
+      this.store.settleReminder(ctx, link.link_id, outcome === 'sent' ? 'completed' : 'scheduled');
+      this.#syncReminderPrivacy();
+      return { reconciled: true, outcome };
+    }
     if (outcome === 'sent') {
       this.reminders.markFired(item.id, this.now());
       this.store.settleReminder(ctx, link.link_id, 'completed');
@@ -533,33 +613,41 @@ export class MemoryV2 {
     return plan;
   }
   commitForget(ctx, plan, taskAction, minimal = []) {
-    if (plan.reminders.length && taskAction !== 'cancel') throw memoryError('TASK_CHOICE_REQUIRED');
-    // Scrub the existing scheduler's payload while the scope is frozen. Failure
-    // keeps it frozen; never report complete deletion while a write failed.
-    for (const reminder of plan.reminders) if (reminder.schedulerId) {
-      this.reminders.cancel({ id: reminder.schedulerId, chatKey: `${ctx.kind}:${ctx.peerId}`, scrub: true });
-    }
+    const current = this.store.recoverForgetPlan(ctx, plan.memoryId, plan.epoch);
+    if (current.reminders.length && !['cancel', 'keep_minimal'].includes(taskAction)) throw memoryError('TASK_CHOICE_REQUIRED');
+    if (!Array.isArray(minimal) || minimal.some(entry => !entry || typeof entry !== 'object'
+      || Array.isArray(entry) || !('reminderId' in entry) && !('taskId' in entry))) throw memoryError('INVALID_INPUT');
+    const reminderMinimal = minimal.filter(entry => 'reminderId' in entry);
+    const workMinimal = minimal.filter(entry => 'taskId' in entry);
+    if (taskAction !== 'keep_minimal' && minimal.length || workMinimal.length && !plan.work?.tasks?.length) throw memoryError('INVALID_INPUT');
+    const retainedReminders = taskAction === 'keep_minimal' ? this.store.continuations.prepare(ctx, current.reminders,
+      reminderMinimal, this) : [];
     if (plan.work?.tasks?.length && !['cancel', 'keep_minimal'].includes(taskAction)) throw memoryError('TASK_CHOICE_REQUIRED');
+    const commitSource = () => {
+      // Scrub while frozen, after both task owners validate replacement input.
+      // Failure keeps the source frozen until cleanup can complete.
+      for (const reminder of current.reminders) if (reminder.schedulerId) {
+        this.reminders.cancel({ id: reminder.schedulerId, chatKey: `${ctx.kind}:${ctx.peerId}`, scrub: true });
+      }
+      return this.store.commitForget(ctx, plan, { taskAction, retainedReminders });
+    };
     const commit = () => this.work ? this.work.commitLinkedForget(ctx, plan.memoryId,
-      () => this.store.commitForget(ctx, plan, { taskAction }), { taskAction, minimal }) : this.store.commitForget(ctx, plan, { taskAction });
+      commitSource, { taskAction, minimal: workMinimal }) : commitSource();
     const result = this.evolution ? this.evolution.commitLinkedForget(ctx, plan.memoryId, commit) : commit();
     this.forgetPlans.delete(`${ctx.scopeId}:${ctx.actorId}`);
     this.invalidate(ctx);
+    this.#syncReminderPrivacy();
     return { ...result, externalCleanup: 'delivered messages and backups are outside local deletion' };
   }
   recoverForgetPlan(ctx, memoryId, epoch) {
     const cached = this.forgetPlans.get(`${ctx.scopeId}:${ctx.actorId}`);
     if (cached?.memoryId === memoryId && cached.epoch === epoch) return cached;
-    // P2 retains the exact linked preview across restarts. The P1 commit still
-    // recomputes its own closure in the write transaction.
+    const plan = this.store.recoverForgetPlan(ctx, memoryId, epoch);
     const work = this.work?.linkedPlan(ctx, memoryId);
-    const scope = this.store.assertContext(ctx, { allowFrozen: true });
-    if (!work || work.sourceEpoch !== epoch || !scope.frozen || scope.cache_epoch !== epoch
-      || !this.store.db.prepare('SELECT 1 FROM memories WHERE memory_id=? AND source_scope=? AND subject_id=?')
-        .get(memoryId, ctx.scopeId, ctx.actorId)) throw memoryError('CONFLICT');
-    const plan = { memoryId, scopeId: ctx.scopeId, epoch, targets: [], work,
-      reminders: this.store.reminderLinks(ctx).filter(link => link.status === 'paused_by_forget')
-        .map(link => ({ id: link.link_id, schedulerId: link.scheduler_id, status: link.status })) };
+    if (work) {
+      if (work.sourceEpoch !== epoch) throw memoryError('CONFLICT');
+      plan.work = work;
+    }
     this.forgetPlans.set(`${ctx.scopeId}:${ctx.actorId}`, plan);
     return plan;
   }
@@ -567,7 +655,8 @@ export class MemoryV2 {
     this.inspect();
     this.store.transaction(() => {
       const memoryId = this.forgetPlans.get(`${ctx.scopeId}:${ctx.actorId}`)?.memoryId
-        || this.evolution?.linkedMemoryId(ctx) || this.work?.linkedMemoryId(ctx);
+        || this.evolution?.linkedMemoryId(ctx) || this.work?.linkedMemoryId(ctx)
+        || this.store.db.prepare('SELECT memory_id FROM forget_plans WHERE scope_id=? AND actor_id=?').get(ctx.scopeId, ctx.actorId)?.memory_id;
       if (memoryId) this.evolution?.cancelLinkedForget(ctx, memoryId);
       else if (this.evolution?.pendingForScope(ctx)) throw memoryError('DELETION_PENDING');
       this.store.cancelForget(ctx, expectedEpoch);
@@ -579,12 +668,13 @@ export class MemoryV2 {
   async handleIngress({ botId, kind, peerId, actorId, platformId, content, occurredAt, executeCommands = true,
     replyTo = null, hasImages = false }) {
     const temporary = /^(?:这条|本轮|这次)(?:消息)?(?:不要记|别记|不保存)/u.test(content);
+    const privateMail = kind === 'group' && privateMailRequest(content);
     const enabled = this.sync();
     // Existing privacy restrictions survive disabling the optional runtime.
     // A never-enabled module still does not create storage on ordinary ingress.
-    if (!enabled && !this.inspect()) return temporary ? { handled: true } : null;
+    if (!enabled && !this.inspect()) return temporary || privateMail ? { handled: true } : null;
     const ctx = this.store.context({ botId, kind, peerId, actorId });
-    const event = { platformId: String(platformId), content, occurredAt: occurredAt || this.now() };
+    const event = { platformId: String(platformId), content, occurredAt: occurredAt || this.now(), hasImages };
     let replyAttempted = false;
     const reply = async message => {
       replyAttempted = true;
@@ -593,33 +683,44 @@ export class MemoryV2 {
     };
     try {
       if (this.store.isDeletedEvent(ctx, String(platformId))) return { handled: true };
-      const command = temporary || /^(?:彻底忘掉记忆|以后(?:都)?(?:不要记|别记)|恢复保存新内容|(?:记住[，,:：\s]*)?以后整理邮件时|\d{1,5}\s*分钟后提醒我|取消提醒|固定记忆|解除固定|别再提记忆)/u.test(content);
+      const command = temporary || privateMail || this.conversation?.isCommand(content)
+        || /^(?:彻底忘掉记忆|以后(?:都)?(?:不要记|别记)|恢复保存新内容|(?:记住[，,:：\s]*)?以后整理邮件时|\d{1,5}\s*分钟后提醒我|取消提醒|固定记忆|解除固定|别再提记忆)/u.test(content);
       if (command && !executeCommands) return { handled: true };
       // A receipt contains only scoped IDs. Claim before mutating or sending an
       // acknowledgement: catch-up must never replay a privacy command or ack.
-      if (command && !this.store.claimIngress(ctx, String(platformId || ''))) return { handled: true };
+      // Temporary prompts deliberately leave no durable receipt or source trace.
+      if (command && !temporary && !this.store.claimIngress(ctx, String(platformId || ''))) return { handled: true };
       const noStore = this.store.noStorePolicy(ctx).some(selector => selector === '*' || String(content).normalize('NFKC').toLocaleLowerCase().includes(selector));
       if (!enabled) {
-        if (temporary || noStore || this.store.assertContext(ctx, { allowFrozen: true }).frozen) return { handled: true };
+        if (temporary || privateMail || noStore || this.store.assertContext(ctx, { allowFrozen: true }).frozen) return { handled: true };
         return null;
       }
       if (this.store.assertContext(ctx, { allowFrozen: true }).frozen && !/^彻底忘掉记忆\s/u.test(content)) return { handled: true };
-      const forget = /^彻底忘掉记忆\s+([a-f0-9-]+)(?:\s+(取消关联任务))?$/u.exec(content);
+      const forget = /^彻底忘掉记忆\s+([a-f0-9-]+)(?:\s+(取消关联任务|保留最少信息继续)(?:\s+(.+))?)?$/u.exec(content);
       if (forget) {
         const key = `${ctx.scopeId}:${ctx.actorId}`;
         const plan = this.forgetPlans.get(key) || this.planForget(ctx, forget[1]);
         if (plan.memoryId !== forget[1]) throw memoryError('CONFLICT');
-        if (plan.reminders.length && !forget[2]) return await reply('关联提醒已暂停。确认清理请发送：彻底忘掉记忆 <ID> 取消关联任务。保留最少信息继续尚未接入。');
-        this.commitForget(ctx, plan, forget[2] ? 'cancel' : undefined);
+        if ((plan.reminders.length || plan.work?.tasks?.length) && !forget[2]) return await reply('关联任务已暂停。请明确选择：彻底忘掉记忆 <ID> 取消关联任务；或彻底忘掉记忆 <ID> 保留最少信息继续 <新的简短提醒正文>。多条任务请在管理接口逐条指定。');
+        const keep = forget[2] === '保留最少信息继续';
+        if (keep && (plan.reminders.length !== 1 || plan.work?.tasks?.length || !forget[3])) throw memoryError('TASK_CHOICE_REQUIRED');
+        if (!keep && forget[3]) throw memoryError('INVALID_INPUT');
+        this.commitForget(ctx, plan, keep ? 'keep_minimal' : forget[2] ? 'cancel' : undefined,
+          keep ? [{ reminderId: plan.reminders[0].id, text: forget[3] }] : []);
         return await reply('本地记忆、来源和派生记录已清理。已送达内容和旧备份不在本次清理范围。');
       }
       if (/^恢复保存新内容[。！]?$/u.test(content)) {
         this.store.setNoStore(ctx, '*', false); this.invalidate(ctx); return await reply('已恢复保存你在本会话的新内容。');
       }
-      if (temporary || noStore) {
+      const fictionExit = /^退出共同虚构[。！!]?$/u.test(content);
+      if (temporary || (noStore && !fictionExit)) {
         // No source event, history, topic, extraction or tool context is created.
         const message = this.temporaryReply ? await this.temporaryReply({ content, identity: ctx }) : '这条内容不会保存。本轮临时对话暂未接入，提醒等持久操作未创建。';
         return await reply(message);
+      }
+      if (privateMail) {
+        const result = await deliverPrivateMail(this, this.beginTurn({ botId, kind, peerId, actorId }), event);
+        return await reply(result.privateDelivery === 'delivered' ? '已私聊交付。' : '私聊交付结果未知，请核对；不会自动重发。');
       }
       if (/^以后(?:都)?(?:不要记|别记)(?:任何内容|任何事)?[。！]?$/u.test(content)) {
         this.store.setNoStore(ctx); this.invalidate(ctx); return await reply('已停止保存你在本会话的新内容。');
@@ -645,6 +746,10 @@ export class MemoryV2 {
       if (unpin) { this.store.unpin(ctx, unpin[1]); this.invalidate(ctx); return await reply('已解除固定，恢复原衰减策略。'); }
       const silence = /^别再提记忆\s+([a-f0-9-]+)$/u.exec(content);
       if (silence) { const memory = this.store.getMemory(ctx, silence[1]); this.store.setMentionPolicy(ctx, silence[1], 'no_proactive', memory.revision); this.invalidate(ctx); return await reply('不会主动提起；明确询问时仍可查询。'); }
+      const conversationResult = this.conversation?.handleIngress(ctx, event);
+      if (conversationResult?.reply) return await reply(conversationResult.reply);
+      if (conversationResult?.handled) return { handled: true };
+      if (conversationResult) return conversationResult;
       if (command) return await reply('指令未执行，请使用完整的记忆或提醒 ID。');
       if (executeCommands && platformId && (content || hasImages)) {
         const route = this.routeTopic(ctx, { ...event, content: hasImages ? `${content || ''}\n[图片]`.trim() : content, replyTo });

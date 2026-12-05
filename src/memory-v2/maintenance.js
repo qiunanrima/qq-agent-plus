@@ -24,16 +24,17 @@ const safeErrors = new Set(['STALE_EPOCH', 'STALE_LEASE', 'SCOPE_FROZEN', 'NO_ST
 export class MemoryMaintenance {
   constructor(store, { budget, complete, descriptor = () => ({}), config = () => ({}),
     guard = () => {}, invalidate = () => {}, now = store.now, botId = () => '', canRun = () => true,
-    prepare = () => {}, authorize = () => true } = {}) {
+    prepare = () => {}, authorize = () => true, retrieval = null } = {}) {
     this.store = store; this.db = store.db; this.budget = budget; this.complete = complete;
     this.descriptor = descriptor; this.config = config; this.guard = guard; this.invalidate = invalidate;
     this.now = now; this.botId = botId; this.canRun = canRun; this.prepare = prepare; this.running = null; this.timer = null;
     this.controller = null; this.lastError = ''; this.lastRunAt = null;
     this.authorize = authorize;
+    this.retrieval = retrieval;
     store.transaction(() => this.db.exec(SCHEMA));
   }
   start() {
-    if (!this.complete) return;
+    if (!this.complete && !this.retrieval) return;
     const intervalMs = normalizeMaintenanceConfig(this.config()).intervalMs;
     if (this.timer && this.intervalMs === intervalMs) return;
     clearInterval(this.timer); this.intervalMs = intervalMs;
@@ -55,7 +56,7 @@ export class MemoryMaintenance {
   }
   tick({ botId = this.botId() } = {}) {
     if (this.running) return this.running;
-    if (!this.complete || !botId || !this.canRun()) return Promise.resolve({ processed: 0 });
+    if ((!this.complete && !this.retrieval) || !botId || !this.canRun()) return Promise.resolve({ processed: 0 });
     try { this.guard(); } catch { return Promise.resolve({ processed: 0 }); }
     this.controller = new AbortController();
     this.running = this.#tick(String(botId), this.controller.signal).finally(() => { this.running = null; this.controller = null; });
@@ -237,6 +238,8 @@ export class MemoryMaintenance {
     let processed = 0;
     try {
       this.guard(); this.prepare(botId, settings.idleMs);
+      if (this.retrieval) await this.retrieval.maintain({ botId, signal, guard: this.guard, authorize: this.authorize });
+      if (!this.complete) return { processed: 0 };
       const jobs = this.db.prepare(`SELECT j.* FROM async_jobs j JOIN scopes s USING(scope_id)
         LEFT JOIN memory_maintenance_jobs m USING(job_id) WHERE s.bot_id=? AND s.frozen=0
         AND j.type IN ('extract','consolidate') AND (j.status='pending' OR (j.status='leased' AND j.lease_until<=?))

@@ -2,8 +2,9 @@ import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import { openDatabase } from '../core/sqlite.js';
 
-// Keep this SQLite file outside the backup being restored. Only internal IDs
-// belong here. The owner must freeze reads and workers before record/replay.
+// Keep this SQLite file outside the backup being restored. Deletion entries
+// contain internal IDs only; approved owner projections use separate tables.
+// The owner must freeze reads and workers before record/replay.
 export class ForgetJournal {
   static create(file) {
     const fd = fs.openSync(file,'wx',0o600);
@@ -38,7 +39,7 @@ export class ForgetJournal {
     this.id = db.prepare('SELECT id FROM journal_identity').get().id;
   }
 
-  record(targets) {
+  record(targets, update = () => {}) {
     if (!Array.isArray(targets) || !targets.length) throw new TypeError('Missing deletion targets');
     const stmt = this.db.prepare('INSERT INTO deletions(scope,kind,target) VALUES(?,?,?) ON CONFLICT DO NOTHING');
     this.db.exec('BEGIN IMMEDIATE');
@@ -49,6 +50,9 @@ export class ForgetJournal {
         }
         stmt.run(scope,kind,target);
       }
+      // Optional owner projections commit with the deletion authority. They may
+      // retain only explicitly approved replacement data, never deleted sources.
+      if (update(this.db)?.then) throw new TypeError('Expected synchronous journal update');
       this.db.exec('COMMIT');
     } catch (e) { this.db.exec('ROLLBACK'); throw e; }
   }

@@ -1106,6 +1106,33 @@ export class Orchestrator {
     return task;
   }
 
+  async temporaryReply({ content, identity }) {
+    const kind = String(identity?.kind || '');
+    const peerId = String(identity?.peerId || '');
+    const actorId = String(identity?.actorId || '');
+    const botId = String(this.onebot.selfId || '');
+    const chatKey = `${kind}:${peerId}`;
+    if (!['private', 'group'].includes(kind) || !peerId || !actorId
+      || (kind === 'private' && peerId !== actorId) || !botId || !canRun(chatKey)
+      || this.paused || this.aborted) throw new Error('TEMPORARY_CHAT_UNAVAILABLE');
+    const input = String(content || '').trim().slice(0, 12000);
+    if (!input) throw new Error('TEMPORARY_CHAT_UNAVAILABLE');
+    const cfg = getConfig();
+    const persona = resolvePersona(cfg, chatKey);
+    const response = await chatCompletionWithRetry({
+      messages: [
+        { role: 'system', content: buildSystemPrompt({ persona,
+          selfNickname: kind === 'group' ? persona.selfNickname || this.onebot.selfNickname || persona.botName : persona.botName,
+          platform: cfg.platform, chatKey }) },
+        { role: 'user', content: `【本轮临时消息；不保存为记忆、不引用持久化历史】\n${input}` }
+      ],
+      tools: [], toolChoice: 'none', cacheKey: '', privateContext: true,
+      purpose: 'chat', usageTracked: true, maxTokens: 1200
+    });
+    const answer = typeof response?.message?.content === 'string' ? response.message.content.trim() : '';
+    return answer.slice(0, 4000) || '我这轮没能组织好回答，可以再问一次。';
+  }
+
   /**
    * #wake 的前置判定：能不能跑、要不要现在跑。返回 false ＝ 这一轮不跑（该收的会话已收掉）。
    *

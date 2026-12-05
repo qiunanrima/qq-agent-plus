@@ -6,9 +6,108 @@
 
 两条 P1 纵向链路已经在真实宿主组合中通过：邮件筛选规则跨重启生效且不进入闲聊，
 纠错/删除阻止旧结果；提醒复用原调度器，无模型确定性投递，宕机、未知发送及取消按回执处理。
-这不等于完整 P1 退出或全部 26 项验收：临时聊天推理、删除后脱敏继续及完整任务路径仍有缺口。
+本次补齐第 21 项的显式脱敏提醒继续及第 24 项的主人群内发起、私聊交付通道。
+这不等于完整 P1 退出或全部 26 项验收；其他并行模块的改动与未验收分支仍单独记录。
 
-## 环境与测试范围
+## 第 4、10 节检索接入
+
+实现与配置见 [MEMORY_V2_RETRIEVAL.md](MEMORY_V2_RETRIEVAL.md)。本次补齐范围物理分区的中文 FTS5、
+经来源/结构校验的别名和带权标签、可关闭且按供应商/模型版本/维度隔离的向量、成员独立的有界重建、
+簇级 RRF、保守歧义处理、普通 recall 工具与维护预算，以及只读模拟 trace。
+同步 store/recall 接口保持兼容；普通工具使用异步编码路径，向量缺省关闭，传输只由宿主注入。
+
+`memory-v2-retrieval.test.mjs` 使用临时库、合成身份与可控时钟，检查：
+
+- NFKC、CJK 单/双/三字 FTS、短词回退与 MATCH 参数安全，别名/标签类型、范围、权重、重复和来源校验。
+- 私聊、群 A/B、账号、主体/条件/时效/提及策略、fiction 与原始来源筛选；重复碎片不累计簇分数，歧义/弱线索可返回零。
+- 磁盘续跑、行数/字符上限、跨连接租约、成员授权/禁记隔离、范围轮转、崩溃尝试上限与分词/模型换版。
+- 预算不足、编码异常/超时、索引故障的词面回退；未知用量保留预留，迟到的有效用量只结算、不回填缓存。
+- 范围/调用者/epoch/模型缓存键、模拟零写入/零调用、查询/重建在途删除、源删除同步清理及旧备份重放删除。
+
+`memory-v2-retrieval-host.test.mjs` 通过真实 `createApp`、OneBot 入站、Orchestrator、
+`recall_memory`、LLM 工具回合、SendQueue 与认证 HTTP 执行；仅模型/embedding/QQ 传输为本地合成适配器。
+检查无词面重合的追忆确实经过编码和 recall 进入下一次生成，仅投递当前私聊；群私密干扰不进入模型或日志。
+HTTP 模拟可复用有效向量，`total_changes()` 与调用数不变；编码等待中经 HTTP 删除后，没有下一次生成或投递。
+
+2026-12-05 最终顺序回归结果如下，计数不与其他章节的历史运行相加：
+
+| 本次验证 | 结果 |
+| --- | --- |
+| 检索组件及真实宿主检索 | 26 个组件测试及 1 个宿主测试均通过，包含在下行全集中 |
+| 全部 `memory-v2-*.test.mjs` 与下列 15 个既有宿主回归文件，`--test-concurrency=1` | 387 项通过；失败、取消、跳过均为 0；耗时 188.762 秒 |
+| 检索及接入文件定向 ESLint；`git diff --check` | 通过 |
+
+最终全集的准确命令为：
+
+```powershell
+$env:QQ_AGENT_SKIP_NETWORK_PROBES = '1'
+$env:QQ_AGENT_SKIP_INDEX_WARM = '1'
+$env:TEMP = 'C:\Users\QiuNan\AppData\Local\Temp\opencode'
+$env:TMP = $env:TEMP
+$memoryTests = Get-ChildItem test -Filter 'memory-v2-*.test.mjs' | Sort-Object Name | ForEach-Object FullName
+node --test --test-concurrency=1 @memoryTests test/llm.test.mjs test/reminders.test.mjs test/reminder-repeat.test.mjs test/reminder-create-dedup.test.mjs test/reminders-api.test.mjs test/effect-ledger.test.mjs test/store-recent-outbox.test.mjs test/send-failure-outcome.test.mjs test/session-storage.test.mjs test/sessions-usage.test.mjs test/sessions-prune.test.mjs test/ingest-defer-integration.test.mjs test/ingest-defer-stop.test.mjs test/ingest-deferred-store.test.mjs test/keyword-blacklist-ingest.test.mjs
+node node_modules/eslint/bin/eslint.js src/memory-v2/retrieval.js src/memory-v2/retrieval-schema.js src/memory-v2/retrieval-config.js src/memory-v2/embeddings.js src/memory-v2/rank.js src/memory-v2/maintenance-budget.js src/memory-v2/resource-ledger.js src/memory-v2/config.js src/memory-v2/store.js src/memory-v2/index.js src/memory-v2/maintenance.js src/memory-v2/routes.js src/console/app.js test/memory-v2-retrieval.test.mjs test/memory-v2-retrieval-host.test.mjs scripts/memory-v2-replay.mjs
+git diff --check
+```
+
+本次未修改 UI、未启动真实服务、未读取现有配置，未调用外部模型或发送真实 QQ/邮件；未推送或部署。
+向量为范围内精确余弦，不是 ANN；仍扫描授权词面集合，没有大库容量、真实 embedding 质量、供应商时延/成本或自然度结论。
+别名/标签目前是可信内部写入 API，没有自动提取或新增管理编辑页面。
+
+## 第 21、24 项本次验证
+
+本次使用 `test/memory-v2-cases-21-24.test.mjs` 的真实 `createApp`、OneBot 入站、
+Orchestrator、ReminderStore、EffectLedger、SendQueue、SQLite 和认证 HTTP/SSE；
+仅替换 QQ、邮箱与模型传输。新路径本身不调用模型。所有身份、正文和适配器均为合成数据。
+当前分支为 `codex/remove-memory`；未提交、推送或部署，未连接生产或读取现有配置。
+
+| 本次实际命令组 | 结果 |
+| --- | --- |
+| `node --test test/memory-v2-cases-21-24.test.mjs` | 22 项通过（21 个子场景及父测试），0 失败、取消、跳过 |
+| console/store/runtime/restore/evolution-host/work-host，顺序运行 | 96 项通过，0 失败、取消、跳过 |
+| reminders/reminder-repeat/reminder-create-dedup/reminders-api/effect-ledger/store-recent-outbox/send-failure-outcome/work，顺序运行 | 117 项通过，0 失败、取消、跳过 |
+| 本次修改源文件与新测试定向 ESLint；`git diff --check` | 通过 |
+
+可重复运行的准确命令：
+
+```powershell
+$env:QQ_AGENT_SKIP_NETWORK_PROBES = '1'
+$env:QQ_AGENT_SKIP_INDEX_WARM = '1'
+node --test test/memory-v2-cases-21-24.test.mjs
+node --test --test-concurrency=1 test/memory-v2-console.test.mjs test/memory-v2-store.test.mjs test/memory-v2-runtime.test.mjs test/memory-v2-restore.test.mjs test/memory-v2-evolution-host.test.mjs test/memory-v2-work-host.test.mjs
+node --test --test-concurrency=1 test/reminders.test.mjs test/reminder-repeat.test.mjs test/reminder-create-dedup.test.mjs test/reminders-api.test.mjs test/effect-ledger.test.mjs test/store-recent-outbox.test.mjs test/send-failure-outcome.test.mjs test/memory-v2-work.test.mjs
+node node_modules/eslint/bin/eslint.js src/memory-v2/schema.js src/memory-v2/forget-journal.js src/memory-v2/reminder-continuations.js src/memory-v2/private-mail.js src/memory-v2/store.js src/memory-v2/index.js src/core/reminders.js src/console/app.js test/memory-v2-cases-21-24.test.mjs
+git diff --check
+```
+
+第 21 项逐一检查：必须明确提供新的 1–200 字提醒正文；空值、过长、敏感字段、身份覆盖、
+未确认与无权限请求均拒绝，原提醒不因无效输入被擦除。删除预览冻结来源，重启仍可确认；
+源事件、修订、血缘和原调度正文被删除，仅显式替代文字与投递所需标识保留。
+单条聊天命令与调度确认前中断的创建也可继续。到期仍由原循环决定，不调用模型。
+旧 v2 布局在无 `forget_plans` 表时升级为 v3，原提醒仍在，升级后的预览与确认可跨重启恢复。
+
+恢复场景同时回滚 `memory.sqlite`、`messages.sqlite` 和 `reminders.json`，独立删除权威保持最新。
+覆盖提醒创建之前及删除之前的快照；两种恢复均只产生同一个批准的 occurrence。
+已送达、取消、过期和未知投递不能回滚成新的可发送实例；停用且已固化时也会先替换旧调度正文。
+覆盖删除清单提交后本地失败、接受发送后回执写入失败、缺消息 ID、明确失败的有限退避、过期、
+人工确认未送达后保留退避时刻、过期基准与重试计数再投递，以及旧人工回执不能解除更新的未知投递。
+P3 关联删除的清单追加失败与确认丢失恢复回归也通过。
+
+第 24 项在真实群入站中分别验证群友、未配置主人、缺省授权、单侧授权、拒绝与授权服务异常均不读取；
+主人必须明确要求“整理我的邮件并私聊我”，并通过来源群和目标私聊两次授权。
+私聊筛选规则仅在私有调用中应用，群确认及群工具返回只含固定状态。
+邮箱正文、标题、发件人和被过滤的广告标记不进入群模型请求、HTTP/SSE、留档、outbox 正文、
+会话线程、回显和捕获日志。工具参数不能改变所有者或投递目标。
+排队时更换主人、任一侧撤权、授权异常、账号变化/丢失、停用、暂停、私聊非活跃时段、群拒绝或任一侧 epoch 改变
+均阻断传输；在途读取被撤权或停用后也不能交付。
+重复消息、追赶入站、重启和未知传输均不自动重发，适配器异常与畸形结果只显示固定错误。
+
+本次不修改 UI；脱敏继续从聊天命令或认证管理接口操作，管理页当前确认删除仍选择取消关联任务。
+未执行真实 QQ/邮箱服务、真实进程强杀、浏览器新交互、生产健康或部署备份演练。
+第 24 项的未知写入/重启证据不包含把副作用账本同时回滚的全套恢复；其恢复仍需人工对账。
+早期 UI 与套件计数为此前记录，不累加为本次证据；最新检索回放及全集结果分别见对应章节。
+
+## 此前环境与测试范围
 
 环境为 Windows x64，Node `v26.4.0`，内置 SQLite `3.53.2`。
 使用合成身份、独立空临时库、可控时间、模拟 QQ/邮件/模型传输；控制台 HTTP/SSE 与 Chromium
@@ -83,37 +182,47 @@ SendQueue、SQLite、认证 HTTP/SSE 和重启执行，检查实际请求及投�
 | 18 | store/runtime/console/maintenance 的在途删除；restore 老快照重放 | 已验证旧作业、缓存票据、回复及平台消息不能恢复已删除来源 |
 | 19 | 邮件工具无外发能力、参数白名单、读取后工具限制 | P1 外发路径拒绝；没有对外邮件发送器，完整收件人批准绑定场景未验收 |
 | 20 | topics 异步邮件读取、任务完成不抢新槽；console 私密留档检查 | 已验证单次适配器读取；长邮件独立执行器尚未完成宿主接入 |
-| 21 | runtime 关联提醒来源冻结/取消/擦除；浏览器删除预览取消与确认 | 取消清理已验证；“保留最少信息继续”未实现，不能计为整项通过 |
+| 21 | `memory-v2-cases-21-24.test.mjs`；runtime/console 来源冻结、取消、擦除与对账 | 已验证取消及显式脱敏继续；复用原调度器，停用、宕机和旧宿主快照均保留删除与投递栅栏；真实进程强杀与新 UI 交互未实测 |
 | 22 | effects/runtime 模拟接受后未记回执再重启；console 超时和缺回执对账 | 已验证 QQ 提醒不重复；真实进程强杀与邮件服务接受后的恢复未实测 |
 | 23 | runtime/console 确定性提醒、同一原调度器、零模型调用 | 提醒路径通过；跨文件独立执行器路径未验收 |
-| 24 | runtime/console 群与其他私聊读取拒绝，私密结果仅回本人私聊 | 已验证；主人在群中发起并另行交付私聊的通道未接入，当前同样拒绝 |
+| 24 | `memory-v2-cases-21-24.test.mjs`；runtime/console 默认拒绝、私有结果隔离 | 已验证主人明确群请求经双范围授权只交付本人私聊，群上下文仅有状态；排队/在途撤权、异常、停用与未知发送均阻断或待核对 |
 | 25 | runtime/console 时间提醒与邮件工具规则重复处理、过期、对账；既有重复提醒回归 | v2 只接入时间与工具规则；话题/外部事件/状态触发及 v2 周期/跨时区完整组合未验收 |
 | 26 | runtime 生命周期、console 发送前拒绝；maintenance 预算/权限/删除；evolution 故障隔离 | 已验证现有路径停用、预算阻断和敏感动作失败关闭；尚未逐一验收设计全部模块 |
 
 临时消息目前在入库前被抑制并说明未保存，不提供纯内存聊天推理；即使同时要求定时，也不创建任务。
 存储层的敏感字段模式拒绝是有限规则，不能识别所有隐私；不能把它当成完整敏感信息检测。
-FTS5、向量和通用别名索引未启用，当前检索为范围 SQL 加词面多通道排序。
+检索已补齐中文 FTS5、规范化别名/标签与可选向量，详见本文件第 4、10 节接入记录；
+向量默认关闭且无内置供应商传输，普通同步读取在关闭向量或编码故障时仍可走授权词面路径。
 普通前台尚无完整主动回忆/已表达冷却工作流，工作项目、独立执行器与完整五类触发不在本次宿主验收内。
 
 对照设计 §14.2，P1 已启用的邮件规则、范围隔离、修订/固定、话题路由、权限与发送栅栏、
-可靠提醒和取消删除路径有上述实测证据。未提供的邮件外发和群内私人邮箱查询均明确拒绝，
-没有把它们标成通过或用跳过用例替代。第 21 项的脱敏保留分支仍缺失，临时消息也尚不能继续本轮聊天；
-因此完整 P1 退出条件尚未满足，P2/P3 组件通过不改变这一判断。
+可靠提醒、取消与显式脱敏删除路径有上述实测证据。群内主人明确请求现已可获准私聊交付；
+群内披露邮箱正文与未提供的邮件外发仍拒绝。完整 P1 退出尚不能仅凭第 21、24 项判断，
+其他并行模块与其余未验收分支仍需各自证据。
 
 ## 小样本检索回放
 
-运行 `node scripts/memory-v2-replay.mjs`，仅内存 SQLite，模型为 `null`、调用数为 0。
-样本为 4 条合成事实、1 条异群干扰、6 个明确查询和 6 个无关查询；每配置重复 25 遍，
-共 300 次计时。命中/误注入按首遍的 6+6 个不同查询统计，重复不增加语义样本量。
+运行 `node scripts/memory-v2-replay.mjs`，仅内存 SQLite；2026-12-05 的本机环境为 Windows x64、
+Node `v26.4.0`、SQLite `3.53.2`、分词版本 `nfkc-cjk-1-2-3-unicode61-v1`。
+样本为 5 个目标事件簇、2 条同簇碎片、2 个歧义簇及分布在异群/异私聊/异账号的 32 条干扰；
+11 个明确查询（含缩写、昵称、标签和 2 个无词面命中的改述）、6 个无关查询、1 个歧义查询。
+每配置重复 25 遍，共 450 次计时，四配置共 1800 次。命中/误注入按首遍不同查询统计，重复不增加语义样本量。
 
-| 配置 | 明确查询 Top-1 | 无关查询误注入 | 跨范围结果 | P50 / P95（ms） |
-| --- | ---: | ---: | ---: | ---: |
-| disabled | 0/6 | 0/6 | 0 | 0.001 / 0.001 |
-| keyword（完整子串） | 2/6 | 0/6 | 0 | 0.224 / 0.667 |
-| hybrid（词面短语/事实键/CJK 线索排名融合） | 6/6 | 0/6 | 0 | 0.211 / 0.683 |
+| 配置 | 明确查询 Top-1 簇 | 无关查询误注入 | 歧义查询误注入 | 跨范围结果 / 重复簇 | P50 / P95（ms） |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| disabled | 0/11 | 0/6 | 0/1 | 0 / 0 | 0.000 / 0.001 |
+| keyword（完整子串；不含自动歧义门槛） | 2/11 | 0/6 | 1/1 | 0 / 0 | 1.059 / 3.100 |
+| hybrid（词面 + 中文 FTS + 别名/标签 + 簇级 RRF） | 9/11 | 0/6 | 0/1 | 0 / 0 | 2.393 / 5.416 |
+| hybrid-synthetic-vector（再加进程内合成向量） | 11/11 | 0/6 | 0/1 | 0 / 0 | 10.494 / 18.209 |
 
-此处 `hybrid` 没有调用向量模型。结果只说明该微型样本的确定性行为，不是规模、跨月或自然度结论。
-真实缓存命中率、每百轮模型成本、话题恢复准确率及盲评尚未测量。
+此处 `hybrid` 零编码调用。向量配置使用手写语义映射 `in-process-synthetic/replay-v1`，
+计时覆盖本地 SQL、核验、排名及进程内适配器/缓存，不含供应商网络；计时时另有本地回归运行，并非隔离性能基准。
+450 个向量配置查询产生 18 次查询编码，随后各遍复用缓存；加上 1 次批次补建与 1 次 epoch 变化后的编码，
+脚本总计 20 次本地适配器调用，外部模型调用严格为 0。
+脚本同时断言缓存 epoch 失效、模拟零写入、删除后旧回复票据拒绝及关闭 FTS/向量后的关键词回退。
+
+合成向量的 11/11 只说明该预设微型样本的接口、隔离、缓存和排序正确，不是 embedding 模型召回质量、规模或自然度结论。
+真实缓存输入占比、每百轮供应商成本、话题恢复准确率与盲评尚未测量。
 模拟用量测试只能证明分账、预留与去重正确，不能作为供应商成本估算实测。
 
 ## 可重复运行的本地命令
@@ -123,7 +232,7 @@ FTS5、向量和通用别名索引未启用，当前检索为范围 SQL 加词�
 ```powershell
 $env:QQ_AGENT_SKIP_NETWORK_PROBES = '1'
 $env:QQ_AGENT_SKIP_INDEX_WARM = '1'
-node --test test/memory-v2-store.test.mjs test/memory-v2-runtime.test.mjs test/memory-v2-restore.test.mjs test/memory-v2-resource-ledger.test.mjs test/memory-v2-topics.test.mjs test/memory-v2-evolution.test.mjs test/memory-v2-evolution-host.test.mjs test/memory-v2-maintenance.test.mjs test/memory-v2-maintenance-host.test.mjs test/memory-v2-console.test.mjs
+node --test --test-concurrency=1 test/memory-v2-retrieval.test.mjs test/memory-v2-retrieval-host.test.mjs test/memory-v2-store.test.mjs test/memory-v2-runtime.test.mjs test/memory-v2-restore.test.mjs test/memory-v2-resource-ledger.test.mjs test/memory-v2-topics.test.mjs test/memory-v2-evolution.test.mjs test/memory-v2-evolution-host.test.mjs test/memory-v2-maintenance.test.mjs test/memory-v2-maintenance-host.test.mjs test/memory-v2-console.test.mjs
 node scripts/memory-v2-replay.mjs
 $env:E2E_PORT = '33219'
 node node_modules/@playwright/test/cli.js test --config test/memory-v2.playwright.config.mjs
@@ -151,5 +260,6 @@ node node_modules/eslint/bin/eslint.js src/memory-v2/index.js src/memory-v2/rout
 `tools-play.test.mjs` 的 `executeTool` 未使用；`browser/character-life.spec.mjs` 未声明 `document`。
 上述测试导入和浏览器全局声明已在本地提交 d96acbd 修正，全量 ESLint 复跑通过。
 
-备份恢复验证只涵盖独立记忆库/删除清单及模拟宿主重启，不涵盖真实部署全套数据与副作用账本的跨文件
-时间一致性，也未验证生产健康。这些限制以及上表未完成分支是后续验收事项，不能以套件通过数代替。
+第 21 项新增恢复同时回滚合成记忆库、消息/副作用账本和原调度文件，并保留最新的独立删除权威；
+这不涵盖真实部署全套数据的跨文件时间一致性、实际强杀或生产健康。
+这些限制以及上表未完成分支是后续验收事项，不能以套件通过数代替。

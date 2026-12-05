@@ -91,6 +91,7 @@ export class WorkProjects {
   }
   item(ctx, input) {
     object(input, ['projectId', 'expectedRevision', 'sourceId', 'itemId', 'title', 'status', 'taskId', 'dueAt']);
+    if (!this.work.store.canStore(ctx, json(input))) fail('NO_STORE');
     return this.mutate(ctx, input, project => {
       const before = this.db.prepare("SELECT count(*) AS n FROM work_items WHERE project_id=? AND status='pending'").get(project.project_id).n;
       const old = input.itemId ? this.db.prepare('SELECT * FROM work_items WHERE item_id=? AND project_id=?').get(identifier(input.itemId), project.project_id) : null;
@@ -113,6 +114,7 @@ export class WorkProjects {
   }
   resource(ctx, input) {
     object(input, ['projectId', 'expectedRevision', 'sourceId', 'kind', 'ref', 'revision', 'summary']);
+    if (!this.work.store.canStore(ctx, json(input))) fail('NO_STORE');
     return this.mutate(ctx, input, project => {
       const ref = identifier(input.ref), revision = identifier(input.revision);
       this.checkResource(ctx, ref, revision);

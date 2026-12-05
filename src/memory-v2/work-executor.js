@@ -31,7 +31,10 @@ export class WorkExecutor {
     return reservation;
   }
   settle(reservation, usage) {
-    if (reservation && usage) this.work.budget.settle(reservation, usageOf(usage));
+    // Accounting failure preserves the durable reservation. It cannot turn an
+    // already accepted external action into a retry or discard its receipt.
+    try { if (reservation && usage) this.work.budget.settle(reservation, usageOf(usage)); }
+    catch { /* Unknown usage remains reserved for operator reconciliation. */ }
   }
   guardStep(ctx, claimed, step) {
     const { task } = this.work.lease(ctx, claimed);
@@ -48,7 +51,8 @@ export class WorkExecutor {
     if (['needs_reconcile', 'dispatching_external'].includes(step.status)) fail('RECONCILIATION_REQUIRED');
     const tool = this.work.definition(step.tool);
     const reservation = tool.deterministic ? null : this.reserve('direct', step.tool);
-    step = this.work.startStep(ctx, claimed, step.step_id, reservation);
+    try { step = this.work.startStep(ctx, claimed, step.step_id, reservation); }
+    catch (error) { this.settle(reservation, { input: 0, output: 0 }); throw error; }
     if (!step) {
       this.settle(reservation, { input: 0, cached: 0, output: 0 });
       return null;

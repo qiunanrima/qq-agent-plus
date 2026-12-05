@@ -58,6 +58,26 @@ export class MaintenanceBudget {
     }
     return response;
   }
+  async runEmbedding({ tier, provider, model, texts }, complete) {
+    if (!['recall', 'consolidate'].includes(tier) || !Array.isArray(texts)) throw memoryError('INVALID_WORKLOAD');
+    const bucket = resourceBucket({ provider, model }), settings = normalizeMaintenanceConfig(this.config());
+    let id;
+    try { id = this.ledger.reserve({ ...bucket, tier, tokens: Buffer.byteLength(JSON.stringify(texts), 'utf8') + 256,
+      cap: settings.dailyCaps[tier], now: this.now() }); }
+    catch { this.lastError = 'ACCOUNTING_UNAVAILABLE'; throw memoryError(this.lastError); }
+    if (!id) throw memoryError('BUDGET_EXHAUSTED');
+    // Unknown/failed/late calls retain their admission reservation. Count calls
+    // separately from tokens and account late usage without retrying the call.
+    try { this.ledger.embeddingAttempt(id); }
+    catch { this.lastError = 'ACCOUNTING_UNAVAILABLE'; throw memoryError(this.lastError); }
+    const response = await complete();
+    const input = response?.usage?.prompt_tokens ?? response?.usage?.total_tokens;
+    if (Number.isSafeInteger(input) && input >= 0) {
+      try { this.ledger.settle(id, { input, output: 0, embeddings: 1 }); this.lastError = ''; }
+      catch { this.lastError = 'ACCOUNTING_UNAVAILABLE'; }
+    }
+    return response;
+  }
   operation(tier) {
     if (!usageTiers.includes(tier)) throw memoryError('INVALID_WORKLOAD');
     // Deterministic work (especially deletion/reminders) never needs model quota.

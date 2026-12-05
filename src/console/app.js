@@ -713,8 +713,16 @@ function buildApp({
   let identityPilotError = '';
   // 定时提醒：落盘持久化（重启不丢），到点由编排器走主动唤醒让模型说出来
   const reminders = new ReminderStore();
+  let orchestrator = null;
   const memoryV2 = new MemoryV2({ dataDir: DATA_DIR, config: getConfig, reminders, effects, sender,
+    temporaryReply: args => orchestrator?.temporaryReply(args) || '临时对话暂时不可用，请稍后再试。',
     authorize: memoryV2Adapters.authorize, readMail: memoryV2Adapters.readMail,
+    embeddingAdapter: memoryV2Adapters.embeddingAdapter,
+    mailCanRun: ({ context, destination }) => String(onebot.selfId || '') === context.botId
+      && !orchestrator.paused && !orchestrator.aborted && getConfig().runtime?.mode === 'active' && !getConfig().runtime?.paused
+      && chatAllowed(`${context.kind}:${context.peerId}`) && isTimeActive(`${context.kind}:${context.peerId}`)
+      && chatAllowed(`private:${destination.actorId}`) && isTimeActive(`private:${destination.actorId}`)
+      && !idList(getConfig().blocklist?.[context.peerId]).includes(context.actorId),
     workAdapters: { ...memoryV2Adapters.work,
       canRun: request => String(onebot.selfId || '') === request.context.botId && !orchestrator.paused && !orchestrator.aborted
         && getConfig().runtime?.mode === 'active' && !getConfig().runtime?.paused
@@ -803,7 +811,7 @@ function buildApp({
     config: () => getConfig(),
     log: moduleLog('life-feed')
   });
-  const orchestrator = new Orchestrator({
+  orchestrator = new Orchestrator({
     store,
     stickers,
     sender,
@@ -1572,15 +1580,16 @@ function buildApp({
 
     // Privacy commands and policies run before media downloads, enrichment,
     // ChatStore, session creation, plugins, or background extraction can see text.
+    let memoryIngress = null;
     if (!isSelf) {
       try {
-        const result = await memoryV2.handleIngress({ botId: String(onebot.selfId || ''), kind, peerId: id,
+        memoryIngress = await memoryV2.handleIngress({ botId: String(onebot.selfId || ''), kind, peerId: id,
           actorId: senderId, platformId: event.message_id == null ? '' : String(event.message_id),
           content: segments ? sanitizeUserText(segments.filter(segment => segment?.type === 'text')
             .map(segment => String(segment.data?.text || '')).join('').trim()) : text,
           occurredAt: event.time ? Math.round(Number(event.time) * 1000) : Date.now(), executeCommands: !catchup,
           replyTo: replySegment?.data?.id ?? null, hasImages: media.some(item => item.kind === 'image') });
-        if (result?.handled) return;
+        if (memoryIngress?.handled) return;
       } catch {
         log('[memory-v2] INGRESS_BLOCKED');
         return;
@@ -1648,7 +1657,8 @@ function buildApp({
       mentionsSelf,
       // 引擎发的游戏私聊（身份/查验结果/行动回执）标成 game-secret：提示词构建时会过滤掉，
       // 模型在私聊里不该是上帝视角（2026-09-29 审查 P2）
-      eventKind: isSelf && groupGame?.isSecretSelfMessage?.(chatKey, event.message_id) ? 'game-secret' : 'message'
+      eventKind: isSelf && groupGame?.isSecretSelfMessage?.(chatKey, event.message_id) ? 'game-secret'
+        : memoryIngress?.eventKind === 'fiction' ? 'fiction' : 'message'
     };
     const deferred = !isSelf && needsEnrichment;
     const stored = isSelf ? store.appendSelf(chatKey, message) : store.appendIncoming(chatKey, message, {

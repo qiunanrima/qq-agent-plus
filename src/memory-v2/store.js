@@ -3,13 +3,12 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { bindJournal, replayDeletion } from './store-recovery.js';
 import { openDatabase, backup } from '../core/sqlite.js';
-import { rankAuthorized } from './rank.js';
-import { SCHEMA, SCHEMA_VERSION, MIGRATE_V2 } from './schema.js';
+import { MemoryRetrieval } from './retrieval.js';
+import { SCHEMA, SCHEMA_VERSION, MIGRATE_V2, MIGRATE_V3 } from './schema.js';
+import { ReminderContinuations } from './reminder-continuations.js';
 
-export function memoryError(code) {
-  // No user text, query, provider errors or credentials in exception messages.
-  return Object.assign(new Error(`memory-v2: ${code}`), { code, httpStatus: code === 'CONFLICT' || code === 'STALE_EPOCH' ? 409 : 400 });
-}
+import { memoryError } from './error.js';
+export { memoryError };
 export const normalizeText = value => String(value).normalize('NFKC').toLocaleLowerCase().replace(/\s+/gu, ' ').trim();
 const id = () => crypto.randomUUID();
 const platformKey = (scopeId, platformId) => crypto.createHash('sha256').update(JSON.stringify([scopeId, platformId])).digest('hex');
@@ -35,7 +34,7 @@ export class MemoryV2Store {
   #contexts = new WeakSet();
   #depth = 0;
 
-  constructor({ filename, journalDir, now = Date.now } = {}) {
+  constructor({ filename, journalDir, now = Date.now, retrieval = {} } = {}) {
     if (!filename) throw memoryError('EXPLICIT_DATABASE_REQUIRED');
     this.now = now;
     if (filename !== ':memory:') fs.mkdirSync(path.dirname(filename), { recursive: true, mode: 0o700 });
@@ -45,7 +44,8 @@ export class MemoryV2Store {
       const version = this.db.prepare('PRAGMA user_version').get().user_version;
       if (version > SCHEMA_VERSION) throw memoryError('NEWER_SCHEMA');
       if (!version) this.transaction(() => { this.db.exec(SCHEMA); this.db.exec(`PRAGMA user_version=${SCHEMA_VERSION}`); });
-      if (version === 1) this.transaction(() => { this.db.exec(MIGRATE_V2); this.db.exec(`PRAGMA user_version=${SCHEMA_VERSION}`); });
+      if (version === 1) this.transaction(() => { this.db.exec(MIGRATE_V2); this.db.exec('PRAGMA user_version=2'); });
+      if (version && version < 3) this.transaction(() => { this.db.exec(MIGRATE_V3); this.db.exec(`PRAGMA user_version=${SCHEMA_VERSION}`); });
       if (filename !== ':memory:') {
         fs.chmodSync(filename, 0o600);
         this.transaction(() => {
@@ -54,10 +54,21 @@ export class MemoryV2Store {
         });
         this.journal.replayInto(this.db, replayDeletion);
       }
+      this.transaction(() => {
+        // A committed deletion may have outlived a failed local transaction.
+        // Replay completes it before lifting only that deletion's quarantine.
+        for (const plan of this.db.prepare('SELECT * FROM forget_plans').all()) {
+          if (this.db.prepare('SELECT 1 FROM memories WHERE memory_id=?').get(plan.memory_id)) continue;
+          this.db.prepare('DELETE FROM forget_plans WHERE scope_id=?').run(plan.scope_id);
+          this.db.prepare('UPDATE scopes SET frozen=0 WHERE scope_id=?').run(plan.scope_id);
+        }
+      });
+      this.continuations = new ReminderContinuations(this);
+      this.retrieval = new MemoryRetrieval(this, { ...retrieval, invalidate: ctx => this.#bump(ctx.scopeId) });
     } catch (error) { this.journal?.close(); this.db.close(); throw error; }
   }
 
-  close() { this.journal?.close(); this.db.close(); }
+  close() { this.retrieval?.invalidate(); this.journal?.close(); this.db.close(); }
   backup(filename) { return backup(this.db, filename); }
 
   transaction(fn) {
@@ -99,9 +110,14 @@ export class MemoryV2Store {
     return true;
   }
   #bump(scopeId) {
+    this.retrieval?.invalidate(scopeId);
     this.db.prepare('UPDATE scopes SET cache_epoch=cache_epoch+1, invalidated_at=? WHERE scope_id=?').run(this.now(), scopeId);
     this.db.prepare('UPDATE compiled_snapshots SET dirty=1,compiled_text=\'\' WHERE scope_id=?').run(scopeId);
     return this.db.prepare('SELECT cache_epoch FROM scopes WHERE scope_id=?').get(scopeId).cache_epoch;
+  }
+  touchScope(ctx) {
+    this.assertContext(ctx);
+    return this.transaction(() => this.#bump(ctx.scopeId));
   }
 
   canStore(ctx, content = '') {
@@ -209,6 +225,7 @@ export class MemoryV2Store {
         }
       }
       this.#bump(ctx.scopeId);
+      this.retrieval.indexMemory(ctx, nextId);
       return this.getMemory(ctx, nextId);
     });
   }
@@ -248,37 +265,11 @@ export class MemoryV2Store {
     });
   }
 
-  retrieve(ctx, { query = '', mode = 'current', factKey = null, conditionKey = '', subjectId = null, limit = 8 } = {}) {
-    this.assertContext(ctx);
-    if (!['current', 'history', 'explicit', 'automatic', 'tool'].includes(mode)) throw memoryError('INVALID_INPUT');
-    limit = Math.min(20, Math.max(1, integer(limit)));
-    query = normalizeText(String(query).slice(0, 500));
-    if (!query && factKey === null) return [];
-    if (mode === 'automatic' && query.length < 3) return [];
-    const params = [ctx.scopeId, this.now()];
-    let where = "disclosure_scope=? AND mention_policy!='no_disclosure' AND valid_from<=?";
-    if (mode !== 'history') { where += " AND status IN ('active','dormant') AND (valid_until IS NULL OR valid_until>?)"; params.push(this.now()); }
-    else where += " AND status!='revoked'";
-    if (['current', 'automatic', 'tool'].includes(mode)) where += " AND status='active'";
-    if (mode === 'automatic') { where += " AND mention_policy='allow' AND (cooldown_until IS NULL OR cooldown_until<=?)"; params.push(this.now()); }
-    if (factKey !== null) { where += ' AND fact_key=? AND condition_key=?'; params.push(String(factKey), String(conditionKey)); }
-    else { where += " AND condition_key=''"; }
-    if (subjectId !== null) { where += ' AND subject_id=?'; params.push(String(subjectId)); }
-    if (query && ['explicit','automatic','history'].includes(mode)) {
-      return rankAuthorized(this.db.prepare(`SELECT * FROM memories WHERE ${where}`).iterate(...params),query,mode,limit,this.now());
-    }
-    if (query) { where += ' AND instr(normalized_content,?)>0'; params.push(query); }
-    // Authorization is in SQL before any ranking or LIMIT, including short CJK
-    // queries. No global top-k, vector dependency, or read-side reinforcement.
-    const candidates = this.db.prepare(`SELECT * FROM memories WHERE ${where} ORDER BY source_sequence DESC LIMIT ?`).all(...params, limit * 3);
-    const clusters = new Map();
-    for (const memory of candidates) {
-      const key = memory.cluster_id || memory.memory_id;
-      if (!clusters.has(key)) clusters.set(key, row(memory));
-    }
-    if (mode === 'automatic' && clusters.size > 2) return [];
-    return [...clusters.values()].slice(0, mode === 'automatic' ? 2 : limit);
-  }
+  // Fictional scene records remain owned by the scene module. The retrieval
+  // module applies that gate equally to every search channel and simulation.
+  retrieve(ctx, options = {}) { return this.retrieval.search(ctx, options).memories; }
+  retrieveAsync(ctx, options = {}, controls = {}) { return this.retrieval.retrieve(ctx, options, controls); }
+  simulateRecall(ctx, options = {}) { return this.retrieval.simulate(ctx, options); }
 
   reinforce(ctx, memoryId, sourceId) {
     return this.transaction(() => {
@@ -369,11 +360,21 @@ export class MemoryV2Store {
   }
   planForget(ctx, memoryId) {
     return this.transaction(() => {
-      this.assertContext(ctx, { allowFrozen: true });
+      const scope = this.assertContext(ctx, { allowFrozen: true });
+      const previous = this.db.prepare('SELECT * FROM forget_plans WHERE scope_id=?').get(ctx.scopeId);
+      if (previous) {
+        if (previous.actor_id !== ctx.actorId || previous.memory_id !== memoryId || !scope.frozen) throw memoryError('CONFLICT');
+        // Another owner's replay may advance the shared epoch while preserving
+        // this root for P1 cleanup. Only an explicit new preview adopts it;
+        // committing an older preview must still fail its exact epoch check.
+        this.db.prepare('UPDATE forget_plans SET epoch=? WHERE scope_id=?').run(scope.cache_epoch, ctx.scopeId);
+        return this.recoverForgetPlan(ctx, memoryId, scope.cache_epoch);
+      }
       if (!this.db.prepare('SELECT 1 FROM memories WHERE memory_id=? AND source_scope=? AND subject_id=?').get(memoryId, ctx.scopeId, ctx.actorId)) throw memoryError('DENIED');
       const targets = this.#closure(ctx, [{ type: 'memory', id: memoryId }]);
       this.db.prepare('UPDATE scopes SET frozen=1 WHERE scope_id=?').run(ctx.scopeId);
       const epoch = this.#bump(ctx.scopeId);
+      this.db.prepare('INSERT INTO forget_plans VALUES (?,?,?,?)').run(ctx.scopeId, ctx.actorId, memoryId, epoch);
       const reminders = [];
       for (const target of targets.filter(target => target.type === 'reminder')) {
         const link = this.db.prepare('SELECT * FROM reminder_links WHERE link_id=? AND scope_id=?').get(target.id, ctx.scopeId);
@@ -385,17 +386,34 @@ export class MemoryV2Store {
       return { memoryId, scopeId: ctx.scopeId, epoch, targets, reminders };
     });
   }
+  recoverForgetPlan(ctx, memoryId, epoch) {
+    const scope = this.assertContext(ctx, { allowFrozen: true });
+    const plan = this.db.prepare('SELECT * FROM forget_plans WHERE scope_id=? AND actor_id=? AND memory_id=? AND epoch=?')
+      .get(ctx.scopeId, ctx.actorId, memoryId, epoch);
+    if (!plan || !scope.frozen || scope.cache_epoch !== epoch) throw memoryError('CONFLICT');
+    const targets = this.#closure(ctx, [{ type: 'memory', id: memoryId }]);
+    const reminders = targets.filter(target => target.type === 'reminder').flatMap(target => {
+      const link = this.db.prepare("SELECT * FROM reminder_links WHERE link_id=? AND scope_id=? AND actor_id=? AND status IN ('pending','scheduled','paused_by_forget','needs_reconcile')")
+        .get(target.id, ctx.scopeId, ctx.actorId);
+      return link ? [{ id: link.link_id, schedulerId: link.scheduler_id, status: link.status }] : [];
+    });
+    return { memoryId, scopeId: ctx.scopeId, epoch, targets, reminders };
+  }
   cancelForget(ctx, expectedEpoch) {
     return this.transaction(() => {
       const scope = this.assertContext(ctx, { allowFrozen: true });
       if (!scope.frozen || scope.cache_epoch !== expectedEpoch) throw memoryError('CONFLICT');
+      const plan = this.db.prepare('SELECT * FROM forget_plans WHERE scope_id=? AND actor_id=?').get(ctx.scopeId, ctx.actorId);
+      if (!plan) throw memoryError('DENIED');
+      if (this.journal?.db.prepare("SELECT 1 FROM deletions WHERE scope=? AND kind='memory' AND target=?").get(ctx.scopeId, plan.memory_id)) throw memoryError('DELETION_PENDING');
       this.db.prepare("UPDATE reminder_links SET status=CASE WHEN scheduler_id IS NULL THEN 'pending' ELSE 'scheduled' END WHERE scope_id=? AND status='paused_by_forget'")
         .run(ctx.scopeId);
       this.db.prepare('UPDATE scopes SET frozen=0 WHERE scope_id=?').run(ctx.scopeId);
       this.#bump(ctx.scopeId);
+      this.db.prepare('DELETE FROM forget_plans WHERE scope_id=?').run(ctx.scopeId);
     });
   }
-  commitForget(ctx, plan, { taskAction } = {}) {
+  commitForget(ctx, plan, { taskAction, retainedReminders = [] } = {}) {
     return this.transaction(() => {
       const scope = this.assertContext(ctx, { allowFrozen: true });
       if (!scope.frozen || plan.scopeId !== ctx.scopeId || scope.cache_epoch !== plan.epoch) throw memoryError('CONFLICT');
@@ -405,7 +423,11 @@ export class MemoryV2Store {
       const targets = this.#closure(ctx, [{ type: 'memory', id: plan.memoryId }]);
       if (targets.some(target => target.type === 'reminder'
         && this.db.prepare("SELECT 1 FROM reminder_links WHERE link_id=? AND status IN ('pending','scheduled','paused_by_forget','needs_reconcile')").get(target.id))
-        && taskAction !== 'cancel') throw memoryError('TASK_CHOICE_REQUIRED');
+        && !['cancel', 'keep_minimal'].includes(taskAction)) throw memoryError('TASK_CHOICE_REQUIRED');
+      const linked = targets.filter(target => target.type === 'reminder' && this.db.prepare("SELECT 1 FROM reminder_links WHERE link_id=? AND status IN ('pending','scheduled','paused_by_forget','needs_reconcile')").get(target.id));
+      if (taskAction === 'keep_minimal' && (retainedReminders.length !== linked.length
+        || linked.some(target => !retainedReminders.some(entry => entry.link_id === target.id && entry.scope_id === ctx.scopeId && entry.actor_id === ctx.actorId)))) throw memoryError('TASK_CHOICE_REQUIRED');
+      for (const entry of retainedReminders) entry.text = this.minimalReminderText(entry.text);
       const epoch = this.#bump(ctx.scopeId); const schedulerIds = [];
       for (const target of targets) {
         if (!TYPES.has(target.type)) throw memoryError('INVALID_LINEAGE');
@@ -418,7 +440,8 @@ export class MemoryV2Store {
       }
       if (this.journal) this.journal.record(this.db.prepare(
         'SELECT scope_id AS scope,target_type AS kind,target_id AS target FROM tombstones WHERE scope_id=? AND epoch=?'
-      ).all(ctx.scopeId,epoch));
+      ).all(ctx.scopeId,epoch), () => this.continuations.record(retainedReminders));
+      else this.continuations.record(retainedReminders);
       // Children first (FKs), then source rows, then lineage edges.
       for (const target of targets) {
         if (target.type === 'reminder') {
@@ -434,12 +457,14 @@ export class MemoryV2Store {
       for (const target of targets.filter(target => target.type === 'event')) this.db.prepare('DELETE FROM raw_events WHERE event_id=? AND scope_id=? AND actor_id=?').run(target.id, ctx.scopeId, ctx.actorId);
       for (const target of targets) this.db.prepare('DELETE FROM memory_lineage WHERE (child_type=? AND child_id=?) OR (parent_type=? AND parent_id=?)').run(target.type, target.id, target.type, target.id);
       this.db.prepare('UPDATE scopes SET frozen=0 WHERE scope_id=?').run(ctx.scopeId);
-      return { deleted: true, epoch, schedulerIds, targets: targets.length };
+      this.db.prepare('DELETE FROM forget_plans WHERE scope_id=?').run(ctx.scopeId);
+      return { deleted: true, epoch, schedulerIds, targets: targets.length, retainedReminders: retainedReminders.map(entry => entry.link_id) };
     });
   }
 
   // Narrow durable outbox to the existing ReminderStore. These are intentions
   // and references, never a second due-time query or timer.
+  minimalReminderText(value) { return text(safeContent(value), 200); }
   stageReminder(ctx, { sourceId, at, content, timezone = 'Asia/Shanghai' }) {
     return this.transaction(() => {
       this.#source(ctx, sourceId);
@@ -456,11 +481,14 @@ export class MemoryV2Store {
   }
   reminderLinks(ctx) {
     this.assertContext(ctx, { allowFrozen: true });
-    return this.db.prepare('SELECT * FROM reminder_links WHERE scope_id=? AND actor_id=?').all(ctx.scopeId, ctx.actorId).map(row);
+    const retained = this.continuations.links(ctx);
+    return [...this.db.prepare('SELECT * FROM reminder_links WHERE scope_id=? AND actor_id=?').all(ctx.scopeId, ctx.actorId)
+      .filter(link => !retained.some(entry => entry.link_id === link.link_id)).map(row), ...retained];
   }
   settleReminder(ctx, linkId, status, schedulerId = null) {
     this.assertContext(ctx, { allowFrozen: ['canceled', 'needs_reconcile'].includes(status) });
     if (!['scheduled', 'canceled', 'completed', 'expired', 'failed', 'needs_reconcile'].includes(status)) throw memoryError('INVALID_INPUT');
+    if (this.continuations.get(linkId)) return this.continuations.settle(ctx, linkId, status);
     return Boolean(this.db.prepare('UPDATE reminder_links SET status=?,scheduler_id=coalesce(?,scheduler_id),payload=CASE WHEN ? IN (\'canceled\',\'completed\',\'expired\',\'failed\') THEN \'{}\' ELSE payload END WHERE link_id=? AND scope_id=? AND actor_id=? AND (status NOT IN (\'canceled\',\'completed\',\'expired\',\'failed\') OR status=?)')
       .run(status, schedulerId, status, linkId, ctx.scopeId, ctx.actorId, status).changes);
   }
