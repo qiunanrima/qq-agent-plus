@@ -39,3 +39,31 @@ test('restore an older online backup with a separately retained deletion journal
     assert.deepEqual(restored.prepare('SELECT id FROM evidence').all().map(r=>r.id),['y']);
   } finally { restored.close(); journal.close(); }
 });
+
+test('actual v2 snapshots taken before and after ingestion cannot resurrect a later forgotten event', async t => {
+  const { MemoryV2Store } = await import('../src/memory-v2/store.js');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(),'memory-v2-real-restore-'));
+  t.after(() => fs.rmSync(dir,{recursive:true,force:true}));
+  const before = path.join(dir,'before.sqlite'), after = path.join(dir,'after.sqlite');
+  const identity = {botId:'B',actorId:'U',kind:'private',peerId:'U'};
+  const event = {platformId:'M1',content:'fixture private marker',occurredAt:10,kind:'user'};
+  const live = new MemoryV2Store({filename:path.join(dir,'live.sqlite')});
+  try {
+    await live.backup(before);
+    const ctx = live.context(identity);
+    const source = live.recordEvent(ctx,event);
+    const memory = live.reviseMemory(ctx,{sourceId:source.event_id,factKey:'pref',content:event.content});
+    await live.backup(after);
+    live.commitForget(ctx,live.planForget(ctx,memory.memory_id));
+  } finally { live.close(); }
+  for (const filename of [before,after]) {
+    const restored = new MemoryV2Store({filename});
+    try {
+      const ctx = restored.context(identity);
+      assert.equal(restored.retrieve(ctx,{factKey:'pref'}).length,0);
+      assert.throws(() => restored.recordEvent(ctx,event),{code:'DELETED_SOURCE'});
+      assert.equal(restored.db.prepare('SELECT count(*) n FROM raw_events').get().n,0);
+    } finally { restored.close(); }
+  }
+  assert.throws(() => new MemoryV2Store({filename:after,journalDir:path.join(dir,'missing')}),{code:'ENOENT'});
+});
