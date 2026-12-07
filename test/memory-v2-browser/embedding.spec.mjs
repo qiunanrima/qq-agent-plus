@@ -2,6 +2,63 @@
 import { test, expect } from '@playwright/test';
 import { login, switchTo, collectPageErrors } from '../browser/helpers.mjs';
 
+test('settings search reaches vector configuration while memory is disabled', async ({ page }, testInfo) => {
+  const errors = collectPageErrors(page), writes = [];
+  await page.route('**/*', route => ['127.0.0.1', 'localhost', '[::1]'].includes(new URL(route.request().url()).hostname)
+    ? route.continue() : route.abort('blockedbyclient'));
+  await page.route('**/api/snowluma/version', route => route.fulfill({ json: { installed: false, running: false } }));
+  page.on('request', request => {
+    if (request.url().endsWith('/api/config') && request.method() === 'POST') writes.push(request.postDataJSON());
+  });
+  await login(page);
+  for (const width of [1280, 390]) {
+    await page.setViewportSize({ width, height: 900 });
+    await page.request.post('/api/config', { data: { memoryV2: { enabled: false, graduated: false } } });
+    await page.goto('/'); await switchTo(page, 'settings');
+    const search = page.getByRole('searchbox', { name: '搜索设置' });
+    await search.fill('向量');
+    await expect(page.locator('#settings-search-empty')).toBeHidden();
+    await expect(page.locator('[data-settings-tab="memory-v2"]')).toHaveCount(0);
+    await page.locator('.settings-menu-item[data-section="experiments"]').click();
+    await expect(page.locator('#experiment-memory-v2')).toContainText('向量服务在记忆管理页配置');
+    await page.locator('#memory-v2-open').click();
+    await expect(page.locator('[data-embedding-config]')).toBeVisible();
+    await expect(page.locator('#memory-v2-runtime')).not.toBeChecked();
+
+    await page.request.post('/api/config', { data: { memoryV2: { graduated: true } } });
+    await page.reload(); await switchTo(page, 'settings');
+    const shortcut = page.locator('[data-settings-tab="memory-v2"]');
+    for (const query of ['向量', 'embedding', '记忆']) {
+      await search.fill(query);
+      await expect(shortcut).toBeVisible();
+      await expect(page.locator('#settings-search-empty')).toBeHidden();
+    }
+    await search.fill('向量');
+    await page.screenshot({ path: testInfo.outputPath(`vector-search-${width}.png`), fullPage: true });
+    const before = writes.length;
+    await shortcut.click();
+    await expect(page.locator('#view-memory-v2')).toHaveClass(/active/);
+    await expect(page.locator('[data-embedding-config]')).toBeVisible();
+    await expect(page.locator('#memory-v2-runtime')).not.toBeChecked();
+    expect(writes.length).toBe(before);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
+
+    await switchTo(page, 'settings');
+    await search.fill('API');
+    await page.locator('.settings-menu-item[data-section="api"]').click();
+    await page.locator('#cfg-temperature').fill('0.7');
+    await search.fill('向量'); await shortcut.click();
+    await expect(page.locator('[data-confirm-cancel]')).toBeVisible();
+    await page.locator('[data-confirm-cancel]').click();
+    await expect(page.locator('#view-settings')).toHaveClass(/active/);
+    await expect(page.locator('#cfg-temperature')).toHaveValue('0.7');
+    expect(writes.length).toBe(before);
+    // Discard the synthetic draft before the next viewport; no configuration write.
+    await page.reload();
+  }
+  expect(errors).toEqual([]);
+});
+
 test('embedding settings are owned by memory page, masked, persistent and usable at 1280 and 390px', async ({ page }, testInfo) => {
   const errors = collectPageErrors(page), warnings = [], writes = [], failedResponses = [];
   page.on('response', response => { if (response.status() >= 500) failedResponses.push(`${response.status()} ${response.url()}`); });

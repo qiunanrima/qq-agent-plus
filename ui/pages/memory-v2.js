@@ -8,7 +8,7 @@ import { bindMemoryV2WorkPanel } from './memory-v2-work.js';
 function renderMemoryV2Experiment(c) {
   const config = c.memoryV2 || {};
   return `<div class="experiment-card" id="experiment-memory-v2">
-    <div class="experiment-card-main"><strong>记忆与提醒 v2</strong><p>按会话保存明确规则、固定记忆与可靠提醒。</p>
+    <div class="experiment-card-main"><strong>记忆与提醒 v2</strong><p>按会话保存明确规则、固定记忆与可靠提醒。向量服务在记忆管理页配置。</p>
       <small>${config.enabled ? '已启用' : '已停用'} · ${config.graduated ? '已固化' : '实验中'}</small></div>
     <div class="experiment-card-side"><label class="checkbox-row"><input type="checkbox" id="memory-v2-enabled" ${config.enabled ? 'checked' : ''}>启用</label>
       <button type="button" class="btn btn-small" id="memory-v2-open">打开记忆管理</button>

@@ -9,7 +9,7 @@ import { bindCodexSettings, renderCodexSection } from './codex-cli.js';
 
 import {
   closeModelModal, currentThinkingRaw, loadSettings, modelModalShell, refreshStatus,
-  renderExperimentalSettingsSection, renderSettings, renderThinkingSeg, thinkingStops
+  renderExperimentalSettingsSection, renderSettings, renderThinkingSeg, switchTab, thinkingStops
 } from '../app.js';
 import { api } from '../core/api.js';
 import {
@@ -53,6 +53,7 @@ const SECTION_SEARCH_TERMS = {
   allow: '白名单 群 私聊 屏蔽 黑名单',
   api: '模型 API Key 温度 上下文 预算 提供商',
   'antigravity-cli': '反重力 Antigravity CLI Agent MCP 模型 调用',
+  'memory-v2': '记忆 向量 embedding embeddings 本地模型 检索 服务 API Key',
   search: '搜索 联网 Key',
   asr: '语音 转文字 识别 转写',
   'token-saver': 'Token 节省 上下文 预算',
@@ -61,7 +62,7 @@ const SECTION_SEARCH_TERMS = {
   reminders: '提醒 定时',
   groupGame: '群游戏 游戏 数字炸弹 狼人杀 卧底',
   'time-control': '时间 控制 时段 峰谷 活跃',
-  experiments: '实验 功能 试点',
+  experiments: '实验 功能 试点 记忆 提醒 向量 embedding embeddings',
   platform: '平台 能力 权限 工具',
   'agent-wechat': '微信 wxid 绑定 QQ 白名单 Agent WeChat',
   linuxContainer: 'Linux 容器 CPU 内存 进程 管理员 群聊',
@@ -108,7 +109,7 @@ function renderSettingsSidebar() {
   // （ui-smoke 断言 .settings-menu-item[data-section=...] 仍在，锚点不受影响）。
   const menu = [
     ['对话与人格', [['persona', '人设'], ['chat', '聊天设置'], ['messageTypes', '消息类型'], ['allow', '聊天白名单']]],
-    ['模型与服务', [['api', '模型 API'], ...(state.config?.modelFallback?.graduated ? [['model-fallback', '模型回退']] : []), ...(state.config?.codexCli?.graduated ? [['codex-cli', 'Codex CLI']] : []), ...(state.config?.antigravityCli?.graduated ? [['antigravity-cli', 'Antigravity CLI']] : []), ['search', '搜索服务'], ['asr', '语音转文字'], ['token-saver', 'Token 节省']]],
+    ['模型与服务', [['api', '模型 API'], ...(state.config?.modelFallback?.graduated ? [['model-fallback', '模型回退']] : []), ...(state.config?.codexCli?.graduated ? [['codex-cli', 'Codex CLI']] : []), ...(state.config?.antigravityCli?.graduated ? [['antigravity-cli', 'Antigravity CLI']] : []), ...(state.config?.memoryV2?.graduated ? [['memory-v2', '记忆与向量', 'memory-v2']] : []), ['search', '搜索服务'], ['asr', '语音转文字'], ['token-saver', 'Token 节省']]],
     ['自动行为', [['moments', '每日动态'], ['qzone-interactions', '动态互动'], ['reminders', '定时提醒'], ['life-feed', '见闻'], ['groupGame', '群游戏'], ['time-control', '时间控制'], ['experiments', '实验功能']]],
     ['平台', [['platform', '平台能力'], ['onebot', 'OneBot'], ...(state.config?.agentWechat?.graduated ? [['agent-wechat', '微信接入']] : []), ['linuxContainer', 'Linux 容器'], ['mcp', 'MCP'], ['knowledge', '知识库'], ['memes', '梗库'], ['moderation', '群管理']]],
     ['系统', [['appearance', '外观'], ['desktop', '系统']]]
@@ -125,16 +126,18 @@ function renderSettingsSidebar() {
     <div class="settings-menu">
       ${menu.map(([group, items]) => `
         <div class="settings-menu-group">${esc(group)}</div>
-        ${items.map(([id, label]) => {
-          const on = state.settingsSection === id;
+        ${items.map(([id, label, tab]) => {
+          const on = !tab && state.settingsSection === id;
           // aria-current="page"：一组同类元素里只标一个"当前项"（Primer/MDN 的口径）
-          return `<button class="settings-menu-item ${on ? 'active' : ''}" data-section="${id}"${on ? ' aria-current="page"' : ''}>${label}</button>`;
+          return `<button class="settings-menu-item ${on ? 'active' : ''}" ${tab ? `data-settings-tab="${tab}"` : `data-section="${id}"`}${on ? ' aria-current="page"' : ''}>${label}</button>`;
         }).join('')}
       `).join('')}
     </div>
     <div class="hint" id="settings-search-empty" hidden>没有匹配的设置</div>`;
   sidebar.querySelectorAll('.settings-menu-item').forEach((el) => {
     el.addEventListener('click', async () => {
+      // 独立功能页沿用统一离页守卫，不能把它当作设置分区渲染或保存。
+      if (el.dataset.settingsTab) { switchTab(el.dataset.settingsTab); return; }
       if (el.dataset.section === state.settingsSection) return;
       // 切分区会整块重绘表单：未保存的输入直接丢失，给一次确认（2026-10-30 全项目审查）。
       if (state.settingsDirty
@@ -174,7 +177,7 @@ function filterSettingsMenu() {
   let visibleCount = 0;
   for (const item of menu.querySelectorAll('.settings-menu-item')) {
     const label = String(item.textContent || '').toLowerCase();
-    const terms = String(SECTION_SEARCH_TERMS[item.dataset.section] || '').toLowerCase();
+    const terms = String(SECTION_SEARCH_TERMS[item.dataset.section || item.dataset.settingsTab] || '').toLowerCase();
     const hit = !query || label.includes(query) || terms.includes(query);
     item.hidden = !hit;
     if (hit) visibleCount += 1;
