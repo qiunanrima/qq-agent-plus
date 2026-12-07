@@ -4,12 +4,7 @@ import crypto from 'node:crypto';
 import { DATA_DIR, getConfig } from '../core/config.js';
 import { imageType } from '../core/image-type.js';
 import { cappedByTokenSaver, tokenSaverCapsOf } from '../core/token-saver.js';
-import {
-  addUsage,
-  cachedTokensOfUsage,
-  chatCompletionWithRetry,
-  emptyUsage
-} from '../llm/llm.js';
+import { addUsage, cachedTokensOfUsage, chatCompletionWithRetry, emptyUsage } from '../llm/llm.js';
 import { safeFetchBinary, validateImageUrl } from '../llm/safe-fetch.js';
 import { convertGifToStillStrip } from '../tools/image-downsample.js';
 import { sanitizeUserText } from '../core/util.js';
@@ -42,6 +37,16 @@ const BLOCKING_STATUSES = new Set([
   'running', 'skipped', 'publishing', 'published', 'publish-unknown', 'failed'
 ]);
 const PUBLICATION_STATUSES = new Set(['publishing', 'published', 'publish-unknown']);
+const UNRESOLVED_STATUSES = new Set(['publishing', 'publish-unknown']);
+const RECORD_HISTORY_LIMIT = 90;
+
+function retainMomentRecords(records, historyLimit = RECORD_HISTORY_LIMIT) {
+  let historyCount = 0;
+  // 未决外部写是核对证据与发布闸门，不占普通历史额度；核对后恢复普通保留规则。
+  return records.filter((record) => UNRESOLVED_STATUSES.has(record.status)
+    || ++historyCount <= historyLimit);
+}
+
 const automaticSource = (source) => source == null || ['scheduled', 'startup-catchup'].includes(source);
 const automaticRecord = (record) => record.publicationSource === 'manual'
   ? false : automaticSource(record.source);
@@ -50,7 +55,7 @@ function samePublicationScope(existing, target) {
   if (target.scheduleSlotId && existing.scheduleSlotId === target.scheduleSlotId) return true;
   if (existing.dayKey !== target.dayKey) return false;
   // An unresolved external write remains a hold across both publication paths.
-  if (['publishing', 'publish-unknown'].includes(existing.status)) return true;
+  if (UNRESOLVED_STATUSES.has(existing.status)) return true;
   if (automaticRecord(existing) !== automaticRecord(target)) return false;
   return !automaticRecord(target)
     || (existing.scheduleSlotId || '') === (target.scheduleSlotId || '');
@@ -75,6 +80,7 @@ function readJson(file, fallback) {
 }
 
 function writeJson(file, value) {
+  value.records = retainMomentRecords(value.records);
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
   const tmp = `${file}.${process.pid}.tmp`;
   fs.writeFileSync(tmp, JSON.stringify(value, null, 2), { mode: 0o600 });
@@ -493,7 +499,8 @@ export class DailyMomentsManager {
       slot.reason = record?.error || '执行期间服务中断，未自动重试';
       recovered = true;
     }
-    if (recovered) writeJson(this.stateFile, this.state);
+    const retained = retainMomentRecords(this.state.records);
+    if (recovered || retained.length !== this.state.records.length) writeJson(this.stateFile, this.state);
   }
 
   start({ startup = true } = {}) {
@@ -542,7 +549,7 @@ export class DailyMomentsManager {
         : [],
       lastScheduleCheck: this.state.lastScheduleCheck || null,
       latest: this.state.records[0] || null,
-      records: this.state.records.slice(0, 14)
+      records: retainMomentRecords(this.state.records, 14)
     };
   }
 
@@ -689,7 +696,7 @@ export class DailyMomentsManager {
       const root = getConfig();
       const time = timeControlState(root.timeControl, '', this.now());
       const unresolved = this.state.records.find((record) =>
-        ['publishing', 'publish-unknown'].includes(record.status));
+        UNRESOLVED_STATUSES.has(record.status));
       const lastAttempt = this.state.records.reduce((latest, record) =>
         Math.max(latest, Number(record.publishStartedAt) || Number(record.publishedAt) || 0), 0);
       const reason = this.running ? '其他动态任务正在执行'
@@ -741,7 +748,6 @@ export class DailyMomentsManager {
     const index = this.state.records.findIndex((item) => item.id === record.id);
     if (index >= 0) this.state.records[index] = record;
     else this.state.records.unshift(record);
-    this.state.records = this.state.records.slice(0, 90);
     writeJson(this.stateFile, this.state);
     this.emit('daily-moments-status', this.status());
   }
@@ -1119,7 +1125,7 @@ export class DailyMomentsManager {
     return this.#exclusive('resolve-record', async () => {
       const record = this.state.records.find((item) => item.id === id);
       if (!record) throw momentError('MOMENT_NOT_FOUND', '记录不存在', 404);
-      if (!['publishing', 'publish-unknown'].includes(record.status)) {
+      if (!UNRESOLVED_STATUSES.has(record.status)) {
         throw momentError('MOMENT_NOT_UNCERTAIN', '该记录无需人工核对', 409);
       }
       if (result === 'missed') {

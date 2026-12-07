@@ -968,7 +968,7 @@ export async function segmentsToText(segments, { resolveReply = null, resolveAtN
       case 'image': out.push('[图片]'); break;
       case 'record': out.push('[语音]'); break;
       case 'video': out.push('[视频]'); break;
-      case 'file': out.push(`[文件${d.name ?? ''}]`); break;
+      case 'file': out.push(`[文件${fileSegmentName(d)}]`); break;
       case 'reply': {
         if (!includeReply) break;
         let replyText = '';
@@ -995,13 +995,19 @@ export async function segmentsToText(segments, { resolveReply = null, resolveAtN
 }
 
 /** 从消息段提取媒体定位信息（不下载）。 */
+export function fileSegmentName(data = {}) {
+  let name = String(data.name || data.file_name || data.file || '');
+  try { name = decodeURIComponent(name); } catch { /* Keep malformed protocol names readable. */ }
+  return name.replace(/[\x00-\x1f\x7f]/g, '_').slice(0, 240);
+}
+
 export function extractMediaFromSegments(segments) {
   const media = [];
   for (const seg of segments ?? []) {
     if (!seg || typeof seg !== 'object') continue;
     const d = seg.data ?? {};
     if (seg.type === 'file') {
-      media.push({ kind: 'file', file: String(d.name || d.file || '').slice(0, 240),
+      media.push({ kind: 'file', file: fileSegmentName(d),
         fileSegId: String(d.file_id || d.id || ''), url: String(d.url || '') });
     }
     if (seg.type === 'image') {
@@ -1015,11 +1021,11 @@ export function extractMediaFromSegments(segments) {
       // "发视频它只会说听声音"——因为之前只采了音轨，模型根本没有画面可看）。
       media.push({ kind: 'audio', file: String(d.file ?? ''), url: String(d.url ?? '') });
       media.push({ kind: 'video', file: String(d.file ?? ''), url: String(d.url ?? '') });
-    } else if (seg.type === 'file' && /\.(m4a|mp3|wav|amr|aac|ogg|flac|wma|mp4|mov|avi|mkv|webm)$/i.test(String(d.name ?? d.file ?? ''))) {
-      media.push({ kind: 'audio', file: String(d.name ?? d.file ?? ''), url: String(d.url ?? '') });
+    } else if (seg.type === 'file' && /\.(m4a|mp3|wav|amr|aac|ogg|flac|wma|mp4|mov|avi|mkv|webm)$/i.test(fileSegmentName(d))) {
+      media.push({ kind: 'audio', file: fileSegmentName(d), url: String(d.url ?? '') });
       // 视频类文件同样留一条"画面"（群文件发的视频也能看帧条）
-      if (/\.(mp4|mov|avi|mkv|webm)$/i.test(String(d.name ?? d.file ?? ''))) {
-        media.push({ kind: 'video', file: String(d.name ?? d.file ?? ''), url: String(d.url ?? '') });
+      if (/\.(mp4|mov|avi|mkv|webm)$/i.test(fileSegmentName(d))) {
+        media.push({ kind: 'video', file: fileSegmentName(d), url: String(d.url ?? '') });
       }
     }
   }

@@ -11,6 +11,7 @@ import { prepareMcpInvocation } from '../src/antigravity-cli/mcp-invocation.js';
 import { listCliApprovals, decideCliApproval } from '../src/antigravity-cli/approvals.js';
 import { createAcpNativeClient } from '../src/antigravity-cli/acp-native-client.js';
 import { createAcpPermissionHandler } from '../src/antigravity-cli/acp-permissions.js';
+import { controlledAcpDeadline, waitForAcpState } from './fixtures/acp-lifecycle.mjs';
 
 test('fourth chat evicts oldest even busy, concurrent acquisitions stay bounded', async () => {
   const pool = createAcpPool({ maxProcesses: 3, maxTurns: Infinity });
@@ -72,15 +73,30 @@ test('idle expiry, policy changes, failures and capacity dispose chat processes'
 
 test('pooled timeout revokes pending approval and disposes the process', async t => {
   const pool = createAcpPool(); t.after(() => pool.close());
-  let retained = 0, disposed = 0;
-  await assert.rejects(acpCompletion({ config: { executable: process.execPath, agent: 'qq-mcp', effort: 'low', timeoutMs: 500, maxToolCalls: 8 },
+  const deadline = controlledAcpDeadline(t);
+  const approvalReady = Promise.withResolvers();
+  let retained = 0, disposed = 0, revoked = 0;
+  const completion = acpCompletion({ config: { executable: process.execPath, agent: 'qq-mcp', effort: 'low', timeoutMs: deadline.timeoutMs, maxToolCalls: 8 },
     invocation: { workspace: os.tmpdir(), acpMcpServers: [{ name: 'qq_run', command: 'offline', args: [], env: [] }],
       mcpReady: () => true, calls: () => 0, finished: () => false, policyChanged: () => false,
+      revoke: () => { revoked++; },
       retainWorkspace: () => { retained++; }, releaseWorkspace: async () => { disposed++; } },
-    prompt: 'offline', mcpRun: { chatKey: 'private:1', runId: 'timeout', allowed: () => true, approvalAllowed: () => true }, isEnabled: () => true,
-    spawnProcess: (_exe, _args, options) => spawn(process.execPath, [fileURLToPath(new URL('./fixtures/antigravity-acp.mjs', import.meta.url)), 'hang'], options)
-  }, { pool, verify: async () => {} }), /timed out/);
+    prompt: 'offline', mcpRun: { chatKey: 'private:1', runId: 'timeout', allowed: () => true, approvalAllowed: () => true,
+      notifyApproval: approvalReady.resolve }, isEnabled: () => true,
+    spawnProcess: (_exe, _args, options) => {
+      deadline.captureHostDeadline();
+      return spawn(process.execPath, [fileURLToPath(new URL('./fixtures/antigravity-acp.mjs', import.meta.url)), 'hang'], options);
+    }
+  }, { pool, verify: async () => {} });
+  const rejection = assert.rejects(completion, /timed out .*phase=session\/prompt; hostCalls=0; pendingPermissions=1/);
+  const id = await waitForAcpState(approvalReady.promise, completion);
+  assert.equal(listCliApprovals().length, 1);
+  assert.equal(retained, 1); assert.equal(disposed, 0);
+  deadline.expire();
+  assert.equal(revoked, 1, 'the host timeout must revoke the MCP invocation immediately');
+  await rejection;
   assert.equal(retained, 1); assert.equal(disposed, 1);
+  assert.equal(decideCliApproval(id, true), false);
   assert.deepEqual(listCliApprovals(), []);
 });
 
@@ -107,13 +123,15 @@ for (const mode of ['pool-probe', 'pool-cancel']) test(`real offline process reu
   const pool = createAcpPool();
   t.after(async () => { await pool.close(); await fs.rm(workspace, { recursive: true, force: true }); });
   const config = { executable: process.execPath, workspace, agent: 'qq-mcp', effort: 'low',
-    nativeApproval: true, qqApproval: false, timeoutMs: 3000, maxToolCalls: 8, model: 'fake-model' };
+    nativeApproval: true, qqApproval: false, timeoutMs: 30000, maxToolCalls: 8, model: 'fake-model' };
   let starts = 0, checks = 0;
   const executed = [], sessions = [];
   let oldInvocation;
   for (const [chatKey, runId] of [['private:1', 'one'], ['private:1', 'two'], ['group:1', 'three']]) {
     let finished = false;
+    const approvalReady = Promise.withResolvers();
     const mcpRun = { chatKey, runId, allowed: () => true, approvalAllowed: category => category === 'native',
+      notifyApproval: approvalReady.resolve,
       isFinished: () => finished,
       execute: async name => { executed.push([chatKey, runId, name]); finished = mode === 'pool-cancel'; return { content: 'host-probe-ok' }; } };
     const invocation = await prepareMcpInvocation({ config, tools: [{ function: { name: 'probe' } }], mcpRun });
@@ -123,11 +141,9 @@ for (const mode of ['pool-probe', 'pool-cancel']) test(`real offline process reu
         return spawn(process.execPath, [fileURLToPath(new URL('./fixtures/antigravity-acp.mjs', import.meta.url)), mode], options);
       }
     }, { pool, verify: async () => { checks++; } });
-    let approval;
-    for (let i = 0; i < 200 && !approval; i++) {
-      approval = listCliApprovals()[0];
-      if (!approval) await new Promise(resolve => setTimeout(resolve, 10));
-    }
+    const approvalId = await waitForAcpState(approvalReady.promise, completion);
+    const approval = listCliApprovals().find(entry => entry.id === approvalId);
+    assert.equal(listCliApprovals().length, 1);
     assert.ok(approval); assert.equal(approval.chatKey, chatKey); assert.equal(approval.runId, runId);
     assert.equal(decideCliApproval(approval.id, true), true);
     const result = await completion;

@@ -8,10 +8,10 @@ function renderAntigravitySection(c = {}) {
   const a = c.antigravityCli || {};
   const field = (key, label, value, type = 'text', extra = '') => `<div class="field"><label for="agy-${key}">${label}</label><input id="agy-${key}" type="${type}" value="${esc(String(value))}" ${extra}></div>`;
   return `<h3>Antigravity CLI</h3>
-    <p>接管普通文字聊天；角色卡、工具权限和 QQ 发送由 QQ Agent 管理。辅助请求及专用模型覆盖仍走原 API。</p>
-    <p class="hint">辅助 API 模型：${esc(c.api?.model || '未设置')}。启用 CLI 后仍需保留 API 配置。</p>
+    <p>启用后，聊天、记忆整理、判断和后台文本任务统一使用 Antigravity CLI；角色卡、工具权限和 QQ 消息发送由 QQ Agent 管理。</p>
+    <p class="hint">语音识别、语音合成、图片生成和向量计算使用各自配置的专用服务，不受文字后端选择影响。</p>
     <div class="hint" id="agy-runtime-status">正在读取本机状态…</div>
-    <p><button type="button" class="btn" id="agy-toggle">${a.enabled ? '停用 CLI，切回 API' : '启用 CLI 聊天'}</button>
+    <p><button type="button" class="btn" id="agy-toggle">${a.enabled ? '停用 CLI，切回 API' : '启用 Antigravity CLI'}</button>
     <button type="button" class="btn" id="agy-refresh">刷新状态</button></p>
     <h3>工具审批</h3>
     <div class="checkbox-row"><input type="checkbox" id="agy-qq-approval" ${a.qqApproval ? 'checked' : ''}><label for="agy-qq-approval">QQ 宿主工具使用前逐次审批（finish 除外）</label></div>
@@ -77,7 +77,7 @@ function bindAntigravitySettings() {
   };
   const toggle = async () => {
     const enabled = state.config?.antigravityCli?.enabled !== true;
-    if (enabled && !await askForConfirmation('启用 CLI 接管普通文字聊天？请先保存路径设置，并确认已用服务用户登录。')) return;
+    if (enabled && !await askForConfirmation('启用 Antigravity CLI 处理聊天、记忆整理、判断和后台文本任务？请先保存路径设置，并确认已用服务用户登录。')) return;
     await saveAntigravityPatch({ enabled });
     renderSettings();
   };

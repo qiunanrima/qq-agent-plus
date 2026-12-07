@@ -20,6 +20,7 @@ import {
 import { validateBlacklistKeywordRules } from './keyword-rules.js';
 import { syncWebFetchBrowser } from '../web-fetch-browser/config.js';
 import { normalizeMemoryV2Config } from '../memory-v2/config.js';
+import { prepareEmbeddingPatch } from '../memory-v2/embedding-config.js';
 
 export * from './config-legacy.js';
 
@@ -322,7 +323,10 @@ export function updateConfig(patch, options = {}) {
     patch && typeof patch === 'object' ? patch : {}
   );
   if (Object.hasOwn(rawPatch, 'memoryV2')) {
-    normalizeMemoryV2Config(effectiveSectionBody(rawPatch.memoryV2), { strict: true });
+    const body = effectiveSectionBody(rawPatch.memoryV2);
+    prepareEmbeddingPatch(body, current.memoryV2?.embedding);
+    const embedding = body?.embedding;
+    normalizeMemoryV2Config(embedding?.__replace__ ? { ...body, embedding: embedding.__replace__ } : body, { strict: true });
   }
   // 控制台的整段替换用 { __replace__: {...} } 表达：校验要看替换后的内容，
   // 否则脚本/第三方客户端可以绕过 400（随后被加载期 sanitize 静默丢弃）。

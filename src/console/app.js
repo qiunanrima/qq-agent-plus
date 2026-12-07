@@ -76,6 +76,7 @@ import { registerOnebotRoutes } from './routes/onebot.js';
 import { registerPersonaRoutes } from './routes/persona.js';
 import { registerSearchRoutes } from './routes/search.js';
 import { setUntrackedUsageRecorder, setResourceAccountant, chatCompletion, llmRuntimeStats, addUsage, emptyUsage } from '../llm/llm.js';
+import { completionDescriptor } from '../llm/backend-selection.js';
 import { buildSessionMetrics, usageRowsForSession } from './session-usage-rows.js';
 import { matchesBlacklistKeyword } from '../core/keyword-rules.js';
 import { imageGenKeyStale } from '../llm/image-gen.js';
@@ -105,6 +106,7 @@ import {
   incidentDatabasePath
 } from '../pilots/incident-pilot.js';
 import { safeFetch } from '../llm/safe-fetch.js';
+import { createConfiguredEmbeddingResolver } from '../memory-v2/embedding-provider.js';
 import { DEFAULT_CONFIG } from '../core/config.js';
 import { fetchPluginIndexes, createIndexRevokedCache, indexResultForDisplay } from '../plugins/install.js';
 import { DEFAULT_MIRROR_PREFIXES } from '../plugins/mirrors.js';
@@ -750,7 +752,7 @@ function buildApp({
   const memoryV2 = new MemoryV2({ dataDir: DATA_DIR, config: getConfig, reminders, effects, sender,
     temporaryReply: args => orchestrator?.temporaryReply(args) || '临时对话暂时不可用，请稍后再试。',
     authorize: memoryV2Adapters.authorize, readMail: memoryV2Adapters.readMail,
-    embeddingAdapter: memoryV2Adapters.embeddingAdapter,
+    embeddingAdapter: memoryV2Adapters.embeddingAdapter ?? createConfiguredEmbeddingResolver(getConfig),
     mailCanRun: ({ context, destination }) => String(onebot.selfId || '') === context.botId
       && !orchestrator.paused && !orchestrator.aborted && getConfig().runtime?.mode === 'active' && !getConfig().runtime?.paused
       && chatAllowed(`${context.kind}:${context.peerId}`) && isTimeActive(`${context.kind}:${context.peerId}`)
@@ -765,7 +767,8 @@ function buildApp({
         && (memoryV2Adapters.work?.canRun?.(request) ?? true) },
     workModel: memoryV2Adapters.work?.complete || (args => chatCompletion({ ...args, resourceAccounting: false, retryThinkingParams: false })),
     maintenanceModel: args => chatCompletion({ ...args, resourceAccounting: false, retryThinkingParams: false }),
-    maintenanceDescriptor: () => ({ baseUrl: getConfig().api?.baseUrl, model: getConfig().api?.model }),
+    maintenanceDescriptor: args => completionDescriptor(getConfig(), args),
+    workDescriptor: args => completionDescriptor(getConfig(), args),
     maintenanceBotId: () => String(onebot.selfId || ''),
     maintenanceCanRun: () => !orchestrator.paused && !orchestrator.aborted && !orchestrator.runningChats.size
       && getConfig().runtime?.mode === 'active' && isTimeActive(),
@@ -833,7 +836,7 @@ function buildApp({
     }, 60_000);
     freshnessTimer.unref?.();
   }
-  const mcpManager = new McpManager({ log: moduleLog('mcp') });
+  const mcpManager = new McpManager({ log: moduleLog('mcp'), effects });
   if (getConfig().mcp?.enabled === true) {
     void mcpManager.start().catch((error) => moduleLog('mcp')('启动失败:', error));
   }
@@ -1622,7 +1625,8 @@ function buildApp({
           content: segments ? sanitizeUserText(segments.filter(segment => segment?.type === 'text')
             .map(segment => String(segment.data?.text || '')).join('').trim()) : text,
           occurredAt: event.time ? Math.round(Number(event.time) * 1000) : Date.now(), executeCommands: !catchup,
-          replyTo: replySegment?.data?.id ?? null, hasImages: media.some(item => item.kind === 'image') });
+          replyTo: replySegment?.data?.id ?? null, hasImages: media.some(item => item.kind === 'image'),
+          fileNames: media.filter(item => item.kind === 'file').slice(0, 20).map(item => item.file) });
         if (memoryIngress?.handled) return;
       } catch {
         log('[memory-v2] INGRESS_BLOCKED');

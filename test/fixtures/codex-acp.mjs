@@ -1,6 +1,8 @@
 import readline from 'node:readline';
 import { McpStdioClient } from '../../src/mcp/client.js';
+import { setTimeout as delay } from 'node:timers/promises';
 const mode = process.argv[2] || 'ok';
+if (process.env.CODEX_ACP_TEST_STARTUP_DELAY_MS) await delay(Number(process.env.CODEX_ACP_TEST_STARTUP_DELAY_MS));
 const configOptions = [{ id: 'model', category: 'model', currentValue: 'test-model', options: [{ value: 'test-model', name: 'Test model' }, { value: 'other-model', name: '<Other>' }] }, { id: 'reasoning_effort', options: [{ value: 'low' }] }];
 const send = value => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...value }) + '\n');
 let mcp, promptId;

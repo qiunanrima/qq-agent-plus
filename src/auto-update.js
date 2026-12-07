@@ -44,14 +44,48 @@ function updateError(message, httpStatus = 409) {
   return Object.assign(new Error(message), { httpStatus });
 }
 
-export function autoUpdatePaths(dataDir) {
+// Resolve existing ancestors too: update-work need not exist yet, and data/app
+// may be reached through symlinks (deploy.sh checks their physical paths).
+function updateRealPath(directory) {
+  try {
+    return fs.realpathSync(directory);
+  } catch (error) {
+    if (error?.code !== 'ENOENT') throw error;
+    const parent = path.dirname(directory);
+    if (parent === directory) throw error;
+    return path.join(updateRealPath(parent), path.basename(directory));
+  }
+}
+
+function updatePathsOverlap(first, second) {
+  const contains = (root, directory) => {
+    const relative = path.relative(root, directory);
+    return relative === '' || (relative !== '..'
+      && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative));
+  };
+  return contains(first, second) || contains(second, first);
+}
+
+export function autoUpdatePaths(dataDir, appDir = '') {
   const root = path.resolve(dataDir);
+  let workRoot = path.join(root, 'update-work');
+  if (appDir) {
+    const installRoot = updateRealPath(path.resolve(appDir));
+    if (updatePathsOverlap(updateRealPath(workRoot), installRoot)) {
+      // Default deploy.sh installs keep data inside app. Candidate source must
+      // instead be a sibling, beyond rsync --delete and deploy's nesting guard.
+      workRoot = path.join(path.dirname(installRoot), `.${path.basename(installRoot)}-update-work`);
+      if (updatePathsOverlap(updateRealPath(workRoot), installRoot)) {
+        throw new Error('Automatic update work directory must be separate from the installation path');
+      }
+    }
+  }
   return {
     state: path.join(root, STATE_FILE),
     request: path.join(root, REQUEST_FILE),
     lock: path.join(root, '.auto-update.lock'),
     repository: path.join(root, 'update-repository.git'),
-    workRoot: path.join(root, 'update-work')
+    workRoot
   };
 }
 

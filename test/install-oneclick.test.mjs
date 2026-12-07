@@ -46,7 +46,7 @@ function fixture(t, { withDeployAll = true } = {}) {
 }
 
 function run(f, args = [], env = {}) {
-  return spawnSync('bash', [path.join(f.dir, 'install.sh'), ...args], {
+  const result = spawnSync('bash', [path.join(f.dir, 'install.sh'), ...args], {
     cwd: f.dir,
     env: {
       ...process.env,
@@ -61,8 +61,11 @@ function run(f, args = [], env = {}) {
       ...env
     },
     encoding: 'utf8',
-    timeout: 20_000
+    // Git Bash 会为凭据解析启动多个 sed/tail；全仓并发时给普通脚本行为测试足够预算。
+    timeout: 60_000
   });
+  assert.ifError(result.error); // 超时/启动失败必须单独报错，不能当成脚本的退出码。
+  return result;
 }
 
 const stubArgs = (f) => fs.readFileSync(f.argsFile, 'utf8').trim().split('\n');

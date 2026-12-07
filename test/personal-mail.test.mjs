@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createPersonalMailSettings } from '../src/personal-mail/settings.js';
@@ -159,7 +159,11 @@ test('provider failure is isolated and never exposes account credentials', async
 
 test('panel stores encrypted credentials and keeps legacy environment configuration revocable', async (t) => {
   const dataDir = await mkdtemp(join(tmpdir(), 'qq-personal-mail-test-'));
-  t.after(() => rm(dataDir, { recursive: true, force: true }));
+  t.after(async () => {
+    // 设置读写均已完成，无后台队列；Windows 目录项可能稍晚释放，耗尽重试仍抛错。
+    await rm(dataDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    await assert.rejects(stat(dataDir), { code: 'ENOENT' }, '临时目录必须确实删除');
+  });
   const settings = createPersonalMailSettings({ dataDir, env: {} });
   assert.equal(settings.status().gmail.configured, false);
   const envelope = join(dataDir, 'personal-mail', 'settings.enc');

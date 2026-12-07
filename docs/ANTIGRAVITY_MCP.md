@@ -1,7 +1,8 @@
 # QQ Agent 工具 → Antigravity MCP（实验功能）
 
 本模块属于 `src/antigravity-cli/`，默认关闭。配置 `enabled: true, transport: "mcp"` 后，
-聊天编排器把本轮已授权工具接到 MCP；辅助模型请求和带 overrides 的调用继续走原 API。
+聊天编排器把本轮已授权工具（含记忆工具）接到 MCP；辅助文本请求和带 API overrides 的文本请求同样使用所选 AGY。
+无聊天宿主运行的辅助请求只收集工具提案供原调用方处理，不执行聊天发送或原生命令。
 配置、部署、关闭及回滚见 [ANTIGRAVITY_CLI.md](ANTIGRAVITY_CLI.md)。
 
 ## 边界
@@ -90,4 +91,3 @@ Debian 13 的用户服务凭据、真实 OneBot 和实际会话仍需小范围�
 其他文件读取和命令仍逐次审批；不允许通过命令读取工具 schema 来绕过收尾错误。
 OCR 服务失败不代表图像下载失败。已如实回复后，已知只读失败可用
 `finish({errorAcknowledged:true,summary:"事实总结"})` 收尾，未知写入和发送失败仍保持原屏障。
-

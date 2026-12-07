@@ -6,6 +6,7 @@ import { WORK_SCHEMA, WORK_SCHEMA_VERSION } from './work-schema.js';
 import { WorkProjects } from './work-projects.js';
 import { WorkTriggers, normalizeSchedule } from './work-triggers.js';
 import { WorkExecutor } from './work-executor.js';
+import { workDeletionClosure, eraseWorkTargets } from './work-deletion.js';
 import { digest, fail, id, identifier, integer, json, object, parsed, receipt, sync, terminal, text } from './work-common.js';
 
 // P2's only writer. Contexts, permissions, resource ownership, tool adapters and
@@ -637,16 +638,7 @@ export class MemoryV2Work {
   }
 
   closure(scopeId, roots) {
-    const found = new Map(), pending = [...roots];
-    while (pending.length) {
-      const target = pending.pop(), key = json([target.type, target.id]);
-      if (found.has(key)) continue;
-      found.set(key, target);
-      for (const edge of this.db.prepare('SELECT child_type,child_id FROM work_links WHERE scope_id=? AND parent_type=? AND parent_id=?').all(scopeId, target.type, target.id)) {
-        pending.push({ type: edge.child_type, id: edge.child_id });
-      }
-    }
-    return [...found.values()];
+    return workDeletionClosure(this.db, scopeId, roots);
   }
   planForget(ctx, roots) {
     this.assert(ctx, { inspect: true, allowFrozen: true });
@@ -782,48 +774,6 @@ export class MemoryV2Work {
     }
   }
   erase(scopeId, targets, action, retained = new Map()) {
-    const uncertain = [];
-    for (const target of targets) {
-      this.db.prepare('INSERT OR IGNORE INTO work_tombstones VALUES(?,?,?)').run(scopeId, target.type, target.id);
-      if (target.type === 'task') {
-        const task = this.db.prepare('SELECT * FROM work_tasks WHERE task_id=? AND scope_id=?').get(target.id, scopeId);
-        if (!task) continue;
-        if (action === 'replay' && task.retained === 1) continue;
-        this.db.prepare('DELETE FROM work_turns WHERE run_id IN (SELECT run_id FROM work_runs WHERE task_id=?)').run(task.task_id);
-        for (const step of this.db.prepare('SELECT s.* FROM work_steps s JOIN work_runs r USING(run_id) WHERE r.task_id=?').all(task.task_id)) {
-          if (['dispatching_external', 'needs_reconcile'].includes(step.status)) uncertain.push(step.step_id);
-          this.db.prepare("UPDATE work_steps SET spec='{}',receipt=NULL,status=CASE WHEN status IN ('dispatching_external','needs_reconcile') THEN 'needs_reconcile' ELSE 'canceled' END WHERE step_id=?").run(step.step_id);
-          this.db.prepare("UPDATE work_approvals SET status='revoked' WHERE step_id=?").run(step.step_id);
-        }
-        const minimal = retained.get(task.task_id);
-        if (action === 'keep_minimal' && minimal) {
-          // Old steps are gone; retained execution gets new step identities.
-          const payload = { objective: 'Retained reminder', allowedTools: [], steps: [{ key: `retained:${id()}`, tool: 'work.notify', args: minimal }] };
-          this.db.prepare("UPDATE work_tasks SET title='Retained reminder',payload=?,mode='direct',source_id='',retained=1,project_id=NULL,status='paused_by_forget',revision=revision+1 WHERE task_id=?")
-            .run(json(payload), task.task_id);
-          this.db.prepare('UPDATE work_prospectives SET task_id=NULL WHERE task_id=?').run(task.task_id);
-          // Completed/canceled old steps cannot be mistaken for the new plan.
-          this.db.prepare('DELETE FROM work_executions WHERE step_id IN (SELECT s.step_id FROM work_steps s JOIN work_runs r USING(run_id) WHERE r.task_id=?)').run(task.task_id);
-          this.db.prepare('DELETE FROM work_approvals WHERE step_id IN (SELECT s.step_id FROM work_steps s JOIN work_runs r USING(run_id) WHERE r.task_id=?)').run(task.task_id);
-          this.db.prepare('DELETE FROM work_steps WHERE run_id IN (SELECT run_id FROM work_runs WHERE task_id=?)').run(task.task_id);
-        } else {
-          if (task.scheduler_id) this.scheduler?.cancel({ id: task.scheduler_id, chatKey: this.chatKey(task.delivery_scope), scrub: true });
-          this.db.prepare("UPDATE work_tasks SET title='',payload='{}',source_id='',project_id=NULL,status='canceled',revision=revision+1 WHERE task_id=?").run(task.task_id);
-          this.db.prepare("UPDATE work_runs SET result='{}',status=CASE WHEN status IN ('dispatching_external','needs_reconcile') THEN 'needs_reconcile' ELSE 'canceled' END,lease_epoch=lease_epoch+1 WHERE task_id=?").run(task.task_id);
-        }
-      } else if (target.type === 'project') {
-        this.db.prepare('DELETE FROM work_project_revisions WHERE project_id=?').run(target.id);
-        this.db.prepare('DELETE FROM work_decisions WHERE project_id=?').run(target.id);
-        this.db.prepare('DELETE FROM work_items WHERE project_id=?').run(target.id);
-        this.db.prepare('DELETE FROM work_resources WHERE project_id=?').run(target.id);
-        this.db.prepare("UPDATE work_projects SET title='',goal='',progress_summary='',status='deleted',revision=revision+1 WHERE project_id=? AND scope_id=?").run(target.id, scopeId);
-      } else if (target.type === 'prospective') {
-        this.db.prepare("UPDATE work_prospectives SET intent='',trigger_spec='{}',action_spec='{}',status='canceled',revision=revision+1 WHERE pm_id=? AND scope_id=?").run(target.id, scopeId);
-        this.db.prepare("UPDATE work_fires SET status=CASE WHEN status='needs_reconcile' THEN status ELSE 'canceled' END,receipt=NULL WHERE pm_id=?").run(target.id);
-      }
-    }
-    for (const target of targets) this.db.prepare('DELETE FROM work_links WHERE scope_id=? AND ((child_type=? AND child_id=?) OR (parent_type=? AND parent_id=?))')
-      .run(scopeId, target.type, target.id, target.type, target.id);
-    return uncertain;
+    return eraseWorkTargets(this, scopeId, targets, action, retained);
   }
 }

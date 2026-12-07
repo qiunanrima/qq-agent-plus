@@ -11,9 +11,10 @@ const messages = [
   { subject: '会议提前', excerpt: '请确认上午是否有空' }
 ];
 
-test('mail classifier gets only mail fields and uses a tool-free API call', async () => {
+test('mail classifier gets only mail fields and follows the selected backend without tools', async () => {
   const result = await summarizeInbox(messages, async args => {
-    assert.equal(args.completionBackend, 'api');
+    assert.equal(args.completionBackend, undefined);
+    assert.equal(args.privateContext, true);
     assert.equal(args.thinkingIntent, 'off');
     assert.equal(args.tools, undefined);
     assert.deepEqual(Object.keys(JSON.parse(args.messages[1].content)[0]), ['subject', 'excerpt']);

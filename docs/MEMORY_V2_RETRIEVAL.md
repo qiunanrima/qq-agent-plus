@@ -2,13 +2,13 @@
 
 2026-12-05，本地实现，对应 [设计 §4、§10](MEMORY_V2_DESIGN.md)。检索由
 `src/memory-v2/retrieval.js` 负责，经现有 `MemoryV2Store` 接口接入；复用基础运行时与数据库，开关位于独立记忆管理页。
-本次仅使用空临时库、合成身份与进程内适配器，未读取现有配置、调用外部模型、推送或部署。
+本次仅使用空临时库、合成身份与本机合成 HTTP 服务，未读取现有配置、调用外部模型、推送或部署。
 本地测试与回放数字见 [验证记录](MEMORY_V2_VERIFICATION.md)。
 
 ## 配置与默认行为
 
 `memoryV2.enabled` 仍为总运行开关，`graduated` 仅决定固化状态，两者相互独立。
-检索子配置由后端校验，缺省值如下；增加配置不会自动接入任何 embedding 服务。
+检索子配置由后端校验，缺省值如下；默认不连接 embedding 服务，保存配置也不发送请求。
 
 ```json
 {
@@ -51,7 +51,12 @@
 只有确认发送的文字包含完整规范化记忆内容才记表达，无法证明的改述不计；读取或表达不强化稳定度。
 明确完整确认可按来源去重强化。记账仅含 ID、阶段和时间，来源/记忆删除级联并支持删除清单重放。
 `automaticEnabled=false` 停止新自动注入并阻断已注入的旧回复，明确 recall 仍可用。
-以上是保守词法策略，真实语义质量与自然度盲评仍未测量；宿主及竞态证据见验证记录。
+以上策略保留词法资格门槛，真实语义质量与自然度盲评仍未测量；宿主及竞态证据见验证记录。
+自动联想通过 `MemoryV2.prepareTopicTurnAsync → association.prepareAsync → retrieveAsync` 消费查询向量，宿主等待该链路完成。
+向量单独命中仍不足以入选自动联想：候选还须满足现有词面、别名或标签资格；向量参与合格候选排序，失效时降级为授权词法检索。
+`test/memory-v2-automatic-vector-workflow.test.mjs` 用实际合成 HTTP payload 验证词面歧义排序、scope 隔离及取消/停用/删除后不注入。
+本配置补充另验证显式 `recall_memory → recallAsync → retrieval.retrieve`，不将合成向量测试视为真实语义质量验收。
+控制台模拟检索仍只读，不主动调用编码器；显式工具查询后，可在同范围与版本的有效缓存期内显示向量命中。
 
 ## 中文 FTS 与元数据
 
@@ -71,9 +76,38 @@
 
 ## 可选 embedding 接口与预算
 
-`createEmbeddingAdapter({ provider, modelVersion, dimensions, embed })` 只包装宿主注入的传输。
-宿主通过 `createApp({ memoryV2Adapters: { embeddingAdapter } })` 或 `new MemoryV2({ embeddingAdapter })` 提供它。
-代码不读取服务凭据，不内置网络端点，不因启用向量而自动创建供应商客户端。
+生产控制台通过 `createConfiguredEmbeddingResolver(getConfig)` 接通 OpenAI 兼容的 `POST /embeddings`。
+记忆独立页提供服务地址、API Key、模型、索引模型版本、维度、内网访问许可和向量开关；实验设置页仍只管理生命周期。
+本地服务可免 Key；远程 API 可填写独立 Key，不继承聊天模型凭据。
+
+`memoryV2.embedding` 示例（这是配置示例，不代表服务已经运行）：
+
+```json
+{
+  "endpoint": "http://127.0.0.1:8080/v1",
+  "model": "your-running-embedding-model",
+  "modelVersion": "weights-v1",
+  "dimensions": 768,
+  "allowPrivate": true,
+  "sendDimensions": false
+}
+```
+
+基础路径自动补 `/embeddings`，也接受完整端点；禁止 URL 凭据、查询串和 fragment。
+本机 / 内网必须明确勾选许可，默认拒绝；请求复用 DNS/IP 钉扎、TLS 证书检查、64KB 请求体和有界响应，POST 不跟随重定向、不自动重试。
+`sendDimensions` 默认关闭，只在服务支持维度参数时打开；无论是否传此参数，响应均须匹配所填实际输出维度。
+模型/版本只接受 1–160 位标识（字母、数字、`_./:@+-`），维度 1–4096；0 仅表示尚未配置。
+Key 留空或掩码保留当前地址的旧值，清除需勾选独立选项；更换地址必须重填 Key，不能重绑旧凭据。
+Key 沿用现有原子配置持久化与审计脱敏，绑定完整端点；配置和记忆状态接口只返回存在性，不返回 Key。
+
+保存、打开页面和状态刷新均不探测服务；仅总运行与向量开关同时开启后的实际检索/维护调用服务。
+状态中的“配置就绪”只表示配置完整，不能证明服务连通或模型已部署；实际失败显示脱敏错误并退回关键词检索。
+系统不会下载、安装或启动模型服务，本地真实模型搭建、语义质量和性能尚未验收。
+更换端点、实际模型、版本或维度会隔离索引并分批补建；同名模型更新权重必须改版本。
+运行中配置改变会失效缓存，迟到结果不能进入当前索引。
+
+测试/嵌入宿主仍可通过 `createApp({ memoryV2Adapters: { embeddingAdapter } })` 或 `new MemoryV2({ embeddingAdapter })` 注入
+`createEmbeddingAdapter({ provider, modelVersion, dimensions, embed })`；传入 resolver 时仅在使用描述符时惰性解析。
 
 `embed` 接受 `{ texts, modelVersion, dimensions, scopeId, actorId, purpose, signal }`，返回
 `{ vectors, usage?: { prompt_tokens?, total_tokens? } }`。`purpose` 是 `query` 或 `rebuild`；
@@ -83,6 +117,8 @@
 查询使用现有 `recall` 预算，补建使用 `consolidate` 预算；调用前持久预留，实际调用数另记 `embeddings`。
 已知 token 用量结算，未知、异常或超时保留预留，不虚构测量值；超时后迟到的有效响应仍结算已付用量，
 但不能提交向量、缓存或回复。停用、撤权、模型变化、来源变化、删除 epoch 和租约变化均重新检查。
+停机 `drain` 等待已发起编码的用量结算至其原请求截止时间，再关闭数据库；
+超过截止时间仍不返回的调用保留未知用量预留，不无限阻塞停机。
 预算不足、编码失败/超时、FTS 或向量索引不可用时回退授权词面/精确查询，不切换供应商。
 
 查询缓存只含向量、范围/epoch、到期信息与散列键，不存查询正文或返回记忆；最多 64 项。
@@ -127,3 +163,15 @@
 最小回退是 `memoryV2.retrieval.vectorsEnabled=false`，保留关键词、FTS、别名和标签；
 FTS 故障可设 `ftsEnabled=false` 走授权词面路径。需停止所有新工作时关闭 `memoryV2.enabled`，保留数据供检查。
 不要为“修复索引”删除来源、墓碑、epoch、删除清单或外部投递账本；仍遵循基础模块的恢复与回退约束。
+
+2026-12-07 补充回归：`node --test test/memory-v2-embedding-provider.test.mjs` 使用真实 loopback HTTP，覆盖生产控制台接线、保存重载、新进程读取持久配置、状态/审计脱敏、免 Key / 带 Key、参数与返回校验、预算和向量补建/查询、地址变化、超时与停用。
+浏览器：`node node_modules/@playwright/test/cli.js test -c test/memory-v2-embedding.playwright.config.mjs`，独立合成 fixture，桌面和 390px 截图；测试完成后停止 fixture。上述测试均不连接真实服务或调用真实模型。
+
+联合验证：embedding provider（5）、自动向量链（6）、retrieval（26）及 UI 模块/冒烟（44）共 81/81 通过；
+Playwright 1/1 通过，覆盖专页配置、刷新回显、空 Key 保留、显式清除、错误反馈及桌面/390px 无横向溢出。
+另通过 render、scroll、usage 回归与相关文件 lint；截图已人工查看，本地 fixture 停止后 33327/33328 均无监听。
+Windows 本地验证用 `MEMORY_V2_FIXTURE_EXTERNAL=1` 配合直接启动的 fixture，避免测试护栏拒绝 shell 包装启动；
+浏览器中仅总览的 `/api/snowluma/version` 使用“未安装/未运行”合成响应，记忆配置、状态和保存仍走真实控制台。
+最后一轮 Playwright 报告 1 passed（用例 20.7 秒，含浏览器退出共 2.6 分钟）；此前一轮 Chromium 网络服务崩溃、登录超时，重启独立 fixture 后通过。
+截图位于本机 `C:/Users/QiuNan/AppData/Local/Temp/opencode/validation-local-20261207-673d52a7b9/embedding-browser-final/embedding-embedding-settin-260d4-nd-usable-at-1280-and-390px-chromium/`：
+`embedding-desktop.png`、`embedding-narrow.png`、`embedding-narrow-form.png`、`embedding-narrow-save.png`；已查看桌面和窄屏保存区域。

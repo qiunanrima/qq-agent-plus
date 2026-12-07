@@ -64,7 +64,7 @@ async function loadMemoryV2() {
   box.innerHTML = `<h2>记忆与提醒 v2</h2><p>私聊与各群独立。邮件规则仅在获准的邮件整理中使用。</p>
     <div class="memory-v2-controls"><label class="checkbox-row"><input id="memory-v2-runtime" type="checkbox">启用运行</label>
       <button class="btn btn-small" id="memory-v2-refresh" type="button">刷新</button><span id="memory-v2-status" role="status">正在读取</span></div>
-    <p id="memory-v2-capabilities"></p><div class="memory-v2-controls">
+    <p id="memory-v2-capabilities"></p><section id="memory-v2-embedding"></section><div class="memory-v2-controls">
       <label>会话 <select id="memory-v2-scope" aria-label="记忆会话"></select></label>
       <label>用户 <select id="memory-v2-actor" aria-label="记忆用户"></select></label></div>
     <p id="memory-v2-feedback" role="status"></p><div id="memory-v2-records"></div>
@@ -86,6 +86,7 @@ async function loadMemoryV2() {
     identity, visible, refresh, feedback: text => { feedback.textContent = text; }
   });
   const workPanel = bindMemoryV2WorkPanel(box.querySelector('#memory-v2-work'), { identity, visible, refresh });
+  const embeddingPanel = bindEmbeddingPanel(box.querySelector('#memory-v2-embedding'), { visible, refresh });
 
   async function loadRecords() {
     const ticket = ++revision;
@@ -124,6 +125,7 @@ async function loadMemoryV2() {
       box.querySelector('#memory-v2-runtime').checked = status.enabled;
       evolutionPanel.status(status.evolution);
       workPanel.status(status);
+      embeddingPanel.status(status);
       box.querySelector('#memory-v2-status').textContent = status.errorCode || `${status.active ? '运行中' : '已停用'} · ${Number(status.storage?.memories || 0)} 条记忆`;
       box.querySelector('#memory-v2-capabilities').textContent = status.capabilities?.mailAdapter
         ? '邮件读取适配器已接入。未知投递须人工核对，只有确认未送达才允许重试。'
@@ -190,6 +192,60 @@ async function loadMemoryV2() {
 }
 
 export { renderMemoryV2Experiment, bindMemoryV2Experiment, loadMemoryV2 };
+
+function bindEmbeddingPanel(panel, { visible, refresh }) {
+  panel.innerHTML = `<h3>向量检索服务</h3>
+    <p>默认关闭。填写已运行的 OpenAI 兼容服务；保存不会下载模型、启动服务或测试连接。启用后，查询与获准记忆正文会发送到此地址。停用保留配置和索引。</p>
+    <form data-embedding-config><div class="memory-v2-controls">
+      <label><input name="vectorsEnabled" type="checkbox">启用向量检索</label>
+      <label><input name="allowPrivate" type="checkbox">允许此服务访问本机 / 内网</label></div>
+      <div class="memory-v2-controls"><label>服务地址 <input name="endpoint" type="url" maxlength="2048" placeholder="http://127.0.0.1:8080/v1" aria-label="向量服务地址"></label>
+      <label>模型 <input name="model" maxlength="160" placeholder="服务中的模型名" aria-label="向量模型"></label>
+      <label>索引模型版本 <input name="modelVersion" maxlength="160" placeholder="留空沿用模型名" aria-label="向量模型版本"></label>
+      <label>维度 <input name="dimensions" type="number" min="0" max="4096" step="1" required aria-label="向量维度"></label></div>
+      <div class="memory-v2-controls"><label>API Key（本地免 Key 可留空）<input name="apiKey" type="password" autocomplete="new-password" maxlength="4096" placeholder="留空保留当前地址的密钥" aria-label="向量 API Key"></label>
+      <label><input name="clearApiKey" type="checkbox">清除已存 Key</label>
+      <label><input name="sendDimensions" type="checkbox">请求中传 dimensions（需服务支持）</label>
+      <button class="btn btn-small" type="submit">保存向量服务</button></div></form>
+    <p>地址可填基础路径或完整 /embeddings。更换地址需重新填写 Key。同名模型更换权重时请更新索引模型版本；新版本按批次重建，旧索引不会混用。</p>
+    <p data-embedding-status role="status"></p><p data-embedding-feedback role="status"></p>`;
+  const form = panel.querySelector('form'), output = panel.querySelector('[data-embedding-feedback]');
+  let initialized = false, edits = 0;
+  form.addEventListener('input', () => { edits++; initialized = true; });
+  function status(runtime) {
+    const config = runtime.embedding || state.config?.memoryV2?.embedding || {}, retrieval = state.config?.memoryV2?.retrieval || {};
+    if (!initialized) {
+      for (const key of ['endpoint', 'model', 'modelVersion']) form.elements[key].value = config[key] || '';
+      form.elements.dimensions.value = config.dimensions || 0;
+      for (const key of ['allowPrivate', 'sendDimensions']) form.elements[key].checked = config[key] === true;
+      form.elements.vectorsEnabled.checked = runtime.embeddingService?.vectorsEnabled ?? retrieval.vectorsEnabled === true;
+      form.elements.apiKey.value = ''; form.elements.clearApiKey.checked = false;
+      initialized = true;
+    }
+    const service = runtime.embeddingService;
+    panel.querySelector('[data-embedding-status]').textContent = !service?.configured
+      ? '尚未配置：填写地址、模型与实际输出维度。没有安装或部署模型服务。'
+      : `${service.state === 'disabled' ? '已配置，运行已停用' : service.state === 'unavailable' ? '服务请求失败，已退到关键词检索' : '配置就绪，连接以实际检索请求结果为准'} · ${service.model} · ${Number(service.dimensions)} 维 · ${service.hasApiKey ? '已存 Key' : '免 Key'}${service.errorCode ? ` · ${service.errorCode}` : ''}`;
+  }
+  form.addEventListener('submit', async event => {
+    event.preventDefault(); const ticket = edits, button = form.querySelector('button');
+    const embedding = Object.fromEntries(['endpoint', 'model', 'modelVersion'].map(key => [key, form.elements[key].value.trim()]));
+    embedding.dimensions = Number(form.elements.dimensions.value);
+    for (const key of ['allowPrivate', 'sendDimensions', 'clearApiKey']) embedding[key] = form.elements[key].checked;
+    const key = form.elements.apiKey.value.trim(); if (key) embedding.apiKey = key;
+    const vectorsEnabled = form.elements.vectorsEnabled.checked;
+    if (vectorsEnabled && (!embedding.endpoint || !embedding.model || !embedding.dimensions)) {
+      output.textContent = '启用向量检索需要地址、模型和大于 0 的实际输出维度。'; return;
+    }
+    button.disabled = true; output.textContent = '正在保存向量配置…';
+    try {
+      await patchMemoryV2({ embedding, retrieval: { vectorsEnabled } });
+      if (visible() && edits === ticket) { initialized = false; output.textContent = '配置已保存；保存未发送模型请求。'; await refresh(); }
+    } catch (error) { if (visible() && edits === ticket) output.textContent = `向量配置未保存：${error.message}`; }
+    finally { button.disabled = false; }
+  });
+  return { status };
+}
 
 // P3 operations belong to the feature page. The experiment card remains a
 // lifecycle control, and each operation captures its selected scope/version

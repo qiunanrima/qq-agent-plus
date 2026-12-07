@@ -1374,7 +1374,22 @@ try {
   //  · 「隐藏」不许把用户刚输入（或刚粘上）的新 Key 盖成 ****** —— 服务端把 ****** 当
   //    "保持不变"，盖下去等于静默丢弃（旧的双按钮实现就是这么干的）。
   {
-    ctx.bindSettingsEvents(cfg);
+    // bindSettingsEvents 不 await 预设初始化；捕获并等待它调用的真实 Promise，
+    // 再测试当前归属下的正常显示。不能在点击后等预设换家、却仍期待旧响应写回。
+    const originalBindTtsControls = ctx.bindTtsControls;
+    const initializations = [];
+    ctx.bindTtsControls = (...args) => {
+      const pending = originalBindTtsControls(...args);
+      initializations.push(pending);
+      return pending;
+    };
+    try {
+      ctx.bindSettingsEvents(cfg);
+      await Promise.all(initializations);
+    } finally {
+      ctx.bindTtsControls = originalBindTtsControls;
+    }
+    const initialized = initializations.length === 1;
     const ttsBtn = document.querySelector('#tts-reveal-key-btn');
     const ttsHandlers = ttsBtn?._listeners?.click || [];
     const ttsInput = document.querySelector('#cfg-tts-key');
@@ -1410,10 +1425,10 @@ try {
     try { for (const h of ttsHandlers) await h({ currentTarget: ttsBtn }); } catch { /* 看结果 */ }
     sandbox.fetch = before;
     const keptEdit = ttsInput.value === 'edited-while-shown';
-    const ttsOk = ttsHandlers.length > 0 && shown && labelShown && masked && keptOnShow && keptOnHide && revealedAgain && keptEdit;
+    const ttsOk = initialized && ttsHandlers.length > 0 && shown && labelShown && masked && keptOnShow && keptOnHide && revealedAgain && keptEdit;
     ttsOk ? pass++ : fail++;
     console.log('  ' + (ttsOk ? 'OK   ' : 'FAIL ') + '设置页：语音合成 Key 走统一开关（带 service 取明文、手输的新值不被覆盖/不被掩码吞掉）'
-      + (ttsOk ? '' : ` -> handlers=${ttsHandlers.length} shown=${shown} label=${labelShown} masked=${masked} keptOnShow=${keptOnShow} keptOnHide=${keptOnHide} revealedAgain=${revealedAgain} keptEdit=${keptEdit} fetched=${fetched} value=${JSON.stringify(ttsInput.value)}`));
+      + (ttsOk ? '' : ` -> initialized=${initialized} handlers=${ttsHandlers.length} shown=${shown} label=${labelShown} masked=${masked} keptOnShow=${keptOnShow} keptOnHide=${keptOnHide} revealedAgain=${revealedAgain} keptEdit=${keptEdit} fetched=${fetched} value=${JSON.stringify(ttsInput.value)}`));
   }
 
   // 回读失败时不许"先翻状态再失败"（2026-10-01 审查）：原先「显示」是先把按钮与输入框切成

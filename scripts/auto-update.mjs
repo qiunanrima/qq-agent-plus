@@ -46,6 +46,7 @@ let lockHandle = null;
 // 挡住而判失败，disableOnFailure 打开时还会顺带把自动更新关掉（2026-09-29 审查 P1）。
 let lockOwned = false;
 let workDir = '';
+let workRootPrepared = false;
 let phase = 'startup';
 let mode = 'scheduled';
 let targetRevision = '';
@@ -279,24 +280,26 @@ function releaseLock() {
   // 没抢到锁就什么都不动：锁文件、工作目录、源码包都不是这次运行的
   // （见上面 lockOwned 的说明；这条 if 之前是漏的，2026-09-29 审查 P1）
   if (!lockOwned) return;
-  lockOwned = false;
-  if (lockHandle !== null) {
-    try { fs.closeSync(lockHandle); } catch { /* ignore */ }
-    lockHandle = null;
-  }
-  try { fs.unlinkSync(paths.lock); } catch { /* ignore */ }
   if (workDir) {
     try { fs.rmSync(workDir, { recursive: true, force: true }); } catch { /* ignore */ }
     workDir = '';
   }
-  // 源码包与工作目录同级（data/update-work/）：中途失败或被杀时别留下几十 MB 的临时包
+  // 源码包与工作目录同级；仅清理本次已选定的安全工作根目录。
+  // 清理期间仍须持锁，否则下一轮可能刚写好源码包就被这次收尾删掉。
   try {
-    for (const name of fs.readdirSync(paths.workRoot)) {
+    for (const name of workRootPrepared ? fs.readdirSync(paths.workRoot) : []) {
       if (/^source-[0-9a-f]{12}\.tar\.gz$/.test(name)) {
         fs.rmSync(path.join(paths.workRoot, name), { force: true });
       }
     }
   } catch { /* 目录不存在或删不掉都不影响 */ }
+  workRootPrepared = false;
+  if (lockHandle !== null) {
+    try { fs.closeSync(lockHandle); } catch { /* ignore */ }
+    lockHandle = null;
+  }
+  try { fs.unlinkSync(paths.lock); } catch { /* ignore */ }
+  lockOwned = false;
 }
 
 function disableAutoUpdate() {
@@ -947,7 +950,9 @@ async function run() {
     return;
   }
 
+  paths.workRoot = autoUpdatePaths(dataDir, appDir).workRoot;
   fs.mkdirSync(paths.workRoot, { recursive: true, mode: 0o700 });
+  workRootPrepared = true;
   // 上次被强杀（systemd TimeoutStartSec / OOM / 手工 stop）留下的工作目录没人会清：
   // releaseLock 在 SIGKILL 下不执行，于是每中断一次就堆一个几十 MB 的 checkout。
   // 顺手清掉超过 6 小时的（正在跑的那次 mtime 是新的，不会误删）。

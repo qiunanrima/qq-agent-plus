@@ -12,6 +12,25 @@ const ENV_ALLOWLIST = [
   'SystemRoot', 'WINDIR', 'APPDATA', 'LOCALAPPDATA', 'PATHEXT', 'COMSPEC'
 ];
 
+// Cancellation/transport loss after stdin submission says nothing about external effects.
+export class McpRequestError extends Error {
+  constructor(message, { outcome = 'unknown', code = 'E_MCP_OUTCOME_UNKNOWN', rpcCode, cause } = {}) {
+    super(message, { cause });
+    this.name = 'McpRequestError';
+    this.code = code;
+    this.outcome = outcome;
+    if (rpcCode != null) this.rpcCode = rpcCode;
+  }
+}
+
+function requestFailure(error, submitted) {
+  return new McpRequestError(String(error?.message ?? error), {
+    outcome: submitted ? 'unknown' : 'not-sent',
+    code: submitted ? 'E_MCP_OUTCOME_UNKNOWN' : 'E_MCP_NOT_SENT',
+    cause: error
+  });
+}
+
 function safeEnv() {
   const out = {};
   for (const key of ENV_ALLOWLIST) {
@@ -179,9 +198,12 @@ export class McpStdioClient {
     }
   }
 
-  #send(payload) {
+  #send(payload, onSubmit = () => {}) {
+    const line = `${JSON.stringify(payload)}\n`;
     if (!this.proc?.stdin?.writable) throw new Error(`MCP ${this.id} 未启动`);
-    this.proc.stdin.write(`${JSON.stringify(payload)}\n`);
+    // Even a synchronous write error may follow a partial write. Mark before entering write().
+    onSubmit();
+    this.proc.stdin.write(line);
   }
 
   #onStdout(chunk) {
@@ -205,8 +227,17 @@ export class McpStdioClient {
         const entry = this.pending.get(message.id);
         entry.cleanup?.();
         this.consecutiveTimeouts = 0;
-        if (message.error) entry.reject(new Error(String(message.error.message || 'MCP 调用失败')));
-        else entry.resolve(message.result);
+        if (message.error) {
+          // Only protocol validation/dispatch rejection proves the tool did not run.
+          // Generic server errors can follow a partial external write.
+          const rejected = [-32700, -32600, -32601, -32602].includes(message.error.code);
+          entry.reject(new McpRequestError(String(message.error.message || 'MCP 调用失败'), {
+            outcome: rejected ? 'rejected' : 'unknown',
+            code: rejected ? 'E_MCP_REJECTED' : 'E_MCP_OUTCOME_UNKNOWN',
+            rpcCode: message.error.code
+          }));
+        } else if (Object.hasOwn(message, 'result')) entry.resolve(message.result);
+        else entry.fail(new Error('MCP 响应缺少 result/error'));
       }
     }
   }
@@ -214,18 +245,20 @@ export class McpStdioClient {
   #failAll(error) {
     for (const entry of this.pending.values()) {
       entry.cleanup?.();
-      entry.reject(error);
+      entry.fail(error);
     }
     this.pending.clear();
   }
 
   request(method, params = {}, { signal } = {}) {
-    if (signal?.aborted) return Promise.reject(signal.reason instanceof Error ? signal.reason : new Error('MCP 调用已取消'));
+    if (signal?.aborted) return Promise.reject(requestFailure(signal.reason || new Error('MCP 调用已取消'), false));
     const id = ++this.nextId;
     return new Promise((resolve, reject) => {
+      let submitted = false;
+      const fail = (error) => reject(requestFailure(error, submitted));
       const onAbort = () => {
         cleanup();
-        reject(signal.reason instanceof Error ? signal.reason : new Error('MCP 调用已取消'));
+        fail(signal.reason || new Error('MCP 调用已取消'));
       };
       const cleanup = () => {
         clearTimeout(timer);
@@ -246,16 +279,18 @@ export class McpStdioClient {
           try { this.proc?.kill('SIGKILL'); } catch { /* 已退出 */ }
         }
         cleanup();
-        reject(new Error(`MCP ${this.id} ${this.lastError}`));
+        fail(new Error(`MCP ${this.id} ${this.lastError}`));
       }, this.timeoutMs);
       timer.unref?.();
-      this.pending.set(id, { resolve, reject, timer, cleanup });
+      this.pending.set(id, { resolve, reject, fail, timer, cleanup });
       signal?.addEventListener('abort', onAbort, { once: true });
       try {
-        this.#send({ jsonrpc: '2.0', id, method, params });
+        // A custom AbortSignal may become aborted while registering its listener.
+        if (signal?.aborted) { onAbort(); return; }
+        this.#send({ jsonrpc: '2.0', id, method, params }, () => { submitted = true; });
       } catch (error) {
         cleanup();
-        reject(error);
+        fail(error);
       }
     });
   }

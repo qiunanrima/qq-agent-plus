@@ -105,8 +105,9 @@ test('defaults, lifecycle independence and routing boundaries', () => {
   assert.throws(() => normalizeAntigravityConfig(null), /object/);
   const cfg = { antigravityCli: config };
   assert.equal(usesAntigravity(cfg, { purpose: 'chat' }), true);
-  assert.equal(usesAntigravity(cfg, { purpose: 'judge' }), false);
-  assert.equal(usesAntigravity(cfg, { purpose: 'chat', overrides: {} }), false);
+  assert.equal(usesAntigravity(cfg, { purpose: 'judge' }), true);
+  assert.equal(usesAntigravity(cfg, { purpose: 'chat', overrides: {} }), true);
+  assert.equal(usesAntigravity(cfg, { privateContext: true, completionBackend: 'api' }), false);
 });
 
 test('one CLI per conversation, independent chats and lock release after cancellation', async () => {

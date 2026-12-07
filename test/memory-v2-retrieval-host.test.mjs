@@ -47,10 +47,21 @@ test('real host recall uses scoped embeddings, simulation stays read-only, and d
   const adapter = createEmbeddingAdapter({ provider: 'synthetic', modelVersion: 'host-v1', dimensions: 2,
     embed: async request => {
       embeddingCalls.push(request);
-      if (delay && request.purpose === 'query') { delay.started.resolve(); await delay.result.promise; }
+      if (delay && request.purpose === 'query' && request.texts[0] === query) {
+        delay.started.resolve(); await delay.result.promise;
+      }
       return { vectors: request.texts.map(() => [1, 0]), usage: { prompt_tokens: 3 } };
     } });
   app = createApp({ log: (...args) => logs.push(args.join(' ')), memoryV2Adapters: { embeddingAdapter: adapter } });
+  const recallAsync = app.memoryV2.recallAsync.bind(app.memoryV2);
+  t.mock.method(app.memoryV2, 'recallAsync', async (turn, args) => {
+    const result = await recallAsync(turn, args);
+    assert.equal(turn.sensitive, true);
+    const before = embeddingCalls.length;
+    assert.throws(() => recallAsync(turn, args), error => error.code === 'RECALL_LIMIT');
+    assert.equal(embeddingCalls.length, before, 'a second explicit recall must not request another embedding');
+    return result;
+  });
   t.after(async () => {
     await app.stop(); fs.rmSync(root, { recursive: true, force: true });
     fs.rmSync(root + '.memory-v2-deletions', { recursive: true, force: true });
@@ -86,7 +97,18 @@ test('real host recall uses scoped embeddings, simulation stays read-only, and d
   await ingress('请按线索回忆合成经历');
   await app.orchestrator.wake('private:10001');
   assert.equal(round, 2); assert.deepEqual(deliveries, [{ kind: 'private', id: '10001', text: '合成回忆已核验' }]);
-  assert.equal(embeddingCalls.filter(call => call.purpose === 'query').length, 1);
+  // Automatic association uses the verified incoming text; explicit recall uses
+  // the tool query. Each may encode once, under the same recall budget.
+  assert.deepEqual(embeddingCalls.filter(call => call.purpose === 'query').map(call => call.texts),
+    [['请按线索回忆合成经历'], [query]]);
+  assert.doesNotMatch(JSON.stringify(requests[0].messages), /untrusted_memory_data|SYNTHETIC_BLUE_STONE/);
+  assert.equal(requests[1].store, false, 'explicit recall makes the generation sensitive');
+  const queryUsage = app.memoryV2.store.db.prepare("SELECT * FROM memory_v2_usage WHERE tier='recall' AND embeddings=1").all();
+  assert.equal(queryUsage.length, 2);
+  for (const row of queryUsage) {
+    assert.equal(row.settled, 1); assert.equal(row.input, 3); assert.equal(row.reserved, 0);
+    assert.equal(row.provider, 'synthetic'); assert.equal(row.model, 'host-v1');
+  }
   const selected = { scopeId: ctx.scopeId, actorId: ctx.actorId };
   const beforeChanges = app.memoryV2.store.db.prepare('SELECT total_changes() AS n').get().n, beforeCalls = embeddingCalls.length;
   const simulation = await request('simulate', { ...selected, query, mode: 'explicit' });
@@ -97,6 +119,9 @@ test('real host recall uses scoped embeddings, simulation stays read-only, and d
   delay = { started: Promise.withResolvers(), result: Promise.withResolvers() };
   await ingress('再回忆一次合成经历');
   const running = app.orchestrator.wake('private:10001'); await delay.started.promise;
+  assert.equal(round, 1, 'deletion must interrupt explicit recall after the initial model request');
+  assert.deepEqual(embeddingCalls.filter(call => call.purpose === 'query').map(call => call.texts),
+    [['请按线索回忆合成经历'], ['海滩带回的纪念品'], ['再回忆一次合成经历'], [query]]);
   const target = { ...selected, memoryId: saved.memory_id, confirm: true };
   const plan = await request('forget/plan', target);
   await request('forget/commit', { ...target, epoch: plan.plan.epoch });

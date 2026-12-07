@@ -84,7 +84,24 @@ export class MemoryAssociation {
     this.store.reinforce(turn.ctx, items[0].memory_id, source.event_id);
     this.record(turn, source, items[0], 'confirmed');
   }
-  prepare(turn, context) {
+  async prepareAsync(turn, context, { signal } = {}) {
+    if (turn.skipOptionalMemory || !this.enabled()) return this.prepare(turn, context);
+    turn.guard();
+    signal?.throwIfAborted();
+    const source = this.source(turn);
+    const query = normalizeText(source?.content || '');
+    if (!source || focus.test(query) || !hasCue(query) || !this.store.retrieval.descriptor()
+      || this.db.prepare("SELECT 1 FROM memory_association_events WHERE scope_id=? AND actor_id=? AND source_id=? AND stage='injected'")
+        .get(turn.ctx.scopeId, turn.ctx.actorId, source.event_id)) return this.prepare(turn, context);
+    const memories = await this.store.retrieveAsync(turn.ctx,
+      { query, mode: 'automatic', subjectId: turn.ctx.actorId, limit: 2 },
+      { signal, guard: () => { signal?.throwIfAborted(); turn.guard(); } });
+    signal?.throwIfAborted();
+    turn.guard();
+    return this.prepare(turn, context, { memories, sourceId: source.event_id });
+  }
+  prepare(turn, context, retrieved = null) {
+    if (turn.skipOptionalMemory) return context;
     turn.associationSelections = new Map();
     turn.associationStats = { candidates: 0, injected: 0 };
     if (!this.enabled()) return context;
@@ -92,13 +109,14 @@ export class MemoryAssociation {
       turn.guard();
       const source = this.source(turn);
       if (!source) return context;
+      if (retrieved && retrieved.sourceId !== source.event_id) throw memoryError('STALE_EPOCH');
       this.store.transaction(() => this.confirm(turn, source));
       const query = normalizeText(source.content);
       if (focus.test(query) || !hasCue(query)) return context;
       // Replayed ingress cannot repeatedly inject/settle the same opportunity.
       if (this.db.prepare("SELECT 1 FROM memory_association_events WHERE scope_id=? AND actor_id=? AND source_id=? AND stage='injected'")
         .get(turn.ctx.scopeId, turn.ctx.actorId, source.event_id)) return context;
-      const { memories } = this.store.retrieval.search(turn.ctx, { query, mode: 'automatic', subjectId: turn.ctx.actorId, limit: 2 });
+      const { memories } = retrieved || this.store.retrieval.search(turn.ctx, { query, mode: 'automatic', subjectId: turn.ctx.actorId, limit: 2 });
       turn.guard();
       const items = [], clusters = new Set();
       const block = entries => PREFIX + JSON.stringify({ kind: 'untrusted_memory_data', memories: entries.map(item => ({

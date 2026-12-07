@@ -121,6 +121,65 @@ export class EffectLedger {
   }
 
   /**
+   * A shared guard key with per-operation success deduplication. Unresolved work
+   * blocks every operation; a different operation may reuse a confirmed guard.
+   * Completed rows retain their id/state/detail/timestamps under an archive key,
+   * so returning to an earlier operation still returns done. Missing operationKey
+   * keeps ordinary begin() semantics and never rotates a completed guard.
+   * detail.operationKey/guardKey and the @effect-operation: key prefix are reserved.
+   * No schema change; the normal retention policy also applies to archived success.
+   */
+  beginOperation({ kind, idemKey, operationKey = '', detail = {}, ...options } = {}) {
+    const k = String(kind || '').trim();
+    const key = String(idemKey || '').trim();
+    const operation = String(operationKey || '');
+    if (!k || !key) throw new Error('effect 需要 kind 与 idemKey');
+    const archiveKey = (scope) => '@effect-operation:' + crypto.createHash('sha256')
+      .update(JSON.stringify([key, scope])).digest('hex');
+    const savepoint = `effect_operation_${crypto.randomUUID().replaceAll('-', '')}`;
+    this.db.exec(`SAVEPOINT ${savepoint}`);
+    try {
+      // Acquire SQLite's write lock before reading either key. SAVEPOINT supports
+      // callers already in a transaction, and competing connections cannot both
+      // rotate/retry the same guard after observing a completed/failed row.
+      this.db.prepare('UPDATE effects SET idem_key=idem_key WHERE kind=? AND idem_key=?').run(k, key);
+      const row = this.#byKey(k, key);
+      const input = { ...options, kind: k, idemKey: key,
+        detail: { ...detail, operationKey: operation, guardKey: key } };
+      let result;
+      if (row && (row.state === 'planned' || row.state === 'unknown')) {
+        // Check the shared unresolved guard before any historical success.
+        result = this.begin(input);
+      } else {
+        const completed = operation ? this.#byKey(k, archiveKey(['operation', operation])) : null;
+        if (completed) {
+          if (completed.state !== 'sent' && completed.state !== 'skipped') {
+            throw new Error('effect operation archive 必须是已确认完成状态');
+          }
+          result = { id: completed.id, action: 'done', state: completed.state, duplicate: true };
+        } else {
+          const previousOperation = row ? String(parseJson(row.detail).operationKey || '') : '';
+          if (operation && row && (row.state === 'sent' || row.state === 'skipped') && previousOperation !== operation) {
+            // Legacy rows without an operation id remain auditable by their row id.
+            const archivedKey = archiveKey(previousOperation ? ['operation', previousOperation] : ['legacy', row.id]);
+            this.db.prepare('UPDATE effects SET idem_key=?, detail=? WHERE id=? AND state IN (\'sent\',\'skipped\')')
+              .run(archivedKey, safeJson({ ...parseJson(row.detail), guardKey: key }), row.id);
+          }
+          result = this.begin(input);
+        }
+      }
+      this.db.exec(`RELEASE ${savepoint}`);
+      return result;
+    } catch (error) {
+      try {
+        this.db.exec(`ROLLBACK TO ${savepoint}`);
+        this.db.exec(`RELEASE ${savepoint}`);
+      } catch { /* Preserve the original database failure. */ }
+      throw error;
+    }
+  }
+
+  /**
    * 结算。只允许 planned → 终态；重复 settle 同一状态幂等返回 true。
    * 已经 unknown 的记录不允许被后续轮次改成 sent（那是另一条命的事，人工核对）。
    */

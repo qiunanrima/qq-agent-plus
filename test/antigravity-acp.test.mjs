@@ -12,6 +12,7 @@ import fs from 'node:fs/promises';
 import { isIntentionalCancellation } from '../src/core/run-cancellation.js';
 import { verifyNativeHooks } from '../src/antigravity-cli/verify-native-hooks.js';
 import { antigravityCompletion, antigravityStatus, closeAntigravityProcesses } from '../src/antigravity-cli/index.js';
+import { controlledAcpDeadline, waitForAcpState } from './fixtures/acp-lifecycle.mjs';
 
 const run = { chatKey: 'private:1', runId: 'test', allowed: () => true, approvalAllowed: () => true };
 
@@ -19,21 +20,37 @@ test('ACP timeout finalizes only a host-confirmed send and never repeats deliver
   const workspace = await fs.mkdtemp(path.join(os.tmpdir(), 'agy-finish-timeout-'));
   t.after(async () => { await closeAntigravityProcesses(); await fs.rm(workspace, { recursive: true, force: true }); });
   for (const confirmed of [true, false]) {
-    let sends = 0;
+    const deadline = controlledAcpDeadline(t);
+    const sent = Promise.withResolvers();
+    let sends = 0, timeoutChecks = 0;
     const pending = antigravityCompletion({
-      config: { enabled: true, nativeApproval: true, workspace, timeoutMs: 1800 },
+      config: { enabled: true, nativeApproval: true, workspace, timeoutMs: deadline.timeoutMs },
       messages: [{ role: 'user', content: 'offline prompt' }],
       tools: [{ function: { name: 'send_message', parameters: { type: 'object' } } }],
       mcpRun: { ...run, approvalAllowed: category => category === 'native',
         execute: async () => { sends++; return { content: 'sent' }; },
-        canFinalizeDeliveredReply: () => confirmed && sends === 1 }
+        canFinalizeDeliveredReply: () => { timeoutChecks++; return confirmed && sends === 1; } }
     }, {
       verifyNative: async () => {},
-      spawnProcess: (_exe, _args, opts) => spawn(process.execPath,
-        [fileURLToPath(new URL('./fixtures/antigravity-acp.mjs', import.meta.url)), 'send-then-hang'], opts)
+      spawnProcess: (_exe, _args, opts) => {
+        deadline.captureHostDeadline();
+        const child = spawn(process.execPath,
+          [fileURLToPath(new URL('./fixtures/antigravity-acp.mjs', import.meta.url)), 'send-then-hang'], opts);
+        let diagnostics = '';
+        child.stderr.on('data', chunk => {
+          diagnostics += chunk;
+          if (diagnostics.includes('ACP_TEST_SEND_CONFIRMED\n')) sent.resolve();
+        });
+        return child;
+      }
     });
+    const rejection = confirmed ? undefined : assert.rejects(pending, /timed out .*phase=session\/prompt; hostCalls=1; pendingPermissions=0/);
+    await waitForAcpState(sent.promise, pending);
+    assert.equal(sends, 1);
+    deadline.expire();
+    assert.equal(timeoutChecks, 1, 'the host timeout must check delivery immediately');
     if (confirmed) assert.equal((await pending).raw.status, 'HOST_FINALIZED_AFTER_TIMEOUT');
-    else await assert.rejects(pending, /timed out/);
+    else await rejection;
     assert.equal(sends, 1);
     assert.equal(antigravityStatus().active, 0);
   }
@@ -115,13 +132,16 @@ test('WeChat native approval can be enabled independently and still requires a s
   const workspace = await fs.mkdtemp(path.join(os.tmpdir(), 'wechat-native-'));
   t.after(async () => { await closeAntigravityProcesses(); await fs.rm(workspace, { recursive: true, force: true }); });
   let calls = 0;
-  const completion = antigravityCompletion({ config: { enabled: true, nativeApproval: false, workspace, timeoutMs: 5000 },
+  const approvalReady = Promise.withResolvers();
+  const completion = antigravityCompletion({ config: { enabled: true, nativeApproval: false, workspace, timeoutMs: 30000 },
     messages: [{ role: 'user', content: 'offline' }], tools: [{ function: { name: 'probe', parameters: { type: 'object' } } }],
-    mcpRun: { ...run, platform: 'wechat', approvalAllowed: category => category === 'native',
+    mcpRun: { ...run, platform: 'wechat', approvalAllowed: category => category === 'native', notifyApproval: approvalReady.resolve,
       execute: async () => { calls++; return { content: 'host-probe-ok' }; } }
   }, { verifyNative: async config => { assert.equal(config.nativeApproval, true); assert.equal(config.qqApproval, false); },
     spawnProcess: (_exe, _args, opts) => spawn(process.execPath, [fileURLToPath(new URL('./fixtures/antigravity-acp.mjs', import.meta.url)), 'mcp-probe'], opts) });
-  const entry = await waitPending(); assert.equal(calls, 0); decideCliApproval(entry.id, true);
+  const id = await waitForAcpState(approvalReady.promise, completion);
+  const [entry] = listCliApprovals(); assert.equal(listCliApprovals().length, 1); assert.equal(entry.id, id);
+  assert.equal(calls, 0); assert.equal(decideCliApproval(id, true), true); assert.equal(decideCliApproval(id, true), false);
   const result = await completion; assert.equal(calls, 1); assert.equal(result.raw.driver, 'acp');
 });
 const fakeServers = [{ name: 'qq_run', command: 'offline-only', args: [], env: [] }];
@@ -231,31 +251,44 @@ test('host disabling or changing policy cancels ACP without reporting a provider
   }
 });
 
-test('ACP deadline revokes unanswered approval and kills the subprocess', async () => {
-  const completion = acpCompletion({ config: { executable: process.execPath, agent: 'qq-mcp', effort: 'low', timeoutMs: 500, maxToolCalls: 8 },
+test('ACP deadline revokes unanswered approval and kills the subprocess', async t => {
+  const deadline = controlledAcpDeadline(t);
+  const approvalReady = Promise.withResolvers();
+  const completion = acpCompletion({ config: { executable: process.execPath, agent: 'qq-mcp', effort: 'low', timeoutMs: deadline.timeoutMs, maxToolCalls: 8 },
     invocation: { workspace: os.tmpdir(), acpMcpServers: fakeServers, mcpReady: () => true, calls: () => 0, finished: () => false, policyChanged: () => false },
-    prompt: 'offline', mcpRun: run, isEnabled: () => true,
-    spawnProcess: (_exe, _args, opts) => spawn(process.execPath, [fileURLToPath(new URL('./fixtures/antigravity-acp.mjs', import.meta.url)), 'hang'], opts)
+    prompt: 'offline', mcpRun: { ...run, notifyApproval: approvalReady.resolve }, isEnabled: () => true,
+    spawnProcess: (_exe, _args, opts) => {
+      deadline.captureHostDeadline();
+      return spawn(process.execPath, [fileURLToPath(new URL('./fixtures/antigravity-acp.mjs', import.meta.url)), 'hang'], opts);
+    }
   }, { verify: async () => {} });
   const rejection = assert.rejects(completion, /timed out .*phase=session\/prompt; hostCalls=0; pendingPermissions=1/);
-  const entry = await waitPending();
-  await rejection; assert.equal(decideCliApproval(entry.id, true), false);
+  const id = await waitForAcpState(approvalReady.promise, completion);
+  assert.equal(listCliApprovals().length, 1);
+  deadline.expire();
+  await rejection; assert.equal(decideCliApproval(id, true), false);
   assert.deepEqual(listCliApprovals(), []);
 });
 
-test('missing MCP discovery never starts a model prompt', async () => {
+test('missing MCP discovery never starts a model prompt', async t => {
+  const deadline = controlledAcpDeadline(t);
+  const discoveryReady = Promise.withResolvers();
   let prompted = false;
-  const completion = acpCompletion({ config: { executable: process.execPath, agent: 'qq-mcp', effort: 'low', timeoutMs: 400, maxToolCalls: 8 },
-    invocation: { workspace: os.tmpdir(), acpMcpServers: fakeServers, mcpReady: () => false,
+  const completion = acpCompletion({ config: { executable: process.execPath, agent: 'qq-mcp', effort: 'low', timeoutMs: deadline.timeoutMs, maxToolCalls: 8 },
+    invocation: { workspace: os.tmpdir(), acpMcpServers: fakeServers, mcpReady: () => { discoveryReady.resolve(); return false; },
       calls: () => 0, finished: () => false, policyChanged: () => false }, prompt: 'offline', mcpRun: run, isEnabled: () => true,
     spawnProcess: (_exe, _args, opts) => {
+      deadline.captureHostDeadline();
       const child = spawn(process.execPath, [fileURLToPath(new URL('./fixtures/antigravity-acp.mjs', import.meta.url))], opts);
       const write = child.stdin.write.bind(child.stdin);
       child.stdin.write = (...args) => { if (String(args[0]).includes('session/prompt')) prompted = true; return write(...args); };
       return child;
     }
   }, { verify: async () => {} });
-  await assert.rejects(completion, /timed out .*phase=MCP discovery; hostCalls=0; pendingPermissions=0/);
+  const rejection = assert.rejects(completion, /timed out .*phase=MCP discovery; hostCalls=0; pendingPermissions=0/);
+  await waitForAcpState(discoveryReady.promise, completion);
+  deadline.expire();
+  await rejection;
   assert.equal(prompted, false); assert.deepEqual(listCliApprovals(), []);
 });
 

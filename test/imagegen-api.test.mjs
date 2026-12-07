@@ -25,6 +25,17 @@ async function freePort() {
   return port;
 }
 
+async function stopAndClean(app) {
+  const memoryDb = app.memoryV2.store?.db;
+  await app.stop();
+  assert.equal(app.server.listening, false, '删除目录前 HTTP 服务必须已停止');
+  assert.equal(app.store.db.isOpen, false, '删除目录前消息数据库必须已关闭');
+  if (memoryDb) assert.equal(memoryDb.isOpen, false, '删除目录前记忆数据库必须已关闭');
+  // Windows 的短暂目录占用需要异步重试，让关闭回调有机会运行；耗尽仍抛错。
+  await fs.promises.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  assert.equal(fs.existsSync(root), false, '临时目录必须确实删除');
+}
+
 // 说明：这条守卫（keyEndpointAllowed）在**合法配置**下无法构造出"绕过"场景 ——
 //   · 监听非本机时 config 强制要求 server.token，而带令牌一律放行（令牌即完全管理凭据）；
 //   · 监听本机时 loopback 请求被放行（本就只对管理员可见）。
@@ -41,11 +52,7 @@ test('GET /api/imagegen/key 存在且带密钥守卫；本机可读回明文', a
   cfg.imageGen = { ...cfg.imageGen, enabled: true, baseUrl: 'https://img.example.com/v1', model: 'img-1', apiKey: 'sk-img-secret-12345678' };
   updateConfig(cfg);
   const app = createApp({ log: () => {} });
-  t.after(async () => {
-    await app.stop();
-    // Windows may briefly retain directory handles after the app has stopped.
-    fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
-  });
+  t.after(() => stopAndClean(app));
   await app.start();
 
   const raw = async (headers = {}) => new Promise((resolve) => {
@@ -109,10 +116,7 @@ test('GET /api/imagegen/presets 给出服务预设表（控制台下拉靠它渲
   cfg.api = { ...cfg.api, baseUrl: 'https://example.com/v1', apiKey: 'k', model: 'm' };
   updateConfig(cfg);
   const app = createApp({ log: () => {} });
-  t.after(async () => {
-    await app.stop();
-    fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
-  });
+  t.after(() => stopAndClean(app));
   await app.start();
 
   const get = async (path, headers = {}) => new Promise((resolve) => {
@@ -180,8 +184,7 @@ test('POST /api/imagegen/test 的预览 data URL 用实际字节的 MIME（JPEG 
   const app = createApp({ log: () => {} });
   t.after(async () => {
     globalThis.fetch = realFetch;
-    await app.stop();
-    fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    await stopAndClean(app);
   });
   await app.start();
 
@@ -222,10 +225,7 @@ test('老配置的单槽 Key 在切走并新填别家后仍能切回取用（切
   };
   updateConfig(cfg);
   const app = createApp({ log: () => {} });
-  t.after(async () => {
-    await app.stop();
-    fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
-  });
+  t.after(() => stopAndClean(app));
   await app.start();
 
   const req = (pathname, body) => new Promise((resolve) => {
@@ -276,10 +276,7 @@ test('切换生图服务预设：Key 按主机记忆（存过取回 / 没存过�
   cfg.imageGen = { ...cfg.imageGen, enabled: true, baseUrl: 'https://a.example.com/v1', model: 'm-a', keys: { __replace__: {} } };
   updateConfig(cfg);
   const app = createApp({ log: () => {} });
-  t.after(async () => {
-    await app.stop();
-    fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
-  });
+  t.after(() => stopAndClean(app));
   await app.start();
 
   const req = (pathname, { method = 'GET', body } = {}) => new Promise((resolve) => {

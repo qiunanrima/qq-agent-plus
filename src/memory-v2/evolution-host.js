@@ -4,13 +4,16 @@ import { createHash, randomUUID } from 'node:crypto';
 import { MemoryV2Evolution } from './evolution.js';
 import { normalizeEvolutionHostConfig } from './config.js';
 import { ForgetJournal } from './forget-journal.js';
-import { replayDeletion } from './store-recovery.js';
+import { deletionClosure, replayDeletion } from './store-recovery.js';
+import { replayWorkDeletion, workDeletionClosure } from './work-deletion.js';
 import { memoryError } from './store.js';
 
 export const EVOLUTION_TOOL_VERSIONS = Object.freeze({ 'mail.read': '1' });
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const eventProof = row => digest([row.event_id, row.scope_id, row.actor_id, row.kind, row.content, row.occurred_at]);
 const exists = (db, name) => Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(name));
+const linkedP1Source = (db, entry) => db.prepare('SELECT sources FROM evo_host_forgets WHERE scope_id=? AND memory_id IS NOT NULL')
+  .all(entry.scope).some(plan => JSON.parse(plan.sources).some(source => source.type === entry.kind && source.id === entry.target));
 const validRef = ref => ref && typeof ref === 'object' && !Array.isArray(ref)
   && Object.keys(ref).every(key => ['type', 'id'].includes(key)) && ['event', 'execution'].includes(ref.type)
   && typeof ref.id === 'string' && /^[A-Za-z0-9_.:-]{1,160}$/u.test(ref.id);
@@ -105,20 +108,34 @@ export class MemoryV2EvolutionHost {
           // Include platform echo tombstones in the SAME durable append. A
           // snapshot from before ingestion has no row from which to recover the
           // platform ID, and a new raw-event UUID must not bypass the deletion.
-          const platforms = entries.filter(entry => entry.kind === 'event').flatMap(entry => {
-            const row = db.prepare('SELECT platform_id FROM raw_events WHERE event_id=? AND scope_id=?').get(entry.target, entry.scope);
-            return row ? [{ scope: entry.scope, kind: 'platform_event', target: digest([entry.scope, row.platform_id]) }] : [];
-          });
-          this.#journal.record([...platforms, ...entries]);
+          // A snapshot can predate this event yet contain older family revisions.
+          // Retain their IDs too; the event alone cannot discover that family in
+          // such a snapshot. Linked P1 deletions keep their own journal boundary.
+          const closures = entries.filter(entry => entry.kind === 'event' && !linkedP1Source(db, entry))
+            .map(entry => ({ scope:entry.scope, targets:deletionClosure(db, entry) }));
+          const platforms = [...entries, ...closures.flatMap(closure => closure.targets)]
+            .filter(entry => entry.kind === 'event').flatMap(entry => {
+              const row = db.prepare('SELECT scope_id,platform_id FROM raw_events WHERE event_id=? AND scope_id=?').get(entry.target, entry.scope);
+              return row ? [{ scope: row.scope_id, kind: 'platform_event', target: digest([row.scope_id, row.platform_id]) }] : [];
+            });
+          const derived = closures.flatMap(closure => closure.targets).filter(entry => entry.kind !== 'event');
+          const work = closures.flatMap(closure => workDeletionClosure(db, closure.scope,
+            closure.targets.map(entry => ({ type:entry.kind, id:entry.target })))
+            .filter(target => ['project', 'task', 'prospective'].includes(target.type))
+            .map(target => ({ scope:closure.scope, kind:target.type, target:target.id })));
+          this.#journal.record([...platforms, ...derived, ...work, ...entries]);
         },
           replayInto: (database, apply) => this.#journal.replayInto(database, (connection, entry) => {
-            if (entry.kind === 'platform_event') return replayDeletion(connection, entry);
+            if (['project', 'task', 'prospective'].includes(entry.kind)) {
+              replayWorkDeletion(connection, entry.scope, [{ type:entry.kind, id:entry.target }]);
+              return true;
+            }
+            if (!['event', 'execution'].includes(entry.kind)) return replayDeletion(connection, entry);
             if (apply(connection, entry) !== true) return false;
             // A linked P1 preview may not have reached its own journal append.
             // Keep its source/root frozen so the P1 walker can resume the entire
             // closure, including older non-P3 evidence and scheduler references.
-            const linked = db.prepare('SELECT sources FROM evo_host_forgets WHERE scope_id=? AND memory_id IS NOT NULL')
-              .all(entry.scope).some(plan => JSON.parse(plan.sources).some(source => source.type === entry.kind && source.id === entry.target));
+            const linked = linkedP1Source(db, entry);
             if (!linked) this.#eraseSource(entry);
             return true;
           }) } });
@@ -405,8 +422,16 @@ export class MemoryV2EvolutionHost {
     const actor = this.#authenticate(this.#token(ctx));
     for (const source of sources) {
       if (!this.#resolve({ actor, ref: source, purpose: 'deletion' })) throw memoryError('INVALID_SOURCE');
-      if (source.type === 'event' && this.#store.db.prepare('SELECT 1 FROM reminder_links WHERE source_id=? AND scope_id=?')
-        .get(source.id, ctx.scopeId)) throw memoryError('LINKED_TASK_REQUIRES_MEMORY_DELETE');
+      if (source.type !== 'event') continue;
+      const db = this.#store.db;
+      const targets = deletionClosure(db, { scope:ctx.scopeId, kind:'event', target:source.id });
+      // Task choice belongs to the ordinary memory/work deletion flow. Include
+      // tasks reached through an older revision or a project, not only direct
+      // reminder links. A project without tasks can be scrubbed with its source.
+      if (targets.some(target => target.kind === 'reminder'
+        || target.kind === 'event' && db.prepare('SELECT 1 FROM reminder_links WHERE source_id=? AND scope_id=?').get(target.target, ctx.scopeId))
+        || workDeletionClosure(db, ctx.scopeId, targets.map(target => ({ type:target.kind, id:target.target })))
+          .some(target => target.type === 'task')) throw memoryError('LINKED_TASK_REQUIRES_MEMORY_DELETE');
     }
     return this.#store.transaction(() => {
       const plan = this.#planSources(ctx, sources);

@@ -52,7 +52,7 @@ test('卸载默认保留 plugin-data；purgeData 才连数据与凭据一起删'
   assert.equal(fs.existsSync(secretFile), false);
 });
 
-test('purgeData 重试清空目录后的瞬时 ENOTEMPTY，仍删除数据与凭据', async (t) => {
+test('purgeData 恢复 rmSync 清空目录后抛出的 ENOTEMPTY，仍删除数据与凭据', async (t) => {
   const dir = tempDir(t);
   await install(dir);
   const dataDir = path.join(dir, 'plugin-data', 'demo');
@@ -61,25 +61,55 @@ test('purgeData 重试清空目录后的瞬时 ENOTEMPTY，仍删除数据与凭
   fs.writeFileSync(path.join(dataDir, 'state.json'), '{}');
   fs.mkdirSync(path.dirname(secretFile), { recursive: true });
   fs.writeFileSync(secretFile, '{}');
-  const rmdir = fs.rmdirSync;
+  const rm = fs.rmSync;
   let transientFailures = 0;
-  const mockedRmdir = t.mock.method(fs, 'rmdirSync', function (target, options) {
-    const filename = Buffer.isBuffer(target) ? target.toString() : target;
-    if (typeof filename === 'string' && path.resolve(filename) === dataDir && fs.existsSync(target)
-      && fs.readdirSync(target).length === 0 && transientFailures === 0) {
+  // 新版 Node 的 rmSync 直接走原生实现，不保证会调用 JS 的 rmdirSync。
+  // 在公开边界注入：先真实删除子项，再抛错，留下危险的“内容已删、根目录还在”状态。
+  const mockedRm = t.mock.method(fs, 'rmSync', function (target, options) {
+    if (path.resolve(target) === path.resolve(dataDir)) {
+      assert.ok(options.maxRetries > 0);
+      for (const entry of fs.readdirSync(target)) {
+        rm(path.join(target, entry), { recursive: true, force: true });
+      }
+      assert.deepEqual(fs.readdirSync(target), []);
+      assert.equal(fs.existsSync(secretFile), true);
       transientFailures++;
       throw Object.assign(new Error('Synthetic transient directory handle'), { code: 'ENOTEMPTY' });
     }
-    return rmdir.call(this, target, options);
+    return rm.call(this, target, options);
   });
   let result;
   try {
     result = uninstallPlugin({ id: 'demo', dataDir: dir, purgeData: true, now: () => 2000 });
-  } finally { mockedRmdir.mock.restore(); }
+  } finally { mockedRm.mock.restore(); }
   assert.equal(transientFailures, 1);
   assert.equal(result.dataPurged, true);
   assert.equal(fs.existsSync(dataDir), false);
   assert.equal(fs.existsSync(secretFile), false);
+});
+
+test('purgeData 的 ENOTEMPTY 恢复不递归删除仍存在的内容，也不谎报清空成功', async (t) => {
+  const dir = tempDir(t);
+  await install(dir);
+  const dataDir = path.join(dir, 'plugin-data', 'demo');
+  const stateFile = path.join(dataDir, 'state.json');
+  fs.writeFileSync(stateFile, '{"kept":true}');
+  const rm = fs.rmSync;
+  let failures = 0;
+  const mockedRm = t.mock.method(fs, 'rmSync', function (target, options) {
+    if (path.resolve(target) === path.resolve(dataDir)) {
+      failures++;
+      throw Object.assign(new Error('Synthetic nonempty directory'), { code: 'ENOTEMPTY' });
+    }
+    return rm.call(this, target, options);
+  });
+  let result;
+  try {
+    result = uninstallPlugin({ id: 'demo', dataDir: dir, purgeData: true, now: () => 2000 });
+  } finally { mockedRm.mock.restore(); }
+  assert.equal(failures, 1);
+  assert.equal(result.dataPurged, false);
+  assert.equal(fs.readFileSync(stateFile, 'utf8'), '{"kept":true}');
 });
 
 test('反复卸载只保留最近 1 份 .removed-* 残留', async (t) => {

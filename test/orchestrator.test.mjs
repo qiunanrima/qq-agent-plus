@@ -264,8 +264,50 @@ describe('Orchestrator', () => {
     assert.equal(detail.sent[0].text, 'MCP pong');
     const sends = detail.messages.filter(message => message.toolCall?.name === 'send_message');
     assert.equal(sends.filter(message => !message.toolCall.isError).length, 1);
-    assert.ok(sends.some(message => message.toolCall.isError), 'finish must block a later send');
+    // A confirmed finish may revoke/stop the CLI before its next request reaches
+    // the audited executor. Both paths must retain the confirmed send and finish;
+    // requiring an audited denial races the legitimate capability revocation.
+    assert.equal(detail.messages.filter(message => message.toolCall?.name === 'finish'
+      && !message.toolCall.isError).length, 1, 'host finish must be audited exactly once');
     assert.deepEqual(fs.readdirSync(workspace), [], 'run MCP config and token must be removed');
+  });
+
+  it('audits and blocks a send reaching the executor after successful finish', async t => {
+    // Hold the CLI polling guard so the fixture's fresh post-finish request
+    // reaches the audited executor before capability revocation can race it.
+    t.mock.timers.enable({ apis: ['setInterval'] });
+    const deliveries = [];
+    const { cfg, runner, append, sessions } = fixture(t, { sender: {
+      sendTextBatch: async (_chatKey, messages) => {
+        deliveries.push(...messages);
+        return { sent: messages.map(text => ({ text, messageId: 'before-finish' })), failed: [] };
+      }
+    } });
+    const workspace = fs.mkdtempSync(path.join(root, 'mcp-after-finish-'));
+    cfg.antigravityCli = { ...cfg.antigravityCli, enabled: true, transport: 'mcp', agent: 'qq-mcp',
+      workspace, executable: 'after-finish-test-agy', timeoutMs: 10000 };
+    const originalSpawn = childProcess.spawn;
+    let cliCalls = 0;
+    childProcess.spawn = (exe, args, options) => {
+      if (exe !== 'after-finish-test-agy') return originalSpawn(exe, args, options);
+      cliCalls++;
+      return originalSpawn(process.execPath,
+        [fileURLToPath(new URL('./fixtures/antigravity-mcp-cli.mjs', import.meta.url))], options);
+    };
+    syncBuiltinESMExports();
+    t.after(() => { childProcess.spawn = originalSpawn; syncBuiltinESMExports(); });
+    globalThis.fetch = async () => { throw new Error('Unexpected model/network request'); };
+    append(1, '@bot test finish boundary');
+    await runner.wake('group:1');
+    const detail = sessions.get(sessions.listSummaries(1)[0].id);
+    assert.equal(detail.error, null);
+    assert.equal(cliCalls, 1);
+    assert.deepEqual(deliveries, ['MCP pong']);
+    assert.deepEqual(detail.sent.map(message => message.text), ['MCP pong']);
+    const audited = detail.messages.filter(message => message.toolCall).map(message => message.toolCall);
+    assert.deepEqual(audited.map(call => [call.name, call.isError]),
+      [['send_message', false], ['finish', false], ['send_message', true]]);
+    assert.match(audited[2].result, /终止边界/);
   });
 
       it('角色核心常驻，聊天模型辅助提词并注入背景，仍可主动查全文，换卡不串资料', async (t) => {
@@ -2536,6 +2578,26 @@ it('换卡后 24 小时内，历史与交接口径会说明"旧口癖不作数"'
     assert.ok(kept.at > Date.now(), '重排到将来');
     setRuntimeConfig(cfg);
   });
+  for (const backend of ['codexCli', 'antigravityCli']) {
+    it(`自安排唤醒：仅配置 ${backend} 时正常派发，不因 API 模型为空反复顺延`, async t => {
+      const { runner, cfg } = fixture(t);
+      cfg.api.model = '';
+      cfg[backend] = { ...cfg[backend], enabled: true, workspace: root };
+      setRuntimeConfig(cfg);
+      const calls = [];
+      runner.wake = async (key, options) => { calls.push({ key, options }); };
+      runner.scheduledWakes.set('group:1', {
+        at: Date.now() - 1000, note: '按时查看', paced: false, kind: 'selfWake', timer: null
+      });
+      runner.fireDueScheduledWakes();
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(calls.length, 1);
+      assert.equal(calls[0].key, 'group:1');
+      assert.match(calls[0].options.wakeNote, /按时查看/);
+      assert.equal(runner.scheduledWakes.has('group:1'), false);
+    });
+  }
+
   it('每日预算 block：不跑模型、回固定文案、消息保留未读（改进方案 #8）', async (t) => {
     const sentTo = [];
     let traceAtSend = '';

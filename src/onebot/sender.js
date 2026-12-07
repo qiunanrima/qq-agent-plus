@@ -330,13 +330,16 @@ export class SendQueue {
       const groupInfo = typeof this.onebot.getGroupInfo === 'function'
         ? await this.onebot.getGroupInfo(groupId).catch(() => null)
         : null;
+      // 管理员/群主不受全员禁言影响，但成员自身的独立禁言仍然有效。
+      const exemptFromAllMute = selfInfo?.role === 'admin' || selfInfo?.role === 'owner';
+      const allShut = exemptFromAllMute ? 0 : groupInfo?.group_all_shut;
       const shut = Math.max(
         muteUntilMs(selfInfo?.shut_up_timestamp, nowSec),
-        muteUntilMs(groupInfo?.group_all_shut, nowSec)
+        muteUntilMs(allShut, nowSec)
       );
       if (shut > 0) { entry.muted = true; entry.untilTs = shut; }
       // 全员禁言以标志位形态返回时没有解禁时间：同样要拦，但文案说"解除时间未知"
-      else if (muteMark(groupInfo?.group_all_shut, nowSec) === 'flag') { entry.muted = true; entry.untilTs = 0; }
+      else if (muteMark(allShut, nowSec) === 'flag') { entry.muted = true; entry.untilTs = 0; }
     } catch { /* 查询失败不能阻塞正常发送 */ }
     this.#muteCache.set(chatKey, entry);
     if (entry.muted) throw mutedError(entry.untilTs);
@@ -411,9 +414,13 @@ export class SendQueue {
     try {
       let data = null;
       for (let attempt = 1; ; attempt += 1) {
+        // beginSend 与重试等待之后，权限/运行模式/取消状态都可能已变。
+        // 预检拒绝发生在传输之前，确定未送达，也不能按网络错误自动重试。
         try {
-          try { options.beforeSend?.(); }
-          catch (error) { error.outcome = 'failed'; throw error; }
+          assertCanSend(chatKey, options.signal, { gameScoped: options.gameScoped === true });
+          options.beforeSend?.();
+        } catch (error) { error.outcome = 'failed'; throw error; }
+        try {
           options.onTransportStart?.();
           data = await send();
           break;
@@ -423,7 +430,7 @@ export class SendQueue {
           // 超时、连接被重置、socket hang up、协议端 5xx 都可能发生在"对方已经收下并发出去了"之后——
           // 重发会让群里出现两条一样的消息，而 outbox 只记一条，人工核对也看不到重复。
           const { definite, uncertain } = classifyTransportFailure(error);
-          if (attempt >= 2 || !definite || uncertain || options.signal?.aborted) throw error;
+          if (attempt >= 2 || error?.outcome === 'unknown' || !definite || uncertain || options.signal?.aborted) throw error;
           log.info(`[sender] 发送失败（可确认未送达），1.5 秒后重试一次（${options.privateContext ? 'PRIVATE_DELIVERY_ERROR' : message.slice(0, 80)}）`);
           // 等待要可中止；中止后必须抛**第一次的 definite 错误**，不能抛 AbortError ——
           // 后者会被归类为 unknown，把一个可安全重试的"确定未送达"变成人工核对阻塞。

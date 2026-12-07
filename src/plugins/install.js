@@ -546,10 +546,17 @@ export function uninstallPlugin({ id, dataDir, purgeData = false, now = () => Da
   }
   let dataPurged = false;
   if (purgeData) {
+    const pluginData = path.join(dataDir, 'plugin-data', name);
     try {
-      fs.rmSync(path.join(dataDir, 'plugin-data', name), { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+      fs.rmSync(pluginData, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
       dataPurged = true;
-    } catch { /* 有句柄占用时留给巡检 */ }
+    } catch (error) {
+      // rmSync 可能已清空内容，却在移除根目录时耗尽 ENOTEMPTY 重试。
+      // 只补删空根目录；仍有内容或仍被占用时保留失败状态，留给巡检。
+      if (error?.code === 'ENOTEMPTY') {
+        try { fs.rmdirSync(pluginData); dataPurged = true; } catch { /* 留给巡检 */ }
+      }
+    }
     try { fs.rmSync(path.join(dataDir, 'plugin-secrets', `${name}.json`), { force: true }); } catch { /* 忽略 */ }
   }
   pruneRemovedDirs(dataDir, name, 1);

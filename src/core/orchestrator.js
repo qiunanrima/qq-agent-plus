@@ -1535,11 +1535,12 @@ export class Orchestrator {
       }
     } catch (error) {
       const cancelled = isIntentionalCancellation(error, controller.signal) && !this.store.hasUncertainEffects(session.leaseId);
-      session.error = cancelled ? null : session.privateContext ? 'PRIVATE_CONTEXT_ERROR' : String(error?.message ?? error);
+      const privateError = 'PRIVATE_CONTEXT_ERROR';
+      session.error = cancelled ? null : session.privateContext ? privateError : String(error?.message ?? error);
       if (cancelled) session.finishReason ||= '暂停或停止导致本轮取消';
       const timeClosed = error?.code === 'TIME_CONTROL_INACTIVE' || !isTimeActive(chatKey);
       if (!cancelled && !/Delivery uncertain; batch held/.test(session.error)) {
-        this.getIncidentPilot()?.capture(session.privateContext ? new Error('PRIVATE_CONTEXT_ERROR') : error, {
+        this.getIncidentPilot()?.capture(session.privateContext ? new Error(privateError) : error, {
           source: 'orchestrator',
           category: 'session',
           severity: timeClosed ? 'info' : 'error',
@@ -1949,7 +1950,6 @@ export class Orchestrator {
     const identityPilot = this.getIdentityPilot();
     const identityAvailable = identityPilotEnabled(cfg) && identityPilot?.active === true;
     let memoryTurn = null;
-    const memoryToolsAvailable = !cfg.codexCli?.enabled && !cfg.antigravityCli?.enabled && !cfg.modelFallback?.enabled;
     if (this.memoryV2?.sync() && !channel) {
       const lastActor = (triggerEntries || []).filter(entry => !entry.self && entry.senderId).at(-1);
       const actorId = kind === 'private' ? String(chatId) : lastActor ? String(lastActor.senderId) : null;
@@ -1962,7 +1962,7 @@ export class Orchestrator {
         }
       });
     }
-    const topicContext = memoryTurn ? this.memoryV2.prepareTopicTurn(memoryTurn, triggerEntries)
+    const topicContext = memoryTurn ? await this.memoryV2.prepareTopicTurnAsync(memoryTurn, triggerEntries, { signal })
       : this.memoryV2?.sync() && !channel ? { triggerEntries: [], store: { recent: () => [] } } : null;
     if (topicContext) {
       triggerEntries = topicContext.triggerEntries;
@@ -2056,7 +2056,8 @@ export class Orchestrator {
     // 授权由注册表自己收口（总开关 / enabledIds / 进程状态 / manifest 声明，默认拒）——
     // 内置工具的默认是"放行"（platformToolAllowed 对未登记工具返回 true），插件绝不能沿用那个默认。
     const pluginToolDefs = this.getPlugins?.()?.toolDefsFor?.({ chatKey }) ?? [];
-    if (memoryTurn && memoryToolsAvailable) toolDefs.push(...this.memoryV2.toolDefs(memoryTurn));
+    const memoryToolDefs = memoryTurn ? this.memoryV2.toolDefs(memoryTurn) : [];
+    toolDefs.push(...memoryToolDefs);
     const mcpToolDefs = this.getMcp?.()?.toolDefsFor?.() ?? [];
     const builtinToolDefs = toolDefs;   // 前缀哈希用它（见下），插件/MCP 工具只按名字参与
     const personaBackground = new PersonaBackground({ dataDir: DATA_DIR });
@@ -2093,7 +2094,18 @@ export class Orchestrator {
     toolDefs.push(...containerTools(getConfig, {
       chatKey, proactive: proactive || manual, external: Boolean(channel),
       senders: (triggerEntries || []).map(entry => entry.senderId),
-      attachments: (triggerEntries || []).flatMap(entry => (entry.media || []).filter(item => item.kind === 'file')).slice(0, 20),
+      triggerEntries,
+      recentEntries: () => this.store.recent(chatKey, { limit: 50, scope: 'chat', since: Date.now() - 30 * 60 * 1000 }),
+      attachmentAllowed: entry => {
+        memoryTurn?.guard();
+        const policyStore = memoryTurn ? this.memoryV2.store : this.memoryV2?.inspect?.();
+        if (!policyStore) return true;
+        const context = memoryTurn?.ctx || policyStore.context({ botId: String(this.onebot.selfId || ''), kind,
+          peerId: String(chatId), actorId: String(entry.senderId) });
+        return !policyStore.isDeletedEvent(context, String(entry.mid))
+          && policyStore.canStore(context, String(entry.text || '') + '\n'
+            + (entry.media || []).filter(item => item.kind === 'file').map(item => item.file || '').join('\n'));
+      },
       directed: (triggerEntries || []).some(entry => mentionsOrPokesBot(entry, this.onebot.selfId))
     }));
     toolDefs.push(...antigravityQuotaTools(getConfig), ...pluginToolDefs, ...mcpToolDefs);
@@ -2882,7 +2894,7 @@ export class Orchestrator {
     if (this.aborted || this.paused) return true;
     if (this.runningChats.has(chatKey)) return true;
     if (!this.#chatRuntimeDecision(chatKey).allowed) return true;
-    if (!String(cfg.api?.model || '').trim()) return true;
+    if (!cfg.codexCli?.enabled && !cfg.antigravityCli?.enabled && !String(cfg.api?.model || '').trim()) return true;
     return this.runningChats.size >= Math.max(1, Number(cfg.maxConcurrentRuns) || 2);
   }
 

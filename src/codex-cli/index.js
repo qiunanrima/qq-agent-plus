@@ -8,10 +8,12 @@ import { verifyCodexWorkspace, codexEnvironment } from './environment.js';
 import { closeCodexModelQueries } from './models.js';
 import { createCodexPermissionPolicy } from './permissions.js';
 import { createCodexQueue } from './queue.js';
+import { createLogger } from '../core/logger.js';
 export { verifyCodexWorkspace } from './environment.js';
 
 const running = new Map();
 const queue = createCodexQueue();
+const log = createLogger('codex-cli');
 export function codexStatus() { return { ...queue.status(), driver: 'acp' }; }
 export async function closeCodexProcesses() { queue.cancelWaiting(); await Promise.all([closeCodexModelQueries(), ...[...running.values()].map(run => run.stop())]); }
 
@@ -89,6 +91,7 @@ export async function codexCompletion({ config, messages, tools = [], toolChoice
     const result = await peer.call('session/prompt', { sessionId, prompt: [{ type: 'text', text: prompt }] });
     scoped.throwIfAborted();
     if (mcpRun.isFinished?.()) hostFinished = true;
+    if (!hostFinished && mcpRun.hasUnhandledFailure?.()) throw new Error('Codex host run has an unhandled tool failure');
     if (toolChoice === 'required' && !bridge.ledger().length) throw new Error('Codex omitted required host tool');
     if (result.stopReason !== 'end_turn') throw new Error('Codex ACP turn did not complete');
     if (/Agent execution terminated due to error|Model produced invalid output/.test(response)) throw new Error('Codex execution failed');
@@ -100,15 +103,21 @@ export async function codexCompletion({ config, messages, tools = [], toolChoice
     failure.code = 'CODEX_NO_RETRY';
     throw failure;
   } finally {
-    clearTimeout(timer); clearInterval(guard); controller.abort(); bridge?.close(); await peer?.close();
-    if (workspace) {
-      const target = path.resolve(workspace);
-      if (path.dirname(target) !== path.resolve(cfg.workspace) || !path.basename(target).startsWith('codex-run-')) throw new Error('Invalid Codex cleanup target');
-      try { await fs.rm(target, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }); }
-      finally { running.delete(mcpRun.chatKey); release(); }
-    }
-    running.delete(mcpRun.chatKey);
-    release();
+    try {
+      clearTimeout(timer); clearInterval(guard); controller.abort(); bridge?.close(); await peer?.close();
+      if (workspace) {
+        try {
+          const target = path.resolve(workspace);
+          if (path.dirname(target) !== path.resolve(cfg.workspace) || !path.basename(target).startsWith('codex-run-')) throw new Error('Invalid Codex cleanup target');
+          await fs.rm(target, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+        } catch (error) {
+          // Paths and filesystem diagnostics may contain private data. Cleanup
+          // cannot turn a confirmed delivery into a retryable business failure.
+          const code = /^[A-Z0-9_]{1,40}$/.test(error?.code) ? error.code : 'CLEANUP_FAILED';
+          log.warn(`[codex-cli] Workspace cleanup failed (${code}); capability revoked`);
+        }
+      }
+    } finally { running.delete(mcpRun.chatKey); release(); }
   }
   function completed() { return { message: { role: 'assistant', content: response }, finishReason: 'stop', toolsExecutedViaMcp: true,
     model: cfg.model || 'codex-default', originBaseUrl: 'codex-cli://local', usage: undefined,

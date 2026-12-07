@@ -27,6 +27,15 @@ const AUTO_PROBE_TTL_MS = 24 * 3600 * 1000;   // 同一个渠道 24h 内只自�
 let feeds = {};
 /** { [vendor]: 上次自动探测时间 } —— 探测失败也要记，避免每次重启都去敲站点 */
 let autoProbeAt = {};
+// 删除、配置切换、后发请求都使先前请求失效；URL 相同也不能跨删除复用结果。
+const generations = new Map();
+let configuredTargets = new Map();
+
+function nextGeneration(vendor) {
+  const next = (generations.get(vendor) || 0) + 1;
+  generations.set(vendor, next);
+  return next;
+}
 
 function writeFile() {
   try {
@@ -83,6 +92,13 @@ function injectAll() {
 
 /** 启动时调用：先吃磁盘缓存（同步注入），再按需后台刷新。 */
 export function initChannelPrices(feedsConfig = []) {
+  const nextTargets = new Map((Array.isArray(feedsConfig) ? feedsConfig : [])
+    .map((f) => [String(f?.vendor || '').trim(), String(f?.url || '').trim()])
+    .filter(([vendor]) => vendor));
+  for (const vendor of new Set([...generations.keys(), ...configuredTargets.keys(), ...nextTargets.keys()])) {
+    if (!nextTargets.has(vendor) || nextTargets.get(vendor) !== configuredTargets.get(vendor)) nextGeneration(vendor);
+  }
+  configuredTargets = nextTargets;
   // 1) 读缓存（配置里已经删掉的渠道不再注入，已经注入过的还要撤销 —— 见 injectAll）
   const wanted = new Set((Array.isArray(feedsConfig) ? feedsConfig : [])
     .map((f) => String(f?.vendor || '').trim())
@@ -125,24 +141,27 @@ export function initChannelPrices(feedsConfig = []) {
   }
 }
 
-/** 配置里现在有没有这个渠道。 */
+/** 配置里的目标地址；null 表示未登记（直接拉取未登记渠道仍然允许）。 */
+function configuredTarget(vendor, config = getConfig()) {
+  const item = (config.api?.channelPriceFeeds || [])
+    .find((f) => String(f?.vendor || '').trim() === vendor);
+  return item ? String(item.url || '').trim() : null;
+}
+
 function isConfiguredVendor(vendor) {
-  return (getConfig().api?.channelPriceFeeds || [])
-    .some((f) => String(f?.vendor || '').trim() === vendor);
+  return configuredTarget(vendor) !== null;
 }
 
 /**
  * 结果还要不要：单次 fetch 最长 15 秒（探测更久），这期间用户完全可能把渠道删掉，
  * 一个刚好晚到的响应不能把删掉的表复活（2026-09-21 审查发现）。
  *   - 被明确撤销过（控制台删除）→ 丢弃；
- *   - 开始时在配置里、现在不在了（手工改 config 删掉）→ 丢弃；
- *   - 其余的照旧收下：首次登记（控制台"添加并拉取"是先写配置再拉，但模块本身
- *     也允许直接拉一个还没登记过的渠道）不该被误伤。
+ * 请求代次和配置目标必须同时匹配；删除后重新登记相同 URL 也属于新代次。
  */
-function shouldKeepVendor(vendor, wasConfigured) {
+function shouldKeepVendor(vendor, requestGeneration, targetAtStart) {
+  if (generations.get(vendor) !== requestGeneration) return false;
   if (revoked.has(vendor)) return false;
-  if (wasConfigured && !isConfiguredVendor(vendor)) return false;
-  return true;
+  return configuredTarget(vendor) === targetAtStart;
 }
 
 /** 拉一个渠道的价目并落盘/注入（内部吞异常）。 */
@@ -160,7 +179,9 @@ export async function refreshChannelFeed(vendor, url, options = {}) {
     revoked.delete(v);                 // 配置里又有它了 → 解禁
     if (removedAt[v]) delete removedAt[v];
   }
-  const wasConfigured = configured;
+  const targetAtStart = configuredTarget(v);
+  const requestGeneration = nextGeneration(v);
+  const isCurrent = () => shouldKeepVendor(v, requestGeneration, targetAtStart);
   // 生产路径走 safe-fetch（SSRF 防线）；fetchImpl 只给测试注入本地假实现。
   const fetchImpl = options.fetchImpl || null;
   const timeoutMs = Number(options.timeoutMs) || FETCH_TIMEOUT_MS;
@@ -179,6 +200,7 @@ export async function refreshChannelFeed(vendor, url, options = {}) {
         headers: { accept: 'application/json' },
         signal: AbortSignal.timeout(timeoutMs)
       });
+      if (!isCurrent()) return channelPriceStatus();
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       // 有界读（2MB）：价目文件不该无上限；超限与非法 JSON 分开报，别把"太大"说成"不合法"（2026-10-09 审查）
       try {
@@ -187,16 +209,19 @@ export async function refreshChannelFeed(vendor, url, options = {}) {
         throw new Error(error?.code === 'BODY_TOO_LARGE' ? '价目文件过大（超过 2MB）' : '返回的不是合法 JSON');
       }
     }
+    if (!isCurrent()) return channelPriceStatus();
     const norm = normalizePriceFeed(payload);
     if (!norm || !Object.keys(norm.prices).length) throw new Error('没有可用的价格条目（需要 in/out 价目或倍率表）');
     loaded = { prices: norm.prices, url: target, dropped: norm.dropped || 0 };
   } catch (err) {
+    if (!isCurrent()) return channelPriceStatus();
     error = String(err?.cause?.message ?? err?.message ?? err);
     // ② 直接拉失败就按"渠道探测"再试一次：中转站的价目常挂在 <base>/api/pricing，
     //    而且是 one-api 的倍率表（要按汇率/分组换算），直接拉 Base URL 只会拿到
     //    404 或 HTML。探测成功后记下真正命中的地址，下次少走一遍。
     try {
-      const probe = await probeChannelPrices({ url: target, timeoutMs, fetchImpl: options.fetchImpl, allowPrivate });
+      const probe = await (options.probeImpl || probeChannelPrices)({ url: target, timeoutMs, fetchImpl: options.fetchImpl, allowPrivate });
+      if (!isCurrent()) return channelPriceStatus();
       if (probe.ok && Object.keys(probe.prices || {}).length) {
         loaded = {
           prices: probe.prices,
@@ -208,13 +233,13 @@ export async function refreshChannelFeed(vendor, url, options = {}) {
         error = probe.error;
       }
     } catch (err2) {
+      if (!isCurrent()) return channelPriceStatus();
       error = String(err2?.message ?? err2);
     }
   }
 
+  if (!isCurrent()) return channelPriceStatus();
   if (loaded) {
-    // 拉的过程中被删掉了：丢弃结果（见 shouldKeepVendor）
-    if (!shouldKeepVendor(v, wasConfigured)) return channelPriceStatus();
     feeds[v] = {
       url: loaded.url,
       ok: true,
@@ -226,7 +251,6 @@ export async function refreshChannelFeed(vendor, url, options = {}) {
     };
     injectOne(v, loaded.prices);
   } else {
-    if (!shouldKeepVendor(v, wasConfigured)) return channelPriceStatus();   // 拉的过程中被删掉了
     const previous = feeds[v] || {};
     feeds[v] = {
       url: target,
@@ -252,6 +276,7 @@ function applyFeed(vendor, url) {
 export function removeChannelFeed(vendor) {
   const v = String(vendor || '').trim();
   if (!v) return channelPriceStatus();
+  nextGeneration(v);
   revoked.add(v);
   removedAt[v] = Date.now();
   delete feeds[v];
@@ -302,18 +327,24 @@ export async function maybeAutoProbeChannel({ baseUrl, vendor, feedsConfig = [],
     if (!url || !channel || !/^https?:\/\//i.test(url)) return { probed: false, reason: 'no-target' };
     const configured = (Array.isArray(feedsConfig) ? feedsConfig : [])
       .some((f) => String(f?.vendor || '').trim() === channel);
-    if (configured) return { probed: false, reason: 'configured' };
+    const readConfig = options.getConfig || getConfig;
+    if (configured || configuredTarget(channel, readConfig()) !== null) return { probed: false, reason: 'configured' };
     if (removedAt[channel]) return { probed: false, reason: 'removed' };   // 用户删过：别再自动探回来
     const last = Number(autoProbeAt[channel] || 0);
     if (last && Date.now() - last < AUTO_PROBE_TTL_MS) return { probed: false, reason: 'recent' };
 
+    const requestGeneration = nextGeneration(channel);
+    const isCurrent = () => generations.get(channel) === requestGeneration
+      && !revoked.has(channel) && !removedAt[channel]
+      && configuredTarget(channel, readConfig()) === null;
     autoProbeAt[channel] = Date.now();
     writeFile();
-    const probe = await probeChannelPrices({
+    const probe = await (options.probeImpl || probeChannelPrices)({
       url,
       timeoutMs: Number(options.timeoutMs) || 12000,
       fetchImpl: options.fetchImpl
     });
+    if (!isCurrent()) return { probed: true, ok: false, reason: 'superseded' };
     if (!probe.ok || !Object.keys(probe.prices || {}).length) {
       return { probed: true, ok: false, error: probe.error || '没有识别到价目' };
     }
@@ -323,13 +354,16 @@ export async function maybeAutoProbeChannel({ baseUrl, vendor, feedsConfig = [],
     //    且因为"该渠道已配置"再也不会自动重探，价格会永久冻结在首次探测的结果上。
     const priceUrl = String(probe.sourceUrl || url).trim();
     try {
-      const current = options.getConfig ? options.getConfig() : null;
+      const current = readConfig();
       const feeds = Array.isArray(current?.api?.channelPriceFeeds) ? current.api.channelPriceFeeds : [];
       if (!feeds.some((f) => String(f?.vendor || '').trim() === channel)) {
         const write = options.updateConfig || updateConfig;
         write({ api: { ...(current?.api || {}), channelPriceFeeds: [...feeds, { vendor: channel, url: priceUrl, auto: true }] } });
       }
     } catch { /* 写不进 config 也要把表用起来 */ }
+    if (generations.get(channel) !== requestGeneration || revoked.has(channel) || removedAt[channel]) {
+      return { probed: true, ok: false, reason: 'superseded' };
+    }
     feeds[channel] = {
       url: priceUrl,
       ok: true,

@@ -10,7 +10,7 @@ import {
   asrCredentialResolve, asrCredentialSlotOf, asrCredentialSlot, asrEndpointHost,
   ASR_PROVIDERS
 } from '../../core/config.js';
-import { ttsServiceById, ttsServiceOfBaseUrl, ttsServiceOf } from '../../llm/tts-presets.js';
+import { ttsServiceById, ttsServiceOfBaseUrl, ttsServiceOf, ttsEndpointHost, ttsCustomKeyHost } from '../../llm/tts-presets.js';
 import { initPriceFeed } from '../../pricing/price-feed.js';
 import { initChannelPrices } from '../../pricing/channel-prices.js';
 import { sanitizeConfigSecrets } from '../../core/secret-keys.js';
@@ -210,9 +210,18 @@ export function registerConfigRoutes(router, deps = {}) {
       // 而 ttsKeyFor 会照新归属把它发出去（与 asr/imageGen 同一条防线，这里原先漏了）
       delete ttsBody.apiKeyService;
       delete ttsBody.hasApiKeyService;
+      // 主机归属只信服务端旧快照；必须在地址合并之前迁移，__replace__ 也不能绕过。
+      delete ttsBody.customKeyHost;
+      delete ttsBody.apiKeyHost;
+      delete ttsBody.hasApiKeyHost;
+      ttsBody.customKeyHost = ttsCustomKeyHost(cfgNow.tts);
+      ttsBody.apiKeyHost = ttsCustomKeyHost(cfgNow.tts, 'apiKeyHost');
       // 前端只送"这一家新填的 Key"（apiKeyInput）与当前服务：合并进 keys 映射，
       // 绝不接受整份 keys 覆盖（那会把别家的 Key 冲掉）。空/掩码 = 保持不变。
-      const keyInput = String(ttsBody.apiKeyInput ?? '').trim();
+      const submittedKey = String(ttsBody.apiKey ?? '').trim();
+      const input = String(ttsBody.apiKeyInput ?? '').trim();
+      const keyInput = input && input !== '******' ? input
+        : (submittedKey && submittedKey !== '******' ? submittedKey : '');
       delete ttsBody.apiKeyInput;
       delete ttsBody.keys;
       // voices 映射由服务端维护：客户端只送当前 voice，不能整份覆盖别家的记忆。
@@ -229,7 +238,9 @@ export function registerConfigRoutes(router, deps = {}) {
         : String(cfgNow.tts?.baseUrl || '').trim();
       const svc = ttsServiceOfBaseUrl(baseForLookup);
       // UI 选中的预设优先于地址反查：自定义网关可能填了和某家预设相同的地址。
-      const targetId = uiService || svc?.id || String(ttsBody.provider || cfgNow.tts?.provider || 'openai');
+      const targetId = uiService || svc?.id || ttsServiceOf({
+        provider: ttsBody.provider || cfgNow.tts?.provider || 'openai', baseUrl: baseForLookup
+      }).id;
       // 每家上次用的音色：客户端切预设时只送当前这一家的 voice，服务端按 targetId 记住；
       // 切回来时 UI 从 voices[这家] 恢复，不会把上一家的音色（如 MiMo 的 Chloe）发给豆包。
       const nextTtsVoices = { ...(cfgNow.tts?.voices || {}) };
@@ -246,7 +257,6 @@ export function registerConfigRoutes(router, deps = {}) {
         const svc = ttsServiceOfBaseUrl(ttsBody.baseUrl);
         if (svc?.provider) ttsBody.provider = svc.provider;
       }
-      const submittedKey = String(ttsBody.apiKey ?? '').trim();
       if (!submittedKey || submittedKey === '******') delete ttsBody.apiKey;
       // ── 单槽 Key 的归属（2026-10-03）── 必须放在上面那句之后：它把 apiKeyInput 清掉、
       //    再判"这次有没有真提交"；而"空/掩码 = 保持原值"那句会把我下面置的空串 delete 掉。
@@ -271,11 +281,14 @@ export function registerConfigRoutes(router, deps = {}) {
         // 写入时"单槽装新值 + 钉指新归属"的口径反着来（2026-10-04 复审 P1）。
         ttsBody.apiKey = keyInput;
         ttsBody.apiKeyService = targetId;
+        ttsBody.apiKeyHost = targetId === 'custom' ? ttsEndpointHost(baseForLookup) : '';
+        if (targetId === 'custom') ttsBody.customKeyHost = ttsEndpointHost(baseForLookup);
       } else if (prevTtsKey && ownerNow !== targetId) {
         // 切到**没存过 Key** 的服务且没填 → 不沿用上一家的单槽 Key（与 asr/imageGen 同一口径）。
         // ⚠️ 置空串才是"清空"：delete 只是"这次不提交"（空/掩码 = 保持原值）。
         ttsBody.apiKey = '';
         ttsBody.apiKeyService = '';
+        ttsBody.apiKeyHost = '';
       }
     }
     // imageGen 的 Key：与 tts 同款语义（留空/掩码 = 保持原值）。前端已按此过滤，

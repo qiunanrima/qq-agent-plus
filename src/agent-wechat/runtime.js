@@ -22,6 +22,8 @@ export class AgentWechatChannel {
     this.mediaJobs = new Map();
     this.nameCache = new Map();
     this.unregister = null;
+    this.lifecycle = Promise.resolve();
+    this.generation = 0;
   }
   attach() { this.unregister ||= registerChannel('wechat', this); }
   config() { return normalizeWechatConfig(this.getConfig().agentWechat); }
@@ -135,21 +137,33 @@ export class AgentWechatChannel {
     return { enabled: c.enabled, graduated: c.graduated, running: !!this.controller, online: this.online, error: this.error,
       config: c, peers: [...c.allow, ...c.groups].map(wxid => ({ wxid, qq: c.bindings[wxid] || '', chatKey: wechatChatKey(c.accountId, wxid) })) };
   }
-  async sync() {
-    await this.stop();
-    if (!this.config().enabled) return;
-    this.attach();
-    const controller = this.controller = new AbortController();
-    this.task = this.loop(controller.signal).catch(() => { this.error = '微信接入已停止，请检查本地服务与渠道设置'; })
-      .finally(() => { this.online = false; if (this.controller === controller) this.controller = null; });
+  sync() { return this.queueLifecycle(true); }
+  stop() { return this.queueLifecycle(false); }
+  queueLifecycle(start) {
+    const generation = ++this.generation;
+    const task = this.lifecycle.then(async () => {
+      // Use the unqueued stop internally: awaiting public stop here would await ourselves.
+      await this.stopCurrent();
+      if (!start || generation !== this.generation || !this.config().enabled) return;
+      this.attach();
+      const controller = this.controller = new AbortController();
+      this.task = this.loop(controller.signal).catch(() => {
+        if (!controller.signal.aborted) this.error = '微信接入已停止，请检查本地服务与渠道设置';
+      }).finally(() => {
+        if (this.controller === controller) { this.online = false; this.controller = null; }
+      });
+    });
+    // Return failures to the caller, while allowing a later configuration to recover.
+    this.lifecycle = task.catch(() => {});
+    return task;
   }
-  async stop() {
+  async stopCurrent() {
     this.controller?.abort();
     // Do not touch QQ timers, controllers, pool or queue.
     for (const key of this.orchestrator.controllers?.keys?.() || []) {
       if (isWechatChat(key)) this.orchestrator.controllers.get(key)?.abort(Object.assign(new Error('微信设置改变'), { code: 'RUN_CANCELLED' }));
     }
-    await this.task; this.controller = null; this.online = false;
+    await this.task; this.task = null; this.controller = null; this.online = false;
     this.unregister?.(); this.unregister = null;
   }
   async dispose() { await this.stop(); }

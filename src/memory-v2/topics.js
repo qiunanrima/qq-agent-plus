@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { memoryError, normalizeText } from './store.js';
+import { isInstallationContinuation, isOperationalContinuation } from './operation-context.js';
 
 // Topic state contains IDs and small routing hints, never copied source bodies.
 // These additive tables belong to this module; the shared store owns events,
@@ -33,6 +34,9 @@ const recoveredStores = new WeakSet();
 const pause = /^(?:先不聊(?:这个|这件事)?|暂停(?:这个话题)?|算了忘了吧)[。！!]?$/u;
 const resume = /(?:继续|回到|接着|再聊)/u;
 const filler = /^(?:[哈呵嘿啊]{4,}|[.。…]{4,})$/u;
+// These utterances depend on the current exchange rather than introducing a
+// subject. Check them before weak lexical matches can revive an unrelated slot.
+const continuation = /^(?:嗯+[，,\s]*)?(?:嗯+|好(?:的|吧)?|对|是的|不是|然后呢|为什么|真的吗|继续|[这那](?:个|些)|(?:你)?(?:打开|解压|看看?|看到|看不到)(?:了)?(?:吗)?)(?:[啊呀嘛吧啦呢哦]|[。！!？?])*$/u;
 const ignored = new Set(['还是', '明天', '今天', '现在', '这个', '那个', '有点', '真的', '一下', '什么', '怎么', '看看', '可以', '我们', '你们', '的事']);
 function cues(value) {
   const text = normalizeText(value).replace(/(?:还是|我|你|先|再|刚才|明天|今天|现在|这个|那个)/gu, ' ');
@@ -48,8 +52,22 @@ const eventEntry = (event, ctx) => ({ id: event.event_id, mid: event.platform_id
   senderName: event.kind === 'assistant' ? '我' : event.actor_id,
   self: event.kind === 'assistant', text: event.content, reply: null, media: [] });
 
+function triggerLocators(entry) {
+  // Only live triggers whose scoped source and actor were verified may carry
+  // transport locators. Never restore quote/forward text or media descriptions.
+  const media = (Array.isArray(entry.media) ? entry.media : []).slice(0, 20).flatMap(item => {
+    if (!item || !['file', 'image', 'audio', 'video', 'face'].includes(item.kind)) return [];
+    return [Object.fromEntries(['kind', 'file', 'fileSegId', 'url', 'faceId']
+      .filter(key => typeof item[key] === 'string').map(key => [key, item[key]]))];
+  });
+  const replyId = entry.reply?.messageId;
+  return { media, reply: typeof replyId === 'string' || typeof replyId === 'number'
+    ? { messageId: String(replyId) } : null };
+}
+
 export class TopicRouter {
   #routes = new WeakSet();
+  #replyInputs = new WeakMap();
   #tasks = new WeakSet();
   constructor(store, { now = store.now, privateSlots = 3, groupSlots = 6, recentLimit = 12,
     batchSize = 12, tokenBudget = 1200, blockSize = 4 } = {}) {
@@ -104,6 +122,7 @@ export class TopicRouter {
       reason, candidates: Object.freeze(candidates.map(candidate => Object.freeze({ slotId: candidate.slot_id, label: candidate.label }))),
       scopeId: ctx.scopeId, actorId: ctx.actorId, ticket: this.store.ticket(ctx) });
     this.#routes.add(result);
+    this.#replyInputs.set(result, new Set(source ? [source.event_id] : []));
     return result;
   }
   #check(ctx, route) {
@@ -233,7 +252,16 @@ export class TopicRouter {
         this.db.prepare('INSERT INTO topic_event_routes VALUES (?,NULL)').run(source.event_id);
         return this.#result(ctx, null, source, 'noise');
       }
-      if (!selected) {
+      if (!selected && current?.kind === 'chat' && current.status === 'active' && !current.explicit_pause
+        && this.now() - current.last_active_at < 300000
+        && (source.content.length <= 32 && continuation.test(source.content)
+          || isOperationalContinuation(source.content, this.#sources(ctx, current.slot_id, { ids: parseIds(current.recent_ids) })
+            .filter(event => event.kind === 'user').map(event => eventEntry(event, ctx)), ctx.actorId))) {
+        selected = current; reason = 'continuation';
+      }
+      // A package-install continuation may follow the current operation, but
+      // matching an old command word must not revive a suspended task by itself.
+      if (!selected && !isInstallationContinuation(source.content)) {
         const incoming = cues(source.content);
         const matches = slots.filter(slot => slot.kind !== 'task' && slot.status !== 'closing' && (!slot.explicit_pause || resume.test(source.content)))
           .map(slot => {
@@ -248,10 +276,6 @@ export class TopicRouter {
           return this.#result(ctx, null, source, 'ambiguous', matches.slice(0, 2).map(match => match.slot));
         }
         if (matches.length) { selected = matches[0].slot; reason = 'cue'; }
-        else if (current?.kind === 'chat' && !current.explicit_pause && this.now() - current.last_active_at < 300000
-          && /^(?:嗯|好|对|是的|然后呢|为什么|真的吗|继续)[。！!？?]?$/u.test(source.content)) {
-          selected = current; reason = 'continuation';
-        }
       }
       if (!selected) {
         selected = this.#create(ctx, source);
@@ -268,7 +292,7 @@ export class TopicRouter {
     });
   }
 
-  context(ctx, route, { tokenBudget = this.tokenBudget } = {}) {
+  #context(ctx, route, { tokenBudget = this.tokenBudget } = {}) {
     this.#check(ctx, route);
     if (!route.slotId || route.slotId !== this.#focus(ctx)) return [];
     const slot = this.#slots(ctx).find(slot => slot.slot_id === route.slotId && slot.status === 'active' && !slot.explicit_pause);
@@ -282,24 +306,34 @@ export class TopicRouter {
     }
     return events.map(event => eventEntry(event, ctx));
   }
+  #rememberInputs(route, entries) {
+    const inputs = this.#replyInputs.get(route);
+    for (const entry of entries) inputs.add(entry.id);
+    return entries;
+  }
+  context(ctx, route, options = {}) {
+    return this.#rememberInputs(route, this.#context(ctx, route, options));
+  }
   promptContext(ctx, route, entries = []) {
     this.#check(ctx, route);
-    const history = this.context(ctx, route);
+    const history = this.#context(ctx, route);
     const latest = this.db.prepare('SELECT * FROM raw_events WHERE event_id=? AND scope_id=? AND actor_id=?')
       .get(route.sourceId, ctx.scopeId, ctx.actorId);
     if (!latest) throw memoryError('DELETED_SOURCE');
     const ids = new Set(history.map(entry => entry.mid));
-    const triggers = entries.filter(entry => ids.has(String(entry.mid))).map(entry => {
+    const triggers = entries.filter(entry => !entry.self && ids.has(String(entry.mid))).map(entry => {
       const source = history.find(source => source.mid === String(entry.mid));
-      return { ...entry, ...source }; // original source text, no enriched quote/forward bodies
+      const locators = !source.self && source.senderId === String(entry.senderId) ? triggerLocators(entry) : {};
+      return { ...entry, ...source, ...locators }; // source text, never enriched quote/forward bodies
     });
     if (!triggers.some(entry => entry.mid === latest.platform_id)) triggers.push(eventEntry(latest, ctx));
     const triggerIds = new Set(triggers.map(entry => entry.id));
+    this.#rememberInputs(route, triggers);
     return { triggerEntries: triggers, store: { recent: (chatKey, { limit = this.recentLimit } = {}) => {
       if (chatKey !== `${ctx.kind}:${ctx.peerId}`) throw memoryError('DENIED');
       this.#check(ctx, route);
-      const recent = this.context(ctx, route).filter(entry => !triggerIds.has(entry.id));
-      return limit > 0 ? recent.slice(-limit) : [];
+      const recent = this.#context(ctx, route).filter(entry => !triggerIds.has(entry.id));
+      return this.#rememberInputs(route, limit > 0 ? recent.slice(-limit) : []);
     } },
       clarification: route.reason === 'ambiguous' ? `话题有歧义，请先澄清：${JSON.stringify(route.candidates.map(candidate => candidate.label))}` : '' };
   }
@@ -311,6 +345,15 @@ export class TopicRouter {
       for (const item of sent || []) {
         if (item.messageId == null || typeof item.text !== 'string' || !this.store.canStore(ctx, item.text)) continue;
         const source = this.store.recordEvent(ctx, { platformId: String(item.messageId), content: item.text, kind: 'assistant', occurredAt: this.now() });
+        // Capture only this route's delivered inputs, including history reads
+        // made before newer turns changed the slot. Never use the whole topic:
+        // event -> event edges delete derived replies without walking backwards
+        // into another participant's independent source messages.
+        if (source.duplicate) continue;
+        for (const inputId of this.#replyInputs.get(route)) {
+          this.db.prepare('INSERT OR IGNORE INTO memory_lineage(child_type,child_id,parent_type,parent_id) VALUES (?,?,?,?)')
+            .run('event', source.event_id, 'event', inputId);
+        }
         if (!this.db.prepare('SELECT 1 FROM topic_event_routes WHERE event_id=?').get(source.event_id)) this.#append(ctx, slot, source);
       }
     });

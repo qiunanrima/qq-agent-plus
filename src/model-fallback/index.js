@@ -1,5 +1,9 @@
 import { normalizeModelFallback } from './config.js';
 
+// Local admission failures apply before a backend request. Switching providers
+// must not hide a failed quota/accounting check or bypass its policy.
+const ADMISSION_ERRORS = new Set(['BUDGET_EXHAUSTED', 'ACCOUNTING_UNAVAILABLE', 'INVALID_WORKLOAD']);
+
 /** Only a QQ host tool attempt is a replay boundary, including failed/unknown writes. */
 export async function runModelFallback(args, { getConfig, complete, onFallback = () => {} }) {
   const initial = getConfig();
@@ -36,7 +40,7 @@ export async function runModelFallback(args, { getConfig, complete, onFallback =
         return { ...result, backend, viaFallback: Boolean(lastError) || result.viaFallback, channelChanged: true };
       } catch (error) {
         lastError = error;
-        if (!available(backend) || attemptedTool || args.signal?.aborted || error?.code === 'RUN_CANCELLED' || error?.code === 'TIME_CONTROL_INACTIVE' || error?.name === 'AbortError' || args.mcpRun?.isFinished?.()) throw error;
+        if (ADMISSION_ERRORS.has(error?.code) || !available(backend) || attemptedTool || args.signal?.aborted || error?.code === 'RUN_CANCELLED' || error?.code === 'TIME_CONTROL_INACTIVE' || error?.name === 'AbortError' || args.mcpRun?.isFinished?.()) throw error;
       }
     }
     throw lastError || new Error('模型回退没有可用后端，请启用 CLI 或配置模型 API');

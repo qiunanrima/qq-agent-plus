@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { selectCompletionBackend } from '../llm/backend-selection.js';
 
 export const ANTIGRAVITY_DEFAULTS = Object.freeze({
   enabled: false, graduated: false, executable: 'agy', workspace: '',
@@ -29,5 +30,5 @@ export function normalizeAntigravityConfig(raw = {}) {
 }
 
 export function usesAntigravity(config, args = {}) {
-  return config?.antigravityCli?.enabled === true && args.purpose === 'chat' && !args.overrides;
+  return selectCompletionBackend(config, args) === 'agy';
 }

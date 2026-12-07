@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { MemoryV2Store } from '../src/memory-v2/store.js';
 import { TopicRouter } from '../src/memory-v2/topics.js';
-import { MaintenanceBudget, providerUsage } from '../src/memory-v2/maintenance-budget.js';
+import { MaintenanceBudget, providerUsage, resourceBucket } from '../src/memory-v2/maintenance-budget.js';
 import { MemoryMaintenance } from '../src/memory-v2/maintenance.js';
 import { normalizeMaintenanceConfig } from '../src/memory-v2/maintenance-config.js';
 
@@ -272,6 +272,28 @@ test('invalid or unavailable provider counts never become fabricated measured us
   assert.equal(providerUsage({ usage, raw: { usage_unavailable: true } }), null);
   assert.equal(providerUsage({ usage, usageUnavailable: true }), null);
   assert.deepEqual(providerUsage({ usage: { prompt_tokens: 0, completion_tokens: 0 } }), { input: 0, output: 0, cached: 0 });
+  assert.deepEqual(providerUsage({ usage: { input: 12, cached: 8, output: 1 } }), { input: 12, output: 1, cached: 8 });
+  assert.equal(providerUsage({ usage: { input: 0, output: 0 }, raw: { usageUnavailable: true } }), null);
+  assert.equal(providerUsage({ usage: { input: 12, output: 1, cached: 13 } }), null);
+});
+
+test('CLI origins and default models retain their admission bucket and unknown usage consumes quota', async t => {
+  const f = fixture(t, { dailyCaps: { extract: 1000 } });
+  for (const [provider, originBaseUrl, model] of [
+    ['antigravityCli', 'antigravity-cli://local', 'antigravity-default'],
+    ['codexCli', 'codex-cli://local', 'codex-default']
+  ]) {
+    assert.deepEqual(resourceBucket({ provider, model: '' }), { provider, model });
+    assert.deepEqual(resourceBucket({ originBaseUrl, model }), { provider, model });
+    const request = { tier: 'extract', provider, model: '', maxTokens: 128, messages: [] };
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await f.budget.runModel(request, async () => ({ originBaseUrl, model,
+        usage: { input: 0, output: 0 }, raw: { usageUnavailable: true } }));
+    }
+    await assert.rejects(f.budget.runModel(request, () => { throw new Error('must not call'); }), { code: 'BUDGET_EXHAUSTED' });
+    const bucket = f.budget.status().workloads.find(row => row.tier === 'extract').buckets.find(row => row.provider === provider);
+    assert.equal(bucket.model, model); assert.equal(bucket.calls, 2); assert.equal(bucket.unsettled, 2); assert.ok(bucket.reserved > 0);
+  }
 });
 
 test('maintenance configuration fails closed and accepts bounded six-tier caps', () => {

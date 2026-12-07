@@ -1,0 +1,301 @@
+import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { registerHooks } from 'node:module';
+import { after, test } from 'node:test';
+
+// Run the real Orchestrator, MemoryV2, tool executor and API serializer/parser.
+// Only HTTP, CLI transports and linux-container's net connection are replaced.
+// In particular, containerRequest and linux_shell.execute remain real code.
+const tempBase = process.platform === 'win32' && process.env.LOCALAPPDATA
+  ? path.join(process.env.LOCALAPPDATA, 'Temp', 'opencode') : os.tmpdir();
+fs.mkdirSync(tempBase, { recursive: true });
+const root = fs.mkdtempSync(path.join(tempBase, 'qq-memory-linux-shell-'));
+process.env.QQ_AGENT_DATA_DIR = root;
+process.env.QQ_AGENT_SKIP_NETWORK_PROBES = '1';
+process.env.QQ_AGENT_SKIP_INDEX_WARM = '1';
+after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
+
+const transportKey = 'qq-test-memory-linux-shell';
+const containerUrl = new URL('../src/tools/linux-container.js', import.meta.url).href;
+const cliModules = new Map([
+  [new URL('../src/antigravity-cli/index.js', import.meta.url).href, 'antigravityCompletion'],
+  [new URL('../src/codex-cli/index.js', import.meta.url).href, 'codexCompletion']
+]);
+const hooks = registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (specifier === 'node:net' && context.parentURL === containerUrl) {
+      const source = `export default { createConnection(options) {
+        return globalThis[Symbol.for('${transportKey}')].connect(options);
+      } };`;
+      return { url: `data:text/javascript,${encodeURIComponent(source)}`, shortCircuit: true };
+    }
+    const resolved = nextResolve(specifier, context);
+    const exported = cliModules.get(resolved.url);
+    if (!exported) return resolved;
+    const source = `export async function ${exported}() {
+      throw new Error('UNEXPECTED_CLI_TRANSPORT');
+    }`;
+    return { url: `data:text/javascript,${encodeURIComponent(source)}`, shortCircuit: true };
+  }
+});
+let MemoryV2, Orchestrator, ChatStore, SessionRegistry, DEFAULT_CONFIG, setRuntimeConfig;
+try {
+  ({ MemoryV2 } = await import('../src/memory-v2/index.js'));
+  ({ Orchestrator } = await import('../src/core/orchestrator.js'));
+  ({ ChatStore } = await import('../src/core/store.js'));
+  ({ SessionRegistry } = await import('../src/core/sessions.js'));
+  ({ DEFAULT_CONFIG, setRuntimeConfig } = await import('../src/core/config.js'));
+} finally { hooks.deregister(); }
+
+const owner = '10001';
+const identity = { botId: '88888', kind: 'private', peerId: owner, actorId: owner };
+const command = 'printf SYNTHETIC_CONTAINER_OUTPUT';
+const output = 'SYNTHETIC_CONTAINER_OUTPUT';
+const names = body => (body.tools || []).map(tool => tool.function.name);
+let serial = 0;
+const call = (name, args = {}) => ({ id: `synthetic-${++serial}`, type: 'function',
+  function: { name, arguments: JSON.stringify(args) } });
+const finishCalls = () => [call('send_message', { messages: ['合成容器检查完成'] }),
+  call('finish', { summary: 'Synthetic container check complete' })];
+
+function fixture(t, { memoryEnabled = true, automaticEnabled = false, scheduler = false,
+  containerEnabled = true, peerId = owner, evolution = false } = {}) {
+  const dataDir = fs.mkdtempSync(path.join(root, 'case-'));
+  const cfg = structuredClone(DEFAULT_CONFIG);
+  cfg.runtime.mode = 'active'; cfg.runtime.paused = false;
+  cfg.allow.private = [peerId];
+  cfg.admin.ownerUin = owner;
+  cfg.linuxContainer = { enabled: containerEnabled, allowGroup: false };
+  cfg.codexCli.enabled = false; cfg.antigravityCli.enabled = false;
+  cfg.modelFallback = { enabled: false, graduated: false, order: ['api', 'agy', 'codex'] };
+  Object.assign(cfg.api, { provider: '', baseUrl: 'https://synthetic.invalid/v1',
+    apiKey: 'synthetic-key', model: 'synthetic-api', thinking: 'off',
+    extraBody: { store: true, prompt_cache_key: 'must-be-removed-when-private' } });
+  cfg.api.fallback = { enabled: false };
+  cfg.memoryV2 = { enabled: memoryEnabled, graduated: false,
+    retrieval: { automaticEnabled, vectorsEnabled: false }, evolution: { enabled: evolution, maxContextChars: 800 } };
+  cfg.toolSchedulerPilot = { enabled: scheduler, maxParallelReads: 4 };
+  for (const key of ['sticker', 'pacing', 'humanize', 'proactive', 'plugins', 'groupGame']) cfg[key].enabled = false;
+  cfg.conversation.replyGuardEnabled = false;
+  cfg.conversation.mode = 'lifecycle';
+  cfg.send.typingIndicator = false;
+  setRuntimeConfig(cfg);
+
+  const chatKey = `private:${peerId}`;
+  const actor = { ...identity, peerId, actorId: peerId };
+  const http = [], sockets = [], requests = [], sent = [];
+  let responder = () => finishCalls();
+  const socketResponse = { code: 0, output };
+  globalThis[Symbol.for(transportKey)] = { connect(options) {
+    assert.equal(options.path, '/run/qq-agent-linux-container.sock');
+    assert.ok(options.signal instanceof AbortSignal);
+    const socket = new EventEmitter();
+    socket.setEncoding = encoding => { assert.equal(encoding, 'utf8'); return socket; };
+    socket.setTimeout = ms => { assert.equal(ms, 45000); return socket; };
+    socket.destroy = error => { if (error) queueMicrotask(() => socket.emit('error', error)); };
+    socket.write = bytes => {
+      assert.equal(typeof bytes, 'string');
+      assert.ok(bytes.endsWith('\n'));
+      requests.push(JSON.parse(bytes));
+      queueMicrotask(() => {
+        const json = JSON.stringify(socketResponse);
+        // Exercise the actual containerRequest chunk assembly and JSON parser.
+        socket.emit('data', json.slice(0, 8));
+        socket.emit('data', json.slice(8));
+        socket.emit('end');
+      });
+      return true;
+    };
+    sockets.push(socket);
+    queueMicrotask(() => socket.emit('connect'));
+    return socket;
+  } };
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    assert.equal(String(url), 'https://synthetic.invalid/v1/chat/completions');
+    assert.equal(options.method, 'POST');
+    const body = JSON.parse(options.body);
+    http.push(body);
+    const toolCalls = await responder(body, http.length);
+    return Response.json({ model: 'synthetic-api', choices: [{ finish_reason: 'tool_calls',
+      message: { role: 'assistant', content: null, tool_calls: toolCalls } }],
+    usage: { prompt_tokens: 40, completion_tokens: 8, total_tokens: 48 } });
+  });
+  const sender = { async sendTextBatch(key, parts, options = {}) {
+    options.beforeSend?.();
+    sent.push({ chatKey: key, parts });
+    return { sent: parts.map(text => ({ text, at: Date.now(), messageId: `OUT-${++serial}` })), failed: [] };
+  } };
+  let now = Date.now();
+  const administrator = Object.freeze({ session: 'synthetic-administrator' });
+  const memory = new MemoryV2({ dataDir, config: () => cfg, sender, now: () => now,
+    authorizeConsole: request => request === administrator ? 'synthetic-administrator' : null });
+  memory.sync();
+  const store = new ChatStore(0, { dataDir: path.join(dataDir, 'chat') });
+  const sessions = new SessionRegistry();
+  const runner = new Orchestrator({ store, sessions, memoryV2: memory, sender, stickers: {},
+    onebot: { selfId: identity.botId, selfNickname: 'Synthetic bot' } });
+  t.after(async () => {
+    await runner.abortAll(); memory.stop(); await memory.drain();
+    await sessions.drain(); memory.close(); store.close();
+    delete globalThis[Symbol.for(transportKey)];
+    setRuntimeConfig(structuredClone(DEFAULT_CONFIG));
+  });
+  const wake = async (text = '请在容器执行合成检查') => {
+    const previous = new Set(sessions.index.map(entry => entry.id));
+    const platformId = `IN-${++serial}`;
+    const ingress = await memory.handleIngress({ ...actor, platformId, content: text, occurredAt: now });
+    assert.notEqual(ingress?.handled, true);
+    store.appendIncoming(chatKey, { mid: platformId, text, senderId: peerId, senderName: 'Synthetic actor' });
+    await runner.wake(chatKey);
+    const completed = sessions.index.filter(entry => !previous.has(entry.id));
+    assert.equal(completed.length, 1);
+    return sessions.get(completed[0].id);
+  };
+  const seed = () => {
+    const ctx = memory.context(actor);
+    const source = memory.store.recordEvent(ctx, { platformId: `SEED-${++serial}`,
+      content: '星河灯塔是在雨夜一起修好的蓝色灯 PRIVATE_SYNTHETIC_MEMORY', occurredAt: now });
+    return memory.store.reviseMemory(ctx, { sourceId: source.event_id,
+      content: '星河灯塔是在雨夜一起修好的蓝色灯 PRIVATE_SYNTHETIC_MEMORY' });
+  };
+  const seedGrowth = async () => {
+    const ctx = memory.context(actor);
+    const operate = (action, input) => memory.evolution.operate(administrator, ctx, action, input);
+    const baseline = operate('defineBaseline', { name: 'synthetic-baseline',
+      text: 'Administrator owned core.', tendencies: { patience: 0 } });
+    let growth;
+    for (let i = 0; i < 3; i++) {
+      if (i) now += 7 * 86400000;
+      const platformId = `GROWTH-${++serial}`;
+      await memory.handleIngress({ ...actor, platformId,
+        content: 'Independent synthetic drawing practice.', occurredAt: now });
+      const source = memory.store.db.prepare('SELECT event_id FROM raw_events WHERE platform_id=?').get(platformId);
+      growth = operate('recordGrowth', { ...(growth ? { familyId: growth.familyId }
+        : { name: 'drawing', domain: 'knowledge', baselineId: baseline.id }),
+      behavior: 'PRIVATE_SYNTHETIC_MEMORY: compare large shapes before detail.',
+      source: { type: 'event', id: source.event_id }, expectedVersion: growth?.version || 0 });
+    }
+    assert.equal(growth.status, 'active');
+  };
+  return { cfg, memory, http, sockets, requests, sent, wake, seed, seedGrowth,
+    respond: handler => { responder = handler; },
+    apply: () => setRuntimeConfig(cfg) };
+}
+
+function toolResults(body, name) {
+  return body.messages.filter(message => message.role === 'tool' && message.name === name);
+}
+function assertCompleted(f, session, rounds) {
+  assert.equal(session.error, null);
+  assert.equal(session.model, 'synthetic-api');
+  assert.equal(session.rounds, rounds);
+  assert.equal(f.http.length, rounds);
+  assert.equal(globalThis.fetch.mock.callCount(), rounds);
+  assert.deepEqual(f.sent.map(item => item.parts), [['合成容器检查完成']]);
+  assert.ok(f.http.every(body => body.stream === false && body.tool_choice === 'auto'));
+}
+
+for (const options of [
+  { memoryEnabled: false, scheduler: false },
+  { memoryEnabled: true, scheduler: false },
+  { memoryEnabled: true, scheduler: true }
+]) {
+  test(`API linux_shell declaration and native tool_calls execute with memory=${options.memoryEnabled}, scheduler=${options.scheduler}`, async t => {
+    const f = fixture(t, options);
+    const shellCall = call('linux_shell', { command });
+    f.respond((_body, round) => round === 1 ? [shellCall] : finishCalls());
+    const session = await f.wake();
+    assertCompleted(f, session, 2);
+    const shell = f.http[0].tools.find(tool => tool.function.name === 'linux_shell');
+    assert.ok(shell, 'linux_shell must survive mountOnDemandTools in the real API payload');
+    assert.equal(shell.type, 'function');
+    assert.deepEqual(shell.function.parameters.required, ['command']);
+    assert.equal(shell.function.parameters.properties.command.type, 'string');
+    assert.equal(names(f.http[0]).includes('recall_memory'), options.memoryEnabled);
+    assert.deepEqual(f.requests, [{ action: 'exec', command }]);
+    assert.equal(f.sockets.length, 1);
+    const [result] = toolResults(f.http[1], 'linux_shell');
+    assert.deepEqual(result, { role: 'tool', tool_call_id: shellCall.id,
+      name: 'linux_shell', content: `退出码 0\n${output}` });
+    const proposal = f.http[1].messages.find(message => message.role === 'assistant' && message.tool_calls);
+    assert.deepEqual(proposal.tool_calls, [shellCall]);
+    assert.equal(session.messages.find(message => message.toolCall?.name === 'linux_shell').toolCall.isError, false);
+    assert.notEqual(session.privateContext, true);
+  });
+}
+
+test('on-demand discovery does not hide the directly declared linux_shell or interrupt its following round', async t => {
+  const f = fixture(t);
+  f.respond((_body, round) => round === 1 ? [call('discover_tools', { group: 'lookup' })]
+    : round === 2 ? [call('linux_shell', { command })] : finishCalls());
+  const session = await f.wake();
+  assertCompleted(f, session, 3);
+  assert.ok(f.http.every(body => names(body).includes('linux_shell')));
+  assert.ok(names(f.http[0]).includes('discover_tools'));
+  const discovered = JSON.parse(toolResults(f.http[1], 'discover_tools')[0].content);
+  assert.ok(discovered.tools.some(tool => tool.name === 'get_user_info'));
+  assert.ok(!discovered.tools.some(tool => tool.name === 'linux_shell'));
+  assert.deepEqual(f.requests, [{ action: 'exec', command }]);
+  assert.match(toolResults(f.http[2], 'linux_shell')[0].content, /SYNTHETIC_CONTAINER_OUTPUT/);
+});
+
+for (const options of [{ containerEnabled: false }, { peerId: '10002' }]) {
+  test(`API omits linux_shell when ${options.containerEnabled === false ? 'container is disabled' : 'sender is not the administrator'}`, async t => {
+    const f = fixture(t, options);
+    const session = await f.wake();
+    assertCompleted(f, session, 1);
+    assert.ok(!names(f.http[0]).includes('linux_shell'));
+    assert.deepEqual(f.requests, []);
+    assert.equal(f.sockets.length, 0);
+  });
+}
+
+test('a container disabled after API declaration is rejected at execution without opening a socket', async t => {
+  const f = fixture(t);
+  f.respond((_body, round) => {
+    if (round === 1) {
+      f.cfg.linuxContainer.enabled = false; f.apply();
+      return [call('linux_shell', { command })];
+    }
+    return finishCalls();
+  });
+  const session = await f.wake();
+  assertCompleted(f, session, 2);
+  assert.ok(names(f.http[0]).includes('linux_shell'));
+  assert.equal(toolResults(f.http[1], 'linux_shell')[0].content, '容器访问已关闭');
+  assert.equal(session.messages.find(message => message.toolCall?.name === 'linux_shell').toolCall.isError, true);
+  assert.equal(f.sockets.length, 0);
+});
+
+for (const sensitiveSource of ['automatic association', 'recall_memory', 'mature growth']) {
+  test(`API still declares linux_shell but MemoryV2 denies execution after ${sensitiveSource}`, async t => {
+    const automaticEnabled = sensitiveSource === 'automatic association';
+    const evolution = sensitiveSource === 'mature growth';
+    const f = fixture(t, { automaticEnabled, evolution });
+    if (evolution) await f.seedGrowth();
+    else f.seed();
+    const shellRound = sensitiveSource === 'recall_memory' ? 2 : 1;
+    const shellCall = call('linux_shell', { command });
+    f.respond((_body, round) => round < shellRound ? [call('recall_memory', { query: '星河灯塔' })]
+      : round === shellRound ? [shellCall] : finishCalls());
+    // Keep optional-memory cases conversational so a separately owned operation
+    // isolation policy cannot intentionally skip their sensitive context.
+    const session = await f.wake(automaticEnabled ? '星河灯塔'
+      : evolution ? '请继续普通合成聊天' : '星河灯塔，请在容器执行合成检查');
+    assertCompleted(f, session, shellRound + 1);
+    assert.equal(session.privateContext, true);
+    assert.ok(f.http.every(body => names(body).includes('linux_shell')),
+      'This captures the current declaration/execution mismatch; it is not a provider dropping tools');
+    if (automaticEnabled || evolution) assert.match(JSON.stringify(f.http[0].messages), /PRIVATE_SYNTHETIC_MEMORY/);
+    else assert.match(toolResults(f.http[1], 'recall_memory')[0].content, /PRIVATE_SYNTHETIC_MEMORY/);
+    assert.deepEqual(toolResults(f.http[shellRound], 'linux_shell')[0], {
+      role: 'tool', tool_call_id: shellCall.id, name: 'linux_shell', content: '错误：PRIVATE_TOOL_DENIED'
+    });
+    assert.equal(f.sockets.length, 0);
+    assert.deepEqual(f.requests, []);
+    assert.ok(f.http.slice(shellRound - 1).every(body => body.store === false && !('prompt_cache_key' in body)));
+  });
+}

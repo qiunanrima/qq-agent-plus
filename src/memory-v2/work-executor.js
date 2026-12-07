@@ -143,7 +143,7 @@ export class WorkExecutor {
       else {
         const reservation = this.reserve('executor', null, Buffer.byteLength(JSON.stringify({ messages, tools }), 'utf8') + 800 + 256);
         const pending = Promise.resolve(this.work.complete({ messages: structuredClone(messages), tools, signal: claimed.signal,
-          privateContext: true, purpose: 'memory-v2-work', cacheKey: '', completionBackend: 'api', usageTracked: true, maxTokens: 800 }));
+          privateContext: true, purpose: 'memory-v2-work', cacheKey: '', usageTracked: true, maxTokens: 800 }));
         const response = await abortable(pending.then(response => { this.settle(reservation, response?.usage); return response; }), claimed.signal);
         this.work.lease(ctx, claimed);
         const message = response?.message;

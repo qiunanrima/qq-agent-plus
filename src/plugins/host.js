@@ -99,6 +99,7 @@ export class PluginHost {
     this.startedAt = 0;
     this.restarts = 0;
     this.child = null;
+    this.generation = 0;           // stdio 与在途能力调用只属于发起它们的那一代进程
     this.seq = 0;
     this.pending = new Map();      // id -> {resolve, reject, timer, method}
     this.heartbeatTimer = null;
@@ -106,17 +107,6 @@ export class PluginHost {
     this.stopping = false;
     this.rawLines = [];
     this.stats = { calls: 0, timeouts: 0, denied: 0, protocolErrors: 0, crashes: 0 };
-    this.decoder = createLineDecoder({
-      onMessage: (message) => this.#onMessage(message),
-      onParseError: (text) => {
-        this.stats.protocolErrors += 1;
-        this.#raw(`[插件输出不是协议消息] ${previewLine(text)}`);
-      },
-      onViolation: (kind) => {
-        this.stats.protocolErrors += 1;
-        this.log(`[plugin:${this.id}] 协议违规（${kind}），已忽略该段数据`);
-      }
-    });
   }
 
   status() {
@@ -157,6 +147,7 @@ export class PluginHost {
   }
 
   async #startOnce() {
+    const generation = ++this.generation;
     this.state = 'starting';
     this.stopping = false;
     this.lastError = '';
@@ -224,8 +215,25 @@ export class PluginHost {
       return false;
     }
 
-    this.child.stdout.on('data', (chunk) => this.decoder.push(chunk));
-    this.child.stderr.on('data', (chunk) => {
+    const child = this.child;
+    const current = () => this.#currentChild(child, generation);
+    // 每代独立缓存半行：上一代残留的 stdout 不能和新进程的第一行拼在一起。
+    const decoder = createLineDecoder({
+      onMessage: (message) => this.#onMessage(message, child, generation),
+      onParseError: (text) => {
+        if (!current()) return;
+        this.stats.protocolErrors += 1;
+        this.#raw(`[插件输出不是协议消息] ${previewLine(text)}`);
+      },
+      onViolation: (kind) => {
+        if (!current()) return;
+        this.stats.protocolErrors += 1;
+        this.log(`[plugin:${this.id}] 协议违规（${kind}），已忽略该段数据`);
+      }
+    });
+    child.stdout.on('data', (chunk) => { if (current()) decoder.push(chunk); });
+    child.stderr.on('data', (chunk) => {
+      if (!current()) return;
       // 与 stdout 同一条限流：插件刷 stderr（或循环打印错误）不该把宿主日志/journal 灌满
       const text = previewLine(String(chunk), 400);
       if (text) this.#raw(`stderr: ${text}`);
@@ -233,13 +241,14 @@ export class PluginHost {
     // 插件的 stdin 是管道：对端关闭/退出后写入会**异步**抛 EPIPE。没有 error 监听时它变成
     // uncaughtException，而 server.js 的策略是直接退出进程 —— 一个坏插件（例如自行 destroy(stdin)
     // 却继续运行）就能带走整个机器人。这里兜住：管道错误不升级成进程级异常，交给 exit/看门狗处理。
-    this.child.stdin.on('error', (error) => {
+    child.stdin.on('error', (error) => {
+      if (!current()) return;
       const code = String(error?.code || '');
       if (code === 'EPIPE' || code === 'ERR_STREAM_DESTROYED') return;
       this.#raw(`stdin 错误：${error?.message ?? error}`);
     });
-    this.child.on('error', (error) => this.#fail(`进程错误：${error?.message ?? error}`));
-    this.child.on('exit', (code, signal) => this.#onExit(code, signal));
+    child.on('error', (error) => { if (current()) this.#fail(`进程错误：${error?.message ?? error}`); });
+    child.on('exit', (code, signal) => this.#onExit(code, signal, child, generation));
 
     // init 握手：带上 apiVersion 与能力清单，插件据此决定自己要不要继续
     try {
@@ -268,7 +277,8 @@ export class PluginHost {
   }
 
   /** 让插件执行一个工具调用。超时/进程不可用/超频都会抛带 code 的错误。 */
-  async callTool(name, args, { timeoutMs, context = null } = {}) {
+  async callTool(name, args, { timeoutMs, context = null, signal } = {}) {
+    signal?.throwIfAborted();
     this.#allowCall('callTool');
     // 并发上限：一个插件同时跑太多调用会把宿主的事件循环与内存拖垮。
     // fail-closed 直接拒绝（模型下一轮可以重试），不在宿主里排队堆积。
@@ -286,7 +296,7 @@ export class PluginHost {
         name: String(name ?? ''),
         args: args ?? {},
         context: context && typeof context === 'object' ? context : {}
-      }, timeoutMs ?? this.timeouts.callTimeoutMs);
+      }, timeoutMs ?? this.timeouts.callTimeoutMs, { signal });
     } finally {
       this.inFlight = Math.max(0, this.inFlight - 1);
     }
@@ -321,12 +331,12 @@ export class PluginHost {
       this.stats.busy = (this.stats.busy || 0) + 1;
       throw Object.assign(new Error(`插件 ${this.id} 能力调用并发已满（上限 ${maxConcurrency} 个），请稍后重试`), { code: 'E_BUSY' });
     }
-    const media = /^media\./.test(method);
+    const media = /^cap\.media\./.test(method);
     if (media && this.mediaInFlight >= 1) {
       this.stats.busy = (this.stats.busy || 0) + 1;
       throw Object.assign(new Error(`插件 ${this.id} 已有媒体任务在跑，请稍后重试`), { code: 'E_BUSY' });
     }
-    if (media || /^http\./.test(method) || /^log\./.test(method)) {
+    if (media || /^cap\.http\./.test(method) || /^cap\.log\./.test(method)) {
       const limit = Number(this.limits.callsPerMinute) || 0;
       if (limit > 0) {
         this.capWindow = this.capWindow.filter((at) => at > now - 60000);
@@ -445,6 +455,9 @@ export class PluginHost {
 
   #pluginDir() { return this.manifest.dir || ''; }
   #alive(child = this.child) { return Boolean(child) && child.exitCode === null && child.signalCode === null; }
+  #currentChild(child, generation) {
+    return this.child === child && this.generation === generation && this.#alive(child);
+  }
   #settingsForInit() { return structuredClone(this.getSettings() ?? {}); }
 
   #fail(reason) {
@@ -506,7 +519,9 @@ export class PluginHost {
     if (reason) this.lastError = String(reason.message ?? reason);
   }
 
-  async #onExit(code, signal) {
+  async #onExit(code, signal, child, generation) {
+    if (this.child !== child || this.generation !== generation) return;
+    const exitGeneration = ++this.generation; // 退出即失效，退避期间也不能再接收旧能力请求/应答
     this.#stopHeartbeat();
     // 进程在写操作中途退出 = 结果未知：必须带 E_PLUGIN_DOWN，让 registry 走 unknown 而不是
     // 当"确定失败"退款——插件可能已经把评论/弹幕发出去了（2026-11-03 全量审查 P1）。
@@ -537,6 +552,7 @@ export class PluginHost {
     this.log(`[plugin:${this.id}] 进程退出（code=${code}, signal=${signal}），${Math.round(wait / 1000)} 秒后重启（第 ${this.restarts} 次）`);
     // 可被打断的退避：停机时不该为一个后台重试干等（最多 15 秒），stop() 会叫醒它
     await this.#interruptibleSleep(wait);
+    if (this.generation !== exitGeneration) return;
     if (this.stopping) { this.state = 'stopped'; return; }
     const ok = await this.start();
     if (!ok) this.state = 'failed';
@@ -560,27 +576,57 @@ export class PluginHost {
     return true;
   }
 
-  #request(method, params, timeoutMs) {
+  #request(method, params, timeoutMs, { signal } = {}) {
     if (!this.#alive()) return Promise.reject(Object.assign(new Error(`插件未在运行（${this.id}）`), { code: 'E_PLUGIN_DOWN' }));
     const id = ++this.seq;
     return new Promise((resolve, reject) => {
-      // 同上：这个定时器的职责就是"到点把 promise 结清"，必须保持引用
-      const timer = setTimeout(() => {
-        this.pending.delete(id);
-        this.stats.timeouts += 1;
-        reject(Object.assign(new Error(`${method} 超时（${timeoutMs}ms）`), { code: 'E_TIMEOUT' }));
-      }, timeoutMs);
-      this.pending.set(id, { resolve, reject, timer, method });
-      this.child.stdin.write(encodeMessage({ id, method, params }), (error) => {
-        if (!error) return;
+      let settled = false;
+      let submitted = false;
+      const finish = (done, value) => {
+        if (settled) return;
+        settled = true;
         clearTimeout(timer);
         this.pending.delete(id);
-        reject(Object.assign(new Error(`写入插件 stdin 失败：${error?.message ?? error}`), { code: 'E_PIPE' }));
-      });
+        signal?.removeEventListener('abort', abort);
+        done(value);
+      };
+      const abort = () => entry.reject(Object.assign(
+        new Error(submitted ? '插件请求已提交后取消，结果未知，不要重试' : '插件请求已取消，未写入 stdin'),
+        submitted
+          ? { code: 'E_WRITE_UNKNOWN', uncertain: true, cause: signal.reason }
+          : { code: 'E_CANCELLED', name: 'AbortError', noEffect: true, cause: signal.reason }
+      ));
+      // 同上：这个定时器的职责就是"到点把 promise 结清"，必须保持引用
+      const timer = setTimeout(() => {
+        this.stats.timeouts += 1;
+        entry.reject(Object.assign(new Error(`${method} 超时（${timeoutMs}ms）`), { code: 'E_TIMEOUT' }));
+      }, timeoutMs);
+      const entry = {
+        resolve: (value) => finish(resolve, value),
+        reject: (error) => finish(reject, error),
+        timer, method
+      };
+      this.pending.set(id, entry);
+      signal?.addEventListener('abort', abort, { once: true });
+      try {
+        if (signal?.aborted) { abort(); return; }
+        const message = encodeMessage({ id, method, params });
+        // 序列化可能触发调用方的 toJSON；检查必须紧贴 write，不能把取消的请求送进管道。
+        if (signal?.aborted) { abort(); return; }
+        // write(false) 也已进入流缓冲；从调用 write 起，取消不能证明插件尚未执行。
+        submitted = true;
+        this.child.stdin.write(message, (error) => {
+          if (!error) return;
+          entry.reject(Object.assign(new Error(`写入插件 stdin 失败：${error?.message ?? error}`), { code: 'E_PIPE' }));
+        });
+      } catch (error) {
+        entry.reject(error);
+      }
     });
   }
 
-  #onMessage(message) {
+  #onMessage(message, child, generation) {
+    if (!this.#currentChild(child, generation)) return;
     if (isResponse(message)) {
       const entry = this.pending.get(message.id);
       if (!entry) return;                     // 迟到的应答（超时后到达）：丢掉
@@ -596,16 +642,17 @@ export class PluginHost {
       return;
     }
     // 插件发起的请求：只可能是能力调用（cap.*），逐条按 manifest 声明鉴权
-    if (typeof message?.method === 'string') return this.#onCapability(message);
+    if (typeof message?.method === 'string') return this.#onCapability(message, child, generation);
     this.stats.protocolErrors += 1;
     this.#raw(`[无法识别的消息] ${previewLine(JSON.stringify(message))}`);
   }
 
-  async #onCapability(message) {
+  async #onCapability(message, child, generation) {
+    if (!this.#currentChild(child, generation)) return;
     const { id, method, params } = message;
     const reply = (payload) => {
-      if (id === undefined || id === null || !this.child?.stdin?.writable) return;
-      this.child.stdin.write(encodeMessage(payload), (error) => {
+      if (id === undefined || id === null || !this.#currentChild(child, generation) || !child.stdin?.writable) return;
+      child.stdin.write(encodeMessage(payload), (error) => {
         if (error && error.code !== 'EPIPE') this.#raw(`能力应答写入失败：${error?.message ?? error}`);
       });
     };
@@ -628,7 +675,7 @@ export class PluginHost {
       reply(rpcError(id, error?.code || 'E_CAP', error?.message ?? String(error)));
       return;
     }
-    const media = /^media\./.test(method);
+    const media = /^cap\.media\./.test(method);
     this.capInFlight += 1;
     if (media) this.mediaInFlight += 1;
     try {
@@ -637,8 +684,10 @@ export class PluginHost {
     } catch (error) {
       reply(rpcError(id, error?.code || 'E_CAP', error?.message ?? String(error)));
     } finally {
-      this.capInFlight = Math.max(0, this.capInFlight - 1);
-      if (media) this.mediaInFlight = Math.max(0, this.mediaInFlight - 1);
+      if (this.#currentChild(child, generation)) {
+        this.capInFlight = Math.max(0, this.capInFlight - 1);
+        if (media) this.mediaInFlight = Math.max(0, this.mediaInFlight - 1);
+      }
     }
   }
 }

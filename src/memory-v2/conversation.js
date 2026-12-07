@@ -75,19 +75,19 @@ export class MemoryV2Conversation {
   }
 
   #fact(ctx, event, fact) {
-    const current = this.store.retrieve(ctx, { factKey: fact.key, subjectId: ctx.actorId, mode: 'current', limit: 1 })[0] || null;
-    if (fact.action === 'correct' && !current) throw memoryError('FACT_NOT_FOUND');
-    if (fact.action === 'retract' && !current) throw memoryError('FACT_NOT_FOUND');
     const source = this.store.transaction(() => {
+      const current = this.store.retrieve(ctx, { factKey: fact.key, subjectId: ctx.actorId, mode: 'current', limit: 1 })[0] || null;
+      if (fact.action === 'correct' && !current) throw memoryError('FACT_NOT_FOUND');
+      if (fact.action === 'retract' && !current) throw memoryError('FACT_NOT_FOUND');
       const recorded = this.store.recordEvent(ctx, { ...event, kind: 'user' });
       if (!recorded) throw memoryError('NO_STORE');
       const memory = this.store.reviseMemory(ctx, { sourceId: recorded.event_id,
         factKey: fact.key, content: fact.action === 'retract' ? '（此事实已撤回）' : fact.value,
         expectedRevision: current?.revision || 0, kind: 'semantic', epistemicType: 'self_report' });
-      return { source: recorded, memory };
+      return { source: recorded, memory, current };
     });
     this.invalidate(ctx);
-    const action = fact.action === 'retract' ? '已撤回' : current ? '已更正' : '已记录';
+    const action = fact.action === 'retract' ? '已撤回' : source.current ? '已更正' : '已记录';
     return `${action}事实“${fact.key}”（修订 ${source.memory.revision}，证据 ${source.source.event_id}）。`;
   }
 

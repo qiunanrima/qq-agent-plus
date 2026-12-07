@@ -205,12 +205,18 @@ export class MemoryV2Store {
         : factKey ? this.db.prepare("SELECT * FROM memories WHERE source_scope=? AND subject_id=? AND fact_key=? AND condition_key=? AND status='active'")
           .get(ctx.scopeId, ctx.actorId, factKey, conditionKey) : null;
       if (old && old.source_sequence === source.sequence && old.content === content) return { ...old, duplicate: true };
-      if ((old?.revision || 0) !== expectedRevision || (old && (old.status !== 'active' || old.mutate_policy === 'locked'
+      // A keyed absence token refers to the current value, not the retained
+      // family head. Expiry makes that value absent without resetting revisions.
+      // Nonzero tokens (and explicit IDs) still compare the exact head revision.
+      const expiredAbsence = !memoryId && old?.valid_until != null && old.valid_until <= this.now() && expectedRevision === 0;
+      if (((old?.revision || 0) !== expectedRevision && !expiredAbsence)
+        || (expiredAbsence && source.occurred_at < old.valid_until)
+        || (old && (old.status !== 'active' || old.mutate_policy === 'locked'
         || source.occurred_at < old.valid_from || source.sequence <= old.source_sequence))) throw memoryError('CONFLICT');
       if (old && (old.fact_key !== factKey || old.condition_key !== conditionKey)) throw memoryError('CONFLICT');
       const nextId = id(); const revision = (old?.revision || 0) + 1;
       if (old) this.db.prepare("UPDATE memories SET status='superseded', valid_until=?,superseded_by=? WHERE memory_id=?")
-        .run(source.occurred_at, nextId, old.memory_id);
+        .run(Math.min(old.valid_until ?? source.occurred_at, source.occurred_at), nextId, old.memory_id);
       this.db.prepare(`INSERT INTO memories(memory_id,family_id,revision,kind,epistemic_type,subject_id,source_scope,disclosure_scope,
         fact_key,condition_key,cluster_id,content,normalized_content,status,valid_from,valid_until,source_sequence,
         confidence,stability_days,mention_policy,decay_policy,mutate_policy)
@@ -434,7 +440,10 @@ export class MemoryV2Store {
         if (!TYPES.has(target.type)) throw memoryError('INVALID_LINEAGE');
         this.db.prepare('INSERT INTO tombstones VALUES (?,?,?,?,?) ON CONFLICT DO NOTHING').run(target.type, target.id, ctx.scopeId, epoch, this.now());
         if (target.type === 'event') {
-          const source = this.db.prepare('SELECT platform_id FROM raw_events WHERE event_id=? AND scope_id=? AND actor_id=?').get(target.id, ctx.scopeId, ctx.actorId);
+          // The server-computed closure can include an assistant reply stored
+          // for another group participant, but never grants their user input.
+          const source = this.db.prepare("SELECT platform_id FROM raw_events WHERE event_id=? AND scope_id=? AND (actor_id=? OR kind='assistant')")
+            .get(target.id, ctx.scopeId, ctx.actorId);
           if (!source) continue;
           this.db.prepare("INSERT INTO tombstones VALUES ('platform_event',?,?,?,?) ON CONFLICT DO NOTHING").run(platformKey(ctx.scopeId, source.platform_id), ctx.scopeId, epoch, this.now());
         }
@@ -455,7 +464,7 @@ export class MemoryV2Store {
         if (target.type === 'topic') this.db.prepare('DELETE FROM topic_slots WHERE slot_id=?').run(target.id);
       }
       for (const target of targets.filter(target => target.type === 'memory')) this.db.prepare('DELETE FROM memories WHERE memory_id=?').run(target.id);
-      for (const target of targets.filter(target => target.type === 'event')) this.db.prepare('DELETE FROM raw_events WHERE event_id=? AND scope_id=? AND actor_id=?').run(target.id, ctx.scopeId, ctx.actorId);
+      for (const target of targets.filter(target => target.type === 'event')) this.db.prepare("DELETE FROM raw_events WHERE event_id=? AND scope_id=? AND (actor_id=? OR kind='assistant')").run(target.id, ctx.scopeId, ctx.actorId);
       for (const target of targets) this.db.prepare('DELETE FROM memory_lineage WHERE (child_type=? AND child_id=?) OR (parent_type=? AND parent_id=?)').run(target.type, target.id, target.type, target.id);
       this.db.prepare('UPDATE scopes SET frozen=0 WHERE scope_id=?').run(ctx.scopeId);
       this.db.prepare('DELETE FROM forget_plans WHERE scope_id=?').run(ctx.scopeId);

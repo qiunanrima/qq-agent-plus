@@ -3,22 +3,31 @@ import { normalizeMaintenanceConfig } from './maintenance-config.js';
 import { memoryError } from './store.js';
 
 const identifier = value => typeof value === 'string' && /^[\w./:@+-]{1,160}$/u.test(value) ? value : 'unknown';
+const cliOrigins = { 'antigravity-cli:': 'antigravityCli', 'codex-cli:': 'codexCli' };
+const cliDefaultModels = { antigravityCli: 'antigravity-default', codexCli: 'codex-default' };
 export function resourceBucket({ originBaseUrl, baseUrl, provider, model } = {}) {
   let endpoint = '';
-  try { endpoint = new URL(originBaseUrl || baseUrl).host; } catch { /* No endpoint was reported. */ }
-  return { provider: identifier(endpoint || provider), model: identifier(model) };
+  try {
+    const url = new URL(originBaseUrl || baseUrl);
+    endpoint = cliOrigins[url.protocol] || url.host;
+  } catch { /* No endpoint was reported. */ }
+  const selectedProvider = identifier(endpoint || provider);
+  return { provider: selectedProvider, model: identifier(model || cliDefaultModels[selectedProvider]) };
 }
 
 // Estimates are admission reservations only. Missing/invalid provider usage
 // remains reserved (including after timeout/crash), never reported as zero use.
 export function providerUsage(response) {
   const usage = response?.usage;
-  if (!usage || response.usageUnavailable || response.raw?.usageUnavailable || response.raw?.usage_unavailable) return null;
-  const input = usage.prompt_tokens;
-  const output = usage.completion_tokens;
-  const cached = usage.prompt_tokens_details?.cached_tokens ?? usage.prompt_cache_hit_tokens ?? usage.cached_tokens ?? 0;
+  if (!usage || response.usageUnavailable || response.usage_unavailable || response.raw?.usageUnavailable || response.raw?.usage_unavailable) return null;
+  const normalized = usage.input !== undefined;
+  const input = normalized ? usage.input : usage.prompt_tokens;
+  const output = normalized ? usage.output : usage.completion_tokens;
+  const cached = normalized ? usage.cached ?? 0
+    : usage.prompt_tokens_details?.cached_tokens ?? usage.prompt_cache_hit_tokens ?? usage.cached_tokens ?? 0;
   if (![input, output, cached].every(n => Number.isSafeInteger(n) && n >= 0) || cached > input) return null;
-  return { input, output, cached };
+  if (usage.embeddings !== undefined && (!Number.isSafeInteger(usage.embeddings) || usage.embeddings < 0)) return null;
+  return { input, output, cached, ...(usage.embeddings === undefined ? {} : { embeddings: usage.embeddings }) };
 }
 
 export function resourceStatus(config = {}, now = Date.now(), buckets = []) {

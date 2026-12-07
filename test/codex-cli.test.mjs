@@ -7,14 +7,16 @@ import { fileURLToPath } from 'node:url';
 import { codexCompletion, codexStatus } from '../src/codex-cli/index.js';
 import { CODEX_DEFAULTS, normalizeCodexConfig, usesCodex } from '../src/codex-cli/config.js';
 const fixture = fileURLToPath(new URL('./fixtures/codex-acp.mjs', import.meta.url));
-async function setup(t, mode = 'ok') {
+// Protocol assertions need room for both local Node subprocesses under the full
+// suite's load. Queue/cancellation tests retain their explicit shorter budgets.
+async function setup(t, mode = 'ok', timeoutMs = 30000) {
   await fs.mkdir(path.resolve('.codex'), { recursive: true });
   const workspace = await fs.mkdtemp(path.resolve('.codex/qq-codex-test-'));
   await fs.mkdir(path.join(workspace, 'codex-home'));
   t.after(() => fs.rm(workspace, { recursive: true, force: true }));
   const calls = [];
   let finished = false, spawned = 0;
-  const request = { config: { enabled: true, workspace, timeoutMs: 5000 }, messages: [{ role: 'user', content: 'private $(shell)' }],
+  const request = { config: { enabled: true, workspace, timeoutMs }, messages: [{ role: 'user', content: 'private $(shell)' }],
     tools: ['probe', 'finish'].map(name => ({ type: 'function', function: { name, description: name, parameters: { type: 'object', properties: {}, additionalProperties: false } } })),
     mcpRun: { chatKey: workspace, runId: 'test-run', allowed: () => true, isFinished: () => finished,
       execute: async name => { calls.push(name); if (name === 'finish') finished = true; return { content: 'host-probe-ok' }; } } };
@@ -28,12 +30,13 @@ async function setup(t, mode = 'ok') {
   } };
   return { workspace, request, deps, calls, spawned: () => spawned };
 }
-test('Codex lifecycle defaults and chat-only routing', () => {
+test('Codex lifecycle defaults and shared text routing', () => {
   assert.equal(CODEX_DEFAULTS.enabled, false);
   assert.equal(normalizeCodexConfig({ graduated: true }).enabled, false);
   assert.equal(usesCodex({ codexCli: { enabled: true } }, { purpose: 'chat' }), true);
-  assert.equal(usesCodex({ codexCli: { enabled: true } }, { purpose: 'memory' }), false);
-  assert.equal(usesCodex({ codexCli: { enabled: true } }, { purpose: 'chat', overrides: {} }), false);
+  assert.equal(usesCodex({ codexCli: { enabled: true } }, { purpose: 'memory' }), true);
+  assert.equal(usesCodex({ codexCli: { enabled: true } }, { purpose: 'chat', overrides: {} }), true);
+  assert.equal(usesCodex({ codexCli: { enabled: true } }, { privateContext: true, completionBackend: 'api' }), false);
   assert.throws(() => normalizeCodexConfig({ enabled: true }), /absolute/);
   assert.throws(() => normalizeCodexConfig({ maxConcurrent: 0 }));
 });
@@ -73,7 +76,7 @@ test('Codex native operation is denied while correlated host MCP permission allo
 });
 
 test('queued Codex completion starts no child until the active request releases its slot', async t => {
-  const first = await setup(t, 'hang'), second = await setup(t);
+  const first = await setup(t, 'hang', 5000), second = await setup(t, 'ok', 5000);
   const controller = new AbortController();
   const active = codexCompletion({ ...first.request, signal: controller.signal }, first.deps);
   await new Promise(resolve => setTimeout(resolve, 150));
@@ -85,7 +88,7 @@ test('queued Codex completion starts no child until the active request releases 
 });
 test('cancel, disable and deadline revoke ACP children and release concurrency slots', async t => {
   for (const mode of ['abort', 'disable', 'timeout']) {
-    const s = await setup(t, 'hang'); const controller = new AbortController(); let enabled = true;
+    const s = await setup(t, 'hang', 5000); const controller = new AbortController(); let enabled = true;
     const pending = codexCompletion({ ...s.request, config: { ...s.request.config, timeoutMs: 1000 }, signal: controller.signal, isEnabled: () => enabled }, s.deps);
     await new Promise(resolve => setTimeout(resolve, 150));
     const queuedController = new AbortController();

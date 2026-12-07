@@ -6,6 +6,48 @@ import { resolveFileSegmentUrl } from './audio-transcribe.js';
 const ATTACHMENT_LIMIT = 16 * 1024 * 1024;
 const MATERIAL_LIMIT = 8192;
 const imageMaterial = /\.(?:png|jpe?g)$/i;
+const ATTACHMENT_WINDOW_MS = 30 * 60 * 1000;
+const ATTACHMENT_COUNT = 20;
+
+// Read only the current chat's bounded archive. A later owner request grants
+// discovery; importing remains a separate tool call with live revalidation.
+export function containerAttachments(config, turn, now = Date.now()) {
+  if (!containerAllowed(config, turn)) return [];
+  const triggers = (turn.triggerEntries || []).filter(entry => entry && !entry.self);
+  const request = triggers.at(-1);
+  if (!request || String(request.senderId) !== String(config.admin?.ownerUin || '').trim()) return [];
+  const text = String(request.text || '');
+  const references = [...text.matchAll(/(?:#|message[_ ]?id\s*[:：=]?\s*|消息\s*(?:id|编号)?\s*[:：#=]?\s*)(-?\d+)\b/giu)].map(match => match[1]);
+  const replyId = request.reply?.messageId ?? request.reply?.mid;
+  if (replyId != null) references.push(String(replyId));
+  const action = /打开|查看|看看|读取|读一下|解压|导入|分析|检查|处理|open|read|inspect|import|unzip/iu.test(text)
+    && !/(?:不要|别|不用|不必).{0,6}(?:打开|查看|看看|读取|解压|导入|分析|检查|处理)/u.test(text);
+  const recentRequest = action && (references.length || /附件|文件|压缩包|刚(?:才|发)|最近|上[一个条]|之前|zip\b|attachment|file/iu.test(text)
+    || /^(?:嗯[嗯，, ]*|好[的吧，, ]*|那|请|帮我|你|可以|能不能)*\s*(?:打开|看看|查看|解压|读取|导入)(?:一下|吧|啊|呀|嘛|它|这个|那个|看看|看下|看一看|吗)*[。！!？?\s]*$/u.test(text));
+  const currentKeys = new Set(triggers.map(entry => String(entry.mid ?? entry.id)));
+  const recent = recentRequest ? (turn.recentEntries?.() || []).slice(-50) : [];
+  const entries = [...triggers, ...recent.slice().reverse()];
+  const seen = new Set(), files = [];
+  for (const entry of entries) {
+    if (!entry || entry.self || String(entry.senderId) !== String(config.admin?.ownerUin || '').trim()
+      || (entry.chatKey && entry.chatKey !== turn.chatKey) || (!currentKeys.has(String(entry.mid ?? entry.id)) && entry.chatKey !== turn.chatKey)
+      || (entry.eventKind && entry.eventKind !== 'message') || entry.temporary || entry.noStore
+      || entry.mid == null || !Number.isFinite(entry.ts) || entry.ts > now || now - entry.ts > ATTACHMENT_WINDOW_MS
+      || /^(?:这条|本轮|这次)(?:消息)?(?:不要记|别记|不保存)/u.test(String(entry.text || ''))) continue;
+    if (references.length && !references.includes(String(entry.mid))) continue;
+    if (!currentKeys.has(String(entry.mid ?? entry.id)) && !recentRequest) continue;
+    try { if (turn.attachmentAllowed && turn.attachmentAllowed(entry) !== true) continue; } catch { continue; }
+    for (const file of entry.media || []) {
+      if (file?.kind !== 'file' || typeof file.file !== 'string' || !file.file.trim() || file.temporary || file.noStore) continue;
+      const key = JSON.stringify([String(entry.mid), file.fileSegId || '', file.file, file.url || '']);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      files.push({ ...file, sourceMessageId: String(entry.mid), sourceEntryId: String(entry.id ?? ''), sourceTs: entry.ts, attachmentKey: key });
+      if (files.length >= ATTACHMENT_COUNT) return files;
+    }
+  }
+  return files;
+}
 
 export function containerAllowed(config, turn) {
   const owner = String(config.admin?.ownerUin || '').trim();
@@ -229,23 +271,26 @@ export function containerTools(getConfig, turn) {
     return { content: '容器资料读取未完成', isError: true };
   }
   }
-  if (turn.attachments?.length) tools.push({
+  const attachments = containerAttachments(getConfig(), turn);
+  if (attachments.length) tools.push({
     name: 'linux_import_qq_file',
-    description: '把本轮 QQ 附件下载到容器 /workspace/inbox，单个文件最多 16 MiB。参数为附件序号，从 1 开始。可选附件：'
-      + JSON.stringify(turn.attachments.map((file, index) => [index + 1, file.file])),
+    description: '按管理员本轮指示，把本轮或当前会话最近 30 分钟内授权的 QQ 附件下载到容器 /workspace/inbox，单个文件最多 16 MiB；不会自动解压或执行。参数为附件序号，从 1 开始。候选含来源消息 ID 和文件名：'
+      + JSON.stringify(attachments.map((file, index) => ({ index: index + 1, messageId: file.sourceMessageId, name: file.file }))),
     parameters: { type: 'object', properties: { index: { type: 'integer' } }, required: ['index'] },
     execute: async (ctx, { index }) => {
-      const attachment = Number.isInteger(index) ? turn.attachments[index - 1] : null;
-      if (!attachment || !containerAllowed(getConfig(), turn)) return { content: '附件不可用', isError: true };
+      const attachment = Number.isInteger(index) ? attachments[index - 1] : null;
+      const available = () => attachment && (!ctx.chatKey || ctx.chatKey === turn.chatKey)
+        && containerAttachments(getConfig(), turn).some(file => file.attachmentKey === attachment.attachmentKey);
+      if (!available()) return { content: '附件不可用或授权已过期', isError: true };
       const signal = AbortSignal.any([AbortSignal.timeout(60000), ...(ctx.signal ? [ctx.signal] : [])]);
       try {
-        const url = await resolveFileSegmentUrl(ctx, attachment, { signal }) || attachment.url;
+        const url = await resolveFileSegmentUrl({ ...ctx, chatKey: turn.chatKey }, attachment, { signal }) || attachment.url;
         if (!url) return { content: 'QQ 协议端没有提供附件下载地址', isError: true };
         const { buffer } = await safeFetchBinary(url, ATTACHMENT_LIMIT, signal, { allowPrivate: false });
-        if (!containerAllowed(getConfig(), turn)) return { content: '容器访问已关闭', isError: true };
+        if (!available()) return { content: '附件不可用或授权已过期', isError: true };
         const name = attachment.file.split(/[\\/]/).at(-1).replace(/[\x00-\x1f\x7f]/g, '_');
         const result = await containerRequest({ action: 'import', name, size: buffer.length }, signal, buffer);
-        return { content: JSON.stringify(result) };
+        return { content: JSON.stringify({ ...result, sourceMessageId: attachment.sourceMessageId, name }) };
       } catch {
         return { content: '附件导入未确认。请检查文件是否过期、是否超过 16 MiB，以及容器是否运行。', isError: true };
       }

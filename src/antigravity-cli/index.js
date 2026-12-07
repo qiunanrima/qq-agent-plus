@@ -186,6 +186,8 @@ export async function antigravityCompletion({ config, messages, tools, toolChoic
       });
       child.stdin.on('error', () => { if (!hostFinished) stop(new Error('Antigravity input closed')); });
       child.on('close', code => {
+        // The process can exit after finish before another event or guard tick.
+        hostFinished ||= invocation?.finished() === true;
         if ((failure || hostFinished) && child.pid && process.platform !== 'win32') {
           try { process.kill(-child.pid, 'SIGKILL'); } catch { /* already exited */ }
         }
@@ -214,6 +216,7 @@ export async function antigravityCompletion({ config, messages, tools, toolChoic
       child.stdin.write(JSON.stringify({ event: 'user', message: { content: prompt } }) + '\n');
     });
     if (invocation) {
+      if (!invocation.finished() && mcpRun.hasUnhandledFailure?.()) throw new Error('Antigravity host run has an unhandled tool failure');
       if (!invocation.finished()) assertAntigravityResponse(result?.response);
       if (!['SUCCESS', 'HOST_FINISHED'].includes(result?.status) || result.denied_actions?.length) throw new Error('Antigravity MCP run did not succeed');
       if (result.status === 'HOST_FINISHED' && !invocation.finished()) throw new Error('Antigravity host finish was not confirmed');

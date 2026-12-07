@@ -51,10 +51,13 @@ export class MemoryV2WorkHost extends MemoryV2Work {
       budgetBucket: ({ tier }) => ({ ...resourceBucket(descriptor()), tokens: tier === 'executor' ? 16000 : 2000,
         cap: normalizeMaintenanceConfig(memory.config().memoryV2?.maintenance).dailyCaps[tier] }),
       complete: complete ? async request => {
+        const bucket = descriptor(request);
         const result = await complete(request);
-        const usage = result.usage?.input !== undefined ? result.usage : providerUsage(result);
+        const usage = providerUsage(result);
         return { message: result.message || result.choices?.[0]?.message,
-          usage: usage ? { ...usage, ...resourceBucket({ ...descriptor(), ...result }) } : null };
+          usage: usage ? { ...usage, ...resourceBucket({ ...bucket, ...result,
+            provider: result.provider || result.usage?.provider || bucket.provider,
+            model: result.model || result.usage?.model || bucket.model }) } : null };
       } : null,
       authorize: adapters.authorize || memory.authorize,
       verifyOwner: adapters.verifyOwner || (({ context, ownerId }) => ownerId === context.actorId

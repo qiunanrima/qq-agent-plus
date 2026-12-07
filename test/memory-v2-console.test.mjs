@@ -95,6 +95,9 @@ test('P1 composed host, authenticated console and privacy boundaries', async t =
       return { message_id: messageId };
     };
     app.orchestrator.onIncoming = () => {};
+    // Every model script below belongs to an explicit wake. Aborted leases can
+    // become readable during a later case; drain must not consume its script.
+    app.orchestrator.scheduleWake = () => {};
     origin = `http://127.0.0.1:${await app.start()}`;
     clearInterval(app.orchestrator.retryTimer); app.orchestrator.stopReminderLoop();
   }
@@ -378,6 +381,17 @@ test('P1 composed host, authenticated console and privacy boundaries', async t =
     for (const change of ['permission-revoked', 'authorization-unavailable', 'bot-switched', 'disabled', 'destination-removed']) {
       let release; let round = 0;
       const bot = app.onebot.selfInfo;
+      let now = Date.now();
+      const clock = change === 'permission-revoked' ? sub.mock.method(Date, 'now', () => now) : null;
+      const scheduled = sub.mock.method(app.orchestrator, 'scheduleWake');
+      if (clock) {
+        // Reproduce the former cases' cancelled leases becoming due between
+        // this wake's claim and completion, without waiting for a real timer.
+        await app.onebot.onEvent(event('SYNTHETIC_DELAYED_PRIVATE_RETRY'));
+        const lease = app.store.claimUnread('private:10001');
+        assert.ok(lease);
+        app.store.failLease(lease.id, 'Synthetic cancelled run', { retryable: true, delayMs: 5000 });
+      }
       await request('POST', '/api/config', { send: { typingIndicator: true } });
       const typing = sub.mock.method(app.onebot, 'setInputStatus', async () => new Promise(resolve => { release = resolve; }));
       model = () => ++round === 1 ? calls(['summarize_mail', {}])
@@ -386,6 +400,7 @@ test('P1 composed host, authenticated console and privacy boundaries', async t =
       const pending = app.orchestrator.wake('private:10001');
       try {
         await waitFor(() => release);
+        if (clock) now += 5001;
         if (change === 'permission-revoked') mailAllowed = false;
         else if (change === 'authorization-unavailable') authorizationUnavailable = true;
         else if (change === 'bot-switched') app.onebot.selfInfo = { user_id: 99999, nickname: 'Synthetic other bot' };
@@ -394,12 +409,21 @@ test('P1 composed host, authenticated console and privacy boundaries', async t =
         const before = deliveries.length;
         release(); const run = await pending;
         assert.equal(deliveries.length, before, change);
+        if (clock) {
+          assert.equal(scheduled.mock.calls.some(call => call.arguments[0] === 'private:10001'), true,
+            'the real orchestrator attempted to drain the now-due retry');
+          assert.ok(app.store.unreadCount('private:10001') > 0, 'retry remains available for an explicit wake');
+          assert.equal(app.orchestrator.pendingWake.size, 0, 'manual fixture must not install a drain timer');
+          assert.equal(app.orchestrator.wakeTimers.size, 0);
+          assert.equal(app.orchestrator.runTasks.size, 0);
+        }
         const detail = (await request('GET', `/api/sessions/${run.sessionId}`)).body;
         assert.equal(detail.privateContext, true);
         assert.doesNotMatch(JSON.stringify(detail), new RegExp(MAIL));
         assert.equal(app.store.getConversationThread('private:10001'), null);
       } finally {
         release?.(); await pending;
+        clock?.mock.restore(); scheduled.mock.restore();
         typing.mock.restore(); mailAllowed = true; authorizationUnavailable = false; app.onebot.selfInfo = bot;
         await request('POST', '/api/config', { memoryV2: { enabled: true }, send: { typingIndicator: false },
           allow: { private: ['10001', '10002'] } });

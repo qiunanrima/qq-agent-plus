@@ -153,6 +153,7 @@ export async function acpCompletion({ config, invocation, prompt, mcpRun, signal
       throw error;
     }
     if (invocation.finished()) hostFinished = true;
+    if (!hostFinished && mcpRun.hasUnhandledFailure?.()) throw new Error('Antigravity host run has an unhandled tool failure');
     // A protocol-only turn must leave either a host tool result or model text.
     // An empty end_turn is not evidence that the incoming message was handled.
     if (!hostFinished && !response.trim() && invocation.calls() === 0) {

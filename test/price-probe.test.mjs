@@ -61,6 +61,110 @@ test('没给汇率就用 7.2，并在条目备注里写明', () => {
   assert.match(table.prices.x.note, /汇率 7.2/);
 });
 
+test('one-api 倍率表：数字和数字串的零倍率保留，缺失补全倍率才默认 1', () => {
+  const data = [
+    { model_name: 'free', model_ratio: 0, completion_ratio: 4 },
+    { model_name: 'free-string', model_ratio: '0', completion_ratio: '0' },
+    { model_name: 'free-output', model_ratio: 1, completion_ratio: 0 },
+    { model: 'free-output-alias', ratio: '1', completion_ratio: '0' },
+    { model: 'free-alias', ratio: '0' },
+    { model_name: 'zero-primary', model_ratio: 0, ratio: 5 },
+    { model_name: 'default-completion', model_ratio: 1 }
+  ];
+  for (const payload of [data, { data }]) {
+    const table = probe.oneApiPricesToTable(payload, 7.2);
+    assert.equal(table.skipped, 0);
+    assert.equal(Object.keys(table.prices).length, data.length);
+    for (const model of ['free', 'free-string', 'free-alias', 'zero-primary']) {
+      assert.equal(table.prices[model].in, 0, model);
+      assert.equal(table.prices[model].out, 0, model);
+      assert.equal(table.prices[model].cached, 0, model);
+    }
+    for (const model of ['free-output', 'free-output-alias']) {
+      assert.equal(table.prices[model].in, 14.4, model);
+      assert.equal(table.prices[model].out, 0, model);
+      assert.equal(table.prices[model].cached, 14.4, model);
+      assert.match(table.prices[model].note, /补全 0/);
+    }
+    assert.equal(table.prices['default-completion'].out, 14.4);
+  }
+});
+
+test('one-api 倍率表：缺失模型倍率、显式坏值和负数跳过，不改成免费或默认倍率', () => {
+  const invalid = [undefined, null, '', '  ', true, false, [], [0], {}, 'invalid', NaN, Infinity, -Infinity, -1, '-1'];
+  const data = [
+    { model_name: 'missing-model' },
+    { model_name: 'per-call-free', model_ratio: 0, quota_type: 1 },
+    { model_name: 'valid-default', model_ratio: 1 },
+    { model_name: 'valid-free', model_ratio: 0, completion_ratio: 0 }
+  ];
+  for (const [index, value] of invalid.entries()) {
+    data.push(
+      { model_name: `bad-model-${index}`, model_ratio: value, ratio: 1 },
+      { model_name: `bad-alias-${index}`, ratio: value },
+      { model_name: `bad-completion-${index}`, model_ratio: 1, completion_ratio: value },
+      { model_name: `bad-free-completion-${index}`, model_ratio: 0, completion_ratio: value }
+    );
+  }
+  for (const payload of [data, { data }]) {
+    const table = probe.oneApiPricesToTable(payload, 7.2);
+    assert.deepEqual(Object.keys(table.prices), ['valid-default', 'valid-free']);
+    assert.equal(table.skipped, data.length - 2);
+  }
+});
+
+test('one-api 分组倍率：显式零保留，坏值不冒充免费分组', () => {
+  for (const zero of [0, '0']) {
+    const group_ratio = { vip: 0.8, default: zero };
+    assert.deepEqual(probe.pickGroupRatio(group_ratio), { group: 'default', ratio: 0 });
+    const table = probe.oneApiPricesToTable({ data: ONE_API.data, group_ratio }, 7.2);
+    assert.equal(table.groupRatio, 0);
+    assert.equal(table.prices['glm/glm-5.3'].in, 0);
+    assert.equal(table.prices['glm/glm-5.3'].out, 0);
+    assert.equal(table.prices['glm/glm-5.3'].cached, 0);
+  }
+  for (const invalid of [null, '', false, [], -1, 'invalid']) {
+    assert.deepEqual(probe.pickGroupRatio({ default: invalid, vip: 0.8 }), { group: 'vip', ratio: 0.8 });
+  }
+  assert.deepEqual(probe.pickGroupRatio({ default: -1 }), { group: '', ratio: 1 });
+});
+
+test('探测：只有零模型倍率时也识别面板，所有载荷形状和模型字段一致', async () => {
+  for (const wrap of [(data) => data, (data) => ({ data })]) {
+    for (const modelFields of [{ model_name: 'free', model_ratio: 0 }, { model: 'free', ratio: '0' }]) {
+      const fake = fakeFetch({ '/api/pricing': wrap([{ ...modelFields, completion_ratio: 0 }]) });
+      const res = await probe.probeChannelPrices({ url: 'https://free.example.com', usdRate: 7.2, fetchImpl: fake });
+      assert.equal(res.ok, true, res.error);
+      assert.equal(res.kind, 'one-api');
+      assert.equal(res.modelCount, 1);
+      assert.equal(res.skipped, 0);
+      assert.equal(res.prices.free.in, 0);
+      assert.equal(res.prices.free.out, 0);
+      assert.equal(res.prices.free.cached, 0);
+      assert.deepEqual(fake.calls, ['https://free.example.com/api/pricing']);
+    }
+  }
+});
+
+test('探测：免费输出保持零，坏倍率计入跳过条目', async () => {
+  const fake = fakeFetch({
+    '/api/pricing': {
+      data: [
+        { model_name: 'free-output', model_ratio: 1, completion_ratio: '0' },
+        { model_name: 'negative-model', model_ratio: -1 },
+        { model_name: 'negative-completion', model_ratio: 1, completion_ratio: -1 },
+        { model_name: 'null-completion', model_ratio: 1, completion_ratio: null }
+      ]
+    }
+  });
+  const res = await probe.probeChannelPrices({ url: 'https://free.example.com', usdRate: 7.2, fetchImpl: fake });
+  assert.equal(res.ok, true, res.error);
+  assert.equal(res.modelCount, 1);
+  assert.equal(res.skipped, 3);
+  assert.equal(res.prices['free-output'].in, 14.4);
+  assert.equal(res.prices['free-output'].out, 0);
+});
+
 test('探测：识别 one-api 站点，并从 /api/status 取汇率', async () => {
   const github = fakeFetch({
     '/api/pricing': ONE_API,

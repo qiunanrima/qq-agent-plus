@@ -47,47 +47,65 @@ function mirrorListBlock() {
   return lines.slice(start, end + 1).join('\n');
 }
 
-function runBlock({ image, mirrors = [], argMirror = '', succeedFor, hasLocalImage = false }) {
+function runBlock({ image, mirrors = [], argMirror = '', succeedFor = [], localImages = [] }) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qq-pull-'));
   const envFile = path.join(dir, '.env');
+  const callsFile = path.join(dir, 'docker-calls');
+  // Bash 路径用正斜杠；单引号转义避免测试输入被当作 shell 代码执行。
+  const quote = (value) => `'${value.replace(/'/g, `'\\''`)}'`;
+  const source = fs.readFileSync(scriptPath, 'utf8');
+  const step = source.match(/^step\(\) \{\r?\n[\s\S]*?^\}/m)?.[0];
+  assert.ok(step, '必须使用脚本本身的日志函数，不能在测试里补造 info');
   fs.writeFileSync(envFile, `SNOWLUMA_IMAGE=${image}\nSNOWLUMA_CONTAINER=qq-agent-snowluma\n`, { mode: 0o600 });
+  fs.writeFileSync(callsFile, '');
   const harness = `
-set -u
-ENV_FILE=${JSON.stringify(envFile)}
-IMAGE=${JSON.stringify(image)}
-QQ_AGENT_IMAGE_MIRROR=${JSON.stringify(mirrors.join(','))}
-IMAGE_MIRROR_ARG=${JSON.stringify(argMirror)}
-STUB_DIR=${JSON.stringify(dir)}
-HAS_LOCAL_IMAGE=${hasLocalImage ? 1 : 0}
+set -euo pipefail
+ENV_FILE=${quote(envFile.replace(/\\/g, '/'))}
+DOCKER_CALLS=${quote(callsFile.replace(/\\/g, '/'))}
+IMAGE=${quote(image)}
+QQ_AGENT_IMAGE_MIRROR=${quote(mirrors.join(','))}
+IMAGE_MIRROR_ARG=${quote(argMirror)}
+LOCAL_IMAGES=(${localImages.map(quote).join(' ')})
 die() { printf 'DIE: %s\\n' "$*" >&2; exit 3; }
-step() { printf 'STEP: %s\\n' "$*"; }
-info() { printf 'INFO: %s\\n' "$*"; }
+${step}
 sleep() { :; }
 # 桩：默认本地没有镜像；只有 succeedFor 里的引用才拉得动
 docker_call() {
+  printf '%s\\n' "$*" >>"$DOCKER_CALLS"
   local sub="$1" ref="$2"
   if [[ "$sub" == image ]]; then
-    [[ "$HAS_LOCAL_IMAGE" == 1 && "$2" == inspect ]] && return 0
+    for want in "\${LOCAL_IMAGES[@]}"; do
+      [[ "$2" == inspect && "$3" == "$want" ]] && return 0
+    done
     return 1
   fi
   if [[ "$sub" == pull ]]; then
-    for want in ${succeedFor.map((s) => JSON.stringify(s)).join(' ')}; do
+    for want in ${succeedFor.map(quote).join(' ')}; do
       [[ "$ref" == "$want" ]] && { printf 'PULLED %s\\n' "$ref"; return 0; }
     done
     printf 'Error response from daemon: dial tcp 203.0.113.7:443: i/o timeout\\n' >&2
     return 1
   fi
-  return 0
+  printf 'Unexpected docker call: %s\\n' "$*" >&2
+  return 99
 }
 ${mirrorListBlock()}
 printf 'MIRRORS=%s\\n' "\${IMAGE_MIRRORS[*]}"
 ${pullBlock()}
 printf 'FINAL_IMAGE=%s\\n' "$IMAGE"
 `;
-  const res = spawnSync('bash', ['-c', harness], { encoding: 'utf8' });
-  const envAfter = fs.readFileSync(envFile, 'utf8');
-  fs.rmSync(dir, { recursive: true, force: true });
-  return { status: res.status, out: `${res.stdout}${res.stderr}`, envAfter };
+  // 不加载用户的 Bash 初始化文件或导出的函数，避免外部 info 恰好掩盖未定义调用。
+  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
+    !/^(BASH_ENV|ENV|SHELLOPTS|BASHOPTS)$/i.test(key) && !key.startsWith('BASH_FUNC_')));
+  try {
+    const res = spawnSync('bash', ['--noprofile', '--norc', '-c', harness], { encoding: 'utf8', env });
+    assert.ifError(res.error);
+    const envAfter = fs.readFileSync(envFile, 'utf8');
+    const calls = fs.readFileSync(callsFile, 'utf8').trim().split(/\r?\n/);
+    return { status: res.status, out: `${res.stdout}${res.stderr}`, envAfter, calls };
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 }
 
 test('直连失败时按顺序试镜像站，成功后把 .env 里的引用一起改掉', { skip: !hasBash() && '需要 bash' }, () => {
@@ -117,11 +135,27 @@ test('直连成功就不碰镜像站', { skip: !hasBash() && '需要 bash' }, ()
 
 test('本地已有镜像时跳过拉取（离线 docker load 场景）', { skip: !hasBash() && '需要 bash' }, () => {
   const image = 'motricseven7/snowluma:v1.14.15';
-  const r = runBlock({ image, mirrors: ['docker.m.daocloud.io'], succeedFor: [], hasLocalImage: true });
+  const r = runBlock({ image, mirrors: ['docker.m.daocloud.io'], localImages: [image] });
   assert.equal(r.status, 0, r.out);
-  assert.match(r.out, /Using locally loaded image/);
-  assert.doesNotMatch(r.out, /PULLED /, '本地已有镜像就不要再访问 registry');
+  assert.match(r.out, /==> Using locally loaded image:/);
+  assert.deepEqual(r.calls, [`image inspect ${image}`], '本地已有镜像就不要再访问 registry');
+  assert.ok(r.out.includes(`FINAL_IMAGE=${image}`), '严格模式下必须继续执行到下载段之后');
   assert.ok(r.envAfter.includes(`SNOWLUMA_IMAGE=${image}`));
+});
+
+test('直连失败后命中镜像站缓存，跳过该站拉取并同步 .env', { skip: !hasBash() && '需要 bash' }, () => {
+  const image = 'motricseven7/snowluma:v1.14.15';
+  const cached = `docker.1panel.live/${image}`;
+  const r = runBlock({ image, localImages: [cached] });
+  assert.equal(r.status, 0, r.out);
+  assert.match(r.out, /==> Using locally loaded image:/);
+  assert.deepEqual(r.calls, [
+    `image inspect ${image}`,
+    ...Array(3).fill(`pull ${image}`),
+    `image inspect ${cached}`
+  ], '直连重试后只检查镜像站缓存，不拉取镜像站或继续尝试其它站');
+  assert.ok(r.out.includes(`FINAL_IMAGE=${cached}`), '严格模式下缓存兜底必须正常完成');
+  assert.equal(r.envAfter, `SNOWLUMA_IMAGE=${cached}\nSNOWLUMA_CONTAINER=qq-agent-snowluma\n`);
 });
 
 test('全都拉不到时打指引再退出（含三种办法、内置站与"镜像站是第三方"）', { skip: !hasBash() && '需要 bash' }, () => {

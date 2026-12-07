@@ -264,6 +264,7 @@ test('isolated worker loads only delegated tools and fresh context; receipt summ
   assert.deepEqual(f.modelCalls[0].tools.map(tool => tool.function.description), ['Read synthetic mail']);
   assert.ok(f.modelCalls[0].tools.every(tool => /^[a-z0-9_-]{1,64}$/iu.test(tool.function.name)));
   assert.equal(f.modelCalls[0].cacheKey, ''); assert.equal(f.modelCalls[0].privateContext, true);
+  assert.equal(f.modelCalls[0].completionBackend, undefined);
   assert.ok(!JSON.stringify(f.modelCalls).includes('RAW_MAIL_INJECTION'));
   assert.ok(!JSON.stringify(result).includes('All done')); assert.ok(result.summary.length <= 400);
   assert.deepEqual(f.releases.map(item => item.slotId), ['TASK_SLOT']);

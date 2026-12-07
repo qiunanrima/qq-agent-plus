@@ -35,8 +35,19 @@ async function waitFor(predicate, timeoutMs = 5000, stepMs = 25) {
     if (predicate()) return true;
     await new Promise((resolve) => setTimeout(resolve, stepMs));
   }
-  return false;
+  // 定时器可能因进程负载晚醒；返回前仍须检查这次轮询已经可见的状态。
+  return Boolean(predicate());
 }
+
+test('等待状态：最后一次轮询跨过截止时间时仍检查已达成的目标', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 0 });
+  let ready = false;
+  setTimeout(() => { ready = true; }, 25);
+  const pending = waitFor(() => ready, 20, 25);
+  t.mock.timers.tick(25);
+  assert.equal(await pending, true);
+  assert.equal(await waitFor(() => false, 0), false, '目标未达成时仍须超时失败');
+});
 
 test('manifest 校验 fail-closed：坏形状逐一被拒，并给出可读原因', () => {
   const base = { id: 'demo', apiVersion: 1, name: '演示', version: '1.0.0', capabilities: ['tools'] };
@@ -246,12 +257,13 @@ test('崩溃：进程退出后自动重启，连续崩够次数就停用（不�
       '进程退出必须标成 E_PLUGIN_DOWN；否则 registry 会当确定失败退款，模型重试会重复写');
     return true;
   });
-  assert.equal(await waitFor(() => host.state === 'running' && host.restarts === 1), true,
+  // 单次 init 本身允许 5 秒，等待重启还要覆盖退避与子进程调度。
+  assert.equal(await waitFor(() => host.state === 'running' && host.restarts === 1, 10000), true,
     `崩一次后应自动重启（state=${host.state}, restarts=${host.restarts}）`);
 
   await assert.rejects(() => host.callTool('boom', {}), /退出/);
   // 等"重启完成"而不是只等计数：restarts 在重启动作开始时就加了，此刻进程可能还没起来
-  assert.equal(await waitFor(() => host.state === 'running' && host.restarts === 2), true,
+  assert.equal(await waitFor(() => host.state === 'running' && host.restarts === 2, 10000), true,
     `第二次崩溃后也要回到 running（state=${host.state}, restarts=${host.restarts}）`);
 
   await assert.rejects(() => host.callTool('boom', {}), /退出/);

@@ -12,6 +12,23 @@ const modes = new Set(['current', 'history', 'explicit', 'automatic', 'tool']);
 const bounded = (n, min, max) => Number.isSafeInteger(n) && n >= min && n <= max;
 const aliasTypes = new Set(['name', 'nickname', 'acronym', 'phrase']);
 const tagTypes = new Set(['topic', 'person', 'keyword', 'project']);
+const provenanceWhere = `m.epistemic_type!='fiction' AND m.mention_policy!='no_disclosure'
+  AND NOT EXISTS (SELECT 1 FROM tombstones t WHERE t.scope_id=m.source_scope AND t.target_type='memory' AND t.target_id=m.memory_id)
+  AND EXISTS (SELECT 1 FROM raw_events e WHERE e.sequence=m.source_sequence AND e.scope_id=m.source_scope AND e.actor_id=m.subject_id
+    AND NOT EXISTS (SELECT 1 FROM tombstones t WHERE t.scope_id=e.scope_id AND t.target_type='event' AND t.target_id=e.event_id))
+  AND NOT EXISTS (SELECT 1 FROM memory_lineage l LEFT JOIN raw_events e ON e.event_id=l.parent_id
+    WHERE l.child_type='memory' AND l.child_id=m.memory_id AND l.parent_type='event'
+    AND (e.event_id IS NULL OR e.scope_id!=m.source_scope OR e.actor_id!=m.subject_id
+      OR EXISTS (SELECT 1 FROM tombstones t WHERE t.scope_id=e.scope_id AND t.target_type='event' AND t.target_id=e.event_id)))`;
+// Discovery must exclude rows that a history rebuild would skip. Otherwise a
+// permanently blocked missing vector can continually reopen a completed job.
+// Keep canStore/#roots and the epoch checks at dispatch/commit as the authority.
+const vectorIndexableWhere = `${provenanceWhere} AND m.source_scope=m.disclosure_scope AND m.disclosure_scope=d.scope_id AND m.status!='revoked' AND m.valid_from<=?
+  AND NOT EXISTS (SELECT 1 FROM memory_policy_rules p WHERE p.scope_id=m.source_scope AND p.actor_id=m.subject_id
+    AND (p.selector='*' OR instr(memory_retrieval_normalize(m.content),p.selector)>0
+      OR EXISTS (SELECT 1 FROM raw_events e WHERE (e.sequence=m.source_sequence OR e.event_id IN
+        (SELECT parent_id FROM memory_lineage WHERE child_type='memory' AND child_id=m.memory_id AND parent_type='event'))
+        AND instr(memory_retrieval_normalize(e.content),p.selector)>0)))`;
 
 // FTS5 unicode61 does not segment Chinese. Encode deterministic local CJK
 // unigrams/bigrams/trigrams as ASCII tokens; never interpolate MATCH syntax.
@@ -28,6 +45,7 @@ export function ftsTerms(text) {
 export class MemoryRetrieval {
   #cache = new Map();
   #running = new Set();
+  #pendingEmbeddings = new Map();
   #signature = '';
   #adapter = null;
   #generation = 0;
@@ -35,6 +53,7 @@ export class MemoryRetrieval {
     guard = () => {}, invalidate = () => {} } = {}) {
     this.store = store; this.db = store.db; this.config = config; this.adapter = embeddingAdapter;
     this.budget = budget; this.guard = guard; this.bump = invalidate; this.lastError = '';
+    this.db.function('memory_retrieval_normalize', { deterministic: true }, normalizeText);
     store.transaction(() => {
       if (this.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='memory_retrieval_schema'").get()) {
         const versions = this.db.prepare('SELECT version FROM memory_retrieval_schema').all();
@@ -47,9 +66,20 @@ export class MemoryRetrieval {
       this.ftsAvailable = true;
     } catch { this.ftsAvailable = false; }
   }
+  async drain() {
+    // A cancelled consumer may finish before provider usage arrives. Keep the
+    // database open for accounting up to the original request deadline; an
+    // unresponsive provider must not prevent shutdown indefinitely.
+    await Promise.allSettled([...this.#pendingEmbeddings].map(async ([work, deadline]) => {
+      let timer;
+      try {
+        await Promise.race([work, new Promise(resolve => { timer = setTimeout(resolve, Math.max(0, deadline - Date.now())); })]);
+      } finally { clearTimeout(timer); }
+    }));
+  }
   settings() { return normalizeRetrievalConfig(this.config()); }
   descriptor() {
-    const adapter = this.adapter;
+    const adapter = typeof this.adapter === 'function' ? this.adapter() : this.adapter;
     if (!this.settings().vectorsEnabled || !adapter) return null;
     if (typeof adapter.encode !== 'function' || !bounded(adapter.dimensions, 1, 4096)
       || ![adapter.modelVersion, adapter.provider].every(value => typeof value === 'string' && /^[\w./:@+-]{1,160}$/u.test(value))) throw memoryError('INVALID_EMBEDDING_ADAPTER');
@@ -61,8 +91,9 @@ export class MemoryRetrieval {
   }
   synchronize() {
     const signature = JSON.stringify(this.settings());
-    if (signature !== this.#signature || this.adapter !== this.#adapter) {
-      this.#signature = signature; this.#adapter = this.adapter; this.#generation++; this.invalidate();
+    const adapter = this.descriptor()?.adapter || null;
+    if (signature !== this.#signature || adapter !== this.#adapter) {
+      this.#signature = signature; this.#adapter = adapter; this.#generation++; this.invalidate();
     }
     return this.#generation;
   }
@@ -100,14 +131,7 @@ export class MemoryRetrieval {
   #authorized(ctx, options) {
     this.store.assertContext(ctx);
     const params = [ctx.scopeId, ctx.scopeId, this.store.now()];
-    let where = `m.disclosure_scope=? AND m.source_scope=? AND m.epistemic_type!='fiction' AND m.mention_policy!='no_disclosure' AND m.valid_from<=?
-      AND NOT EXISTS (SELECT 1 FROM tombstones t WHERE t.scope_id=m.source_scope AND t.target_type='memory' AND t.target_id=m.memory_id)
-      AND EXISTS (SELECT 1 FROM raw_events e WHERE e.sequence=m.source_sequence AND e.scope_id=m.source_scope AND e.actor_id=m.subject_id
-        AND NOT EXISTS (SELECT 1 FROM tombstones t WHERE t.scope_id=e.scope_id AND t.target_type='event' AND t.target_id=e.event_id))
-      AND NOT EXISTS (SELECT 1 FROM memory_lineage l LEFT JOIN raw_events e ON e.event_id=l.parent_id
-        WHERE l.child_type='memory' AND l.child_id=m.memory_id AND l.parent_type='event'
-        AND (e.event_id IS NULL OR e.scope_id!=m.source_scope OR e.actor_id!=m.subject_id
-          OR EXISTS (SELECT 1 FROM tombstones t WHERE t.scope_id=e.scope_id AND t.target_type='event' AND t.target_id=e.event_id)))`;
+    let where = `m.disclosure_scope=? AND m.source_scope=? AND m.valid_from<=? AND ${provenanceWhere}`;
     if (options.mode !== 'history') {
       where += " AND m.status IN ('active','dormant') AND (m.valid_until IS NULL OR m.valid_until>?)"; params.push(this.store.now());
     } else where += " AND m.status!='revoked'";
@@ -252,7 +276,7 @@ export class MemoryRetrieval {
   }
   simulate(ctx, raw = {}) {
     const options = this.#options(raw), ticket = this.store.ticket(ctx), descriptor = this.descriptor();
-    const cached = descriptor && this.#signature === JSON.stringify(this.settings()) && this.#adapter === this.adapter
+    const cached = descriptor && this.#signature === JSON.stringify(this.settings()) && this.#adapter === descriptor.adapter
       && this.#cache.get(this.#cacheKey(ctx, ticket, descriptor, options.query));
     const result = this.search(ctx, options, { descriptor, queryVector: cached && cached.expires > this.store.now() ? cached.vector : null });
     if (descriptor && (!cached || cached.expires <= this.store.now())) result.trace.degraded.push('VECTOR_QUERY_UNAVAILABLE');
@@ -275,6 +299,9 @@ export class MemoryRetrieval {
         check();
         return descriptor.adapter.encode(texts, { scopeId: ctx.scopeId, actorId: ctx.actorId, purpose: tier === 'recall' ? 'query' : 'rebuild', signal: callSignal });
       });
+      this.#pendingEmbeddings.set(work, Date.now() + settings.timeoutMs);
+      const settled = () => this.#pendingEmbeddings.delete(work);
+      work.then(settled, settled);
       const result = await new Promise((resolve, reject) => {
         const abort = () => reject(callSignal.reason || memoryError('EMBEDDING_UNAVAILABLE'));
         callSignal.addEventListener('abort', abort, { once: true });
@@ -327,10 +354,19 @@ export class MemoryRetrieval {
       const through = this.db.prepare(`SELECT coalesce(max(search_id),0) AS n FROM memory_search_documents d JOIN memories m USING(memory_id)
         WHERE d.scope_id=? AND m.subject_id=?`).get(ctx.scopeId, ctx.actorId).n;
       const old = this.db.prepare('SELECT * FROM memory_rebuilds WHERE scope_id=? AND channel=? AND model_version=? AND dimensions=? AND actor_id=?').get(...key);
+      // A completed cursor records that rows were visited, not that hidden rows
+      // were encoded. Reopen at the first currently indexable hole, including
+      // holes preceding newly appended documents. Review/backoff/leases stay put.
+      const missing = !restart && channel === 'vector' && old?.status === 'completed'
+        ? this.db.prepare(`SELECT d.search_id FROM memory_search_documents d JOIN memories m USING(memory_id)
+          WHERE d.scope_id=? AND m.subject_id=? AND d.search_id<=?
+          AND NOT EXISTS (SELECT 1 FROM memory_vectors v WHERE v.search_id=d.search_id AND v.model_version=? AND v.dimensions=?)
+          AND ${vectorIndexableWhere} ORDER BY d.search_id LIMIT 1`)
+          .get(ctx.scopeId, ctx.actorId, old.cursor, descriptor.indexVersion, descriptor.dimensions, this.store.now()) : null;
       if (!old) this.db.prepare("INSERT INTO memory_rebuilds(scope_id,channel,model_version,dimensions,actor_id,through_id,status) VALUES(?,?,?,?,?,?,'pending')").run(...key, through);
-      else if (restart || old.status === 'completed' && through > old.through_id) this.db.prepare(`UPDATE memory_rebuilds SET cursor=?,through_id=?,status='pending',
+      else if (restart || old.status === 'completed' && (through > old.through_id || missing)) this.db.prepare(`UPDATE memory_rebuilds SET cursor=?,through_id=?,status='pending',
         lease_epoch=lease_epoch+1,lease_until=0,attempts=0,error_code='',next_attempt_at=0 WHERE scope_id=? AND channel=? AND model_version=? AND dimensions=? AND actor_id=?`)
-        .run(restart ? 0 : old.cursor, through, ...key);
+        .run(restart ? 0 : missing ? missing.search_id - 1 : old.cursor, through, ...key);
       return { ...this.db.prepare('SELECT * FROM memory_rebuilds WHERE scope_id=? AND channel=? AND model_version=? AND dimensions=? AND actor_id=?').get(...key) };
     });
   }
@@ -418,11 +454,12 @@ export class MemoryRetrieval {
       const version = channel === 'fts' ? TOKENIZER_VERSION : descriptor.indexVersion, dimensions = channel === 'fts' ? 0 : descriptor.dimensions;
       candidates.push(...this.db.prepare(`SELECT s.*,m.subject_id AS actor_id,? AS channel FROM memory_search_documents d
         JOIN memories m USING(memory_id) JOIN scopes s ON s.scope_id=d.scope_id
-        WHERE s.bot_id=? AND s.frozen=0 AND m.epistemic_type!='fiction' AND m.mention_policy!='no_disclosure' AND m.status!='revoked'
+        WHERE s.bot_id=? AND s.frozen=0
         AND ${channel === 'fts' ? "(d.fingerprint='' OR NOT EXISTS (SELECT 1 FROM memory_fts_partitions p WHERE p.scope_id=d.scope_id AND p.tokenizer_version=?))" : 'NOT EXISTS (SELECT 1 FROM memory_vectors v WHERE v.search_id=d.search_id AND v.model_version=? AND v.dimensions=?)'}
+        AND ${channel === 'vector' ? vectorIndexableWhere : "m.epistemic_type!='fiction' AND m.mention_policy!='no_disclosure' AND m.status!='revoked'"}
         AND NOT EXISTS (SELECT 1 FROM memory_rebuilds r WHERE r.scope_id=s.scope_id AND r.channel=? AND r.model_version=?
-          AND r.dimensions=? AND r.actor_id=m.subject_id AND r.through_id>=d.search_id) ORDER BY d.search_id LIMIT 64`)
-        .all(channel, botId, ...(channel === 'vector' ? [version, dimensions] : [TOKENIZER_VERSION]), channel, version, dimensions));
+          AND r.dimensions=? AND r.actor_id=m.subject_id AND r.through_id>=d.search_id ${channel === 'vector' ? "AND r.status!='completed'" : ''}) ORDER BY d.search_id LIMIT 64`)
+        .all(channel, botId, ...(channel === 'vector' ? [version, dimensions, this.store.now()] : [TOKENIZER_VERSION]), channel, version, dimensions));
     }
     candidates.sort((a, b) => (a.last_served || 0) - (b.last_served || 0));
     for (const candidate of candidates) {
