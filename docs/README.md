@@ -103,6 +103,7 @@
 - [本地实施计划与回放结果](MEMORY_V2_PLAN.md)
 - [运行、备份与恢复](MEMORY_V2_OPERATIONS.md)
 - [后台抽取与预算](MEMORY_V2_MAINTENANCE.md)
+- [CLI 额度委托上游与本地用量保留](MEMORY_V2_CLI_BUDGET_2026-12-08.md)
 - [成长模块接入说明](MEMORY_V2_P3_HANDOFF.md)
 - [验证记录与已知限制](MEMORY_V2_VERIFICATION.md)
 - [2026-12-07 话题、附件与向量衔接排查](MEMORY_V2_DIAGNOSIS_2026-12-07.md)

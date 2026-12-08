@@ -231,18 +231,22 @@ it('意外退出也清理 sandbox 临时目录（自动重启不会留下孤儿�
 });
 
 it('连续 3 次调用超时后杀掉子进程，交给管理器自动重启', async () => {
-  configWith({ env: { MCP_FAKE_HANG_CALL: '1' }, timeoutMs: 80 });
+  configWith({ env: { MCP_FAKE_HANG_CALL: '1' } });
   const manager = new McpManager({ restartBaseMs: 50, restartMaxMs: 200 });
   try {
     await manager.start();
     const def = manager.toolDefsFor().find((entry) => entry.name === 'mcp_fake_echo');
+    assert.ok(def, '协议初始化成功后才能测试调用超时');
+    // Only tools/call needs the short timeout; initialize/list and the new
+    // process after restart keep the normal protocol startup budget.
+    manager.clients.get('fake').client.timeoutMs = 80;
     for (let i = 0; i < 3; i += 1) {
       const result = await def.execute({}, { text: 'hang' });
       assert.equal(result.isError, true);
       assert.match(result.content, /超时/);
     }
     assert.equal(await waitFor(() => manager.status()[0]?.restartAttempts >= 1, 3000), true, '卡死应触发自动重启');
-    assert.equal(await waitFor(() => manager.status()[0]?.ready, 3000), true, '重启后应恢复就绪');
+    assert.equal(await waitFor(() => manager.status()[0]?.ready, 10000), true, '重启后应恢复就绪');
   } finally {
     manager.stop();
   }

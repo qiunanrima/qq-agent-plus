@@ -601,6 +601,9 @@ export function buildUserPrompt(ctx) {
   // 翻页结果开头就会重复触发批那几条（历史说明里推荐了翻页工具，这里一并算对）。
   if (ctx.session && typeof ctx.session === 'object') {
     ctx.session.pastStateCount = past.count + (ctx.triggerEntries?.length || 0);
+    // Count only the history actually rendered, excluding the current trigger
+    // batch. pastStateCount also includes triggers for tool pagination.
+    ctx.session.promptHistoryCount = past.count;
   }
 
   const parts = [];
@@ -643,6 +646,8 @@ export function buildUserPrompt(ctx) {
     if (staleNote) parts.push(staleNote);
   } else if (past.text) {
     parts.push(`【过去状态】${staleNote ? staleNote + String.fromCharCode(10) : ''}这里只带了当前会话最近 ${past.count} 条已读消息，越往下越新。你的发言标为“我”。#消息id 可用于引用和看图，通常随时间递增，核对先后时以行序为准。更早的记录可用 get_recent_messages：\n${past.text}`);
+  } else if (ctx.topicHistory) {
+    parts.push('【过去状态】（本轮未附带当前会话历史。请按下面的【本次唤醒】自然接话，避免重复开场。）');
   } else {
     // "这次没带历史"和"这个会话真的没有历史"必须分开说：前者（档位给 0 条、或字符预算
     // 连最新一条都放不下）以前也报"你第一次参与这个会话"，模型会当新会话开场、

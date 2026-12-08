@@ -42,7 +42,7 @@ export function isOperationalContext(turn, context) {
   if (!current) return false;
   if (explicitTask(current.text)) return true;
   if (!turn.topicRoute.slotId) return false;
-  const history = context.store.recent(`${turn.ctx.kind}:${turn.ctx.peerId}`, { limit: 12 });
+  const history = (context.topicStore || context.store).recent(`${turn.ctx.kind}:${turn.ctx.peerId}`, { limit: 12 });
   return isOperationalContinuation(current.text,
     [...history, ...context.triggerEntries].filter(entry => entry.id !== sourceId), turn.ctx.actorId);
 }

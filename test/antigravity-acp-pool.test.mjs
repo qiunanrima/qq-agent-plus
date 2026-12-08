@@ -165,7 +165,9 @@ for (const closeMode of ['ok', 'fail', 'hang']) test(`session close ${closeMode}
   t.after(async () => { await pool.close(); await fs.rm(workspace, { recursive: true, force: true }); });
   let starts = 0;
   for (let turn = 0; turn < 3; turn++) {
-    const config = { executable: process.execPath, workspace, agent: 'qq-mcp', effort: 'low', nativeApproval: false, qqApproval: false, timeoutMs: 5000, maxToolCalls: 8 };
+    // These assertions exercise session-close health, not startup speed. Leave
+    // room for both Node protocol processes, matching the other pool tests.
+    const config = { executable: process.execPath, workspace, agent: 'qq-mcp', effort: 'low', nativeApproval: false, qqApproval: false, timeoutMs: 30000, maxToolCalls: 8 };
     const mcpRun = { platform: 'wechat', chatKey: 'private:close', runId: `close-${turn}`, allowed: () => true,
       approvalAllowed: () => false, execute: async () => ({ content: 'host-probe-ok' }) };
     const invocation = await prepareMcpInvocation({ config, tools: [{ function: { name: 'probe' } }], mcpRun });

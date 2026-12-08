@@ -1625,6 +1625,9 @@ function buildApp({
           content: segments ? sanitizeUserText(segments.filter(segment => segment?.type === 'text')
             .map(segment => String(segment.data?.text || '')).join('').trim()) : text,
           occurredAt: event.time ? Math.round(Number(event.time) * 1000) : Date.now(), executeCommands: !catchup,
+          // Only pending catch-up is evidence; older record-only history must
+          // not create topics or import archived conversations into memory.
+          recordEvidence: !catchup || !arrivedInactive,
           replyTo: replySegment?.data?.id ?? null, hasImages: media.some(item => item.kind === 'image'),
           fileNames: media.filter(item => item.kind === 'file').slice(0, 20).map(item => item.file) });
         if (memoryIngress?.handled) return;

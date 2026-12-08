@@ -1,12 +1,18 @@
 import assert from 'node:assert/strict';
-import { test } from 'node:test';
+import { after, test } from 'node:test';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { removeTestDir } from './helpers/remove-test-dir.mjs';
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qq-store-recent-'));
+const originalDataDir = process.env.QQ_AGENT_DATA_DIR;
 process.env.QQ_AGENT_DATA_DIR = dir;
-process.on('exit', () => fs.rmSync(dir, { recursive: true, force: true }));
+after(async () => {
+  await removeTestDir(dir);
+  if (originalDataDir === undefined) delete process.env.QQ_AGENT_DATA_DIR;
+  else process.env.QQ_AGENT_DATA_DIR = originalDataDir;
+});
 
 const { ChatStore } = await import('../src/core/store.js');
 
@@ -62,13 +68,14 @@ test('getChatMeta.total 随插入与保留期清理同步，不虚报已删行',
 test('老库升级：message_count 缺失时按现有行数回填一次', () => {
   const file = 'meta-backfill.sqlite';
   const first = new ChatStore(0, { dataDir: dir, filename: file });
-  for (let i = 0; i < 4; i += 1) {
-    first.appendSelf('group:1', { mid: `b${i}`, ts: 2000 + i, text: `t${i}` });
-  }
-  // 模拟升级前的库：没有迁移标记、计数还是 0。
-  first.db.prepare("DELETE FROM migrations WHERE name='chats_message_count'").run();
-  first.db.prepare('UPDATE chats SET message_count=0').run();
-  first.close();
+  try {
+    for (let i = 0; i < 4; i += 1) {
+      first.appendSelf('group:1', { mid: `b${i}`, ts: 2000 + i, text: `t${i}` });
+    }
+    // 模拟升级前的库：没有迁移标记、计数还是 0。
+    first.db.prepare("DELETE FROM migrations WHERE name='chats_message_count'").run();
+    first.db.prepare('UPDATE chats SET message_count=0').run();
+  } finally { first.close(); }
 
   const reopened = new ChatStore(0, { dataDir: dir, filename: file });
   try {

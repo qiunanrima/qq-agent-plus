@@ -30,6 +30,9 @@
     "skill:check": "node scripts/skill-market-check.mjs"
   },
   "dependencies": {
+    "eslint-scope": "^9.1.2",
+    "espree": "^11.2.0",
+    "globals": "^17.13.0",
     "imapflow": "2.12.2",
     "jce": "0.2.3",
     "node-html-parser": "^9.0.5",
@@ -62,9 +65,6 @@
   "devDependencies": {
     "@playwright/test": "1.64.1",
     "eslint": "^10.13.0",
-    "eslint-scope": "^9.1.2",
-    "espree": "^11.2.0",
-    "globals": "^17.13.0",
     "happy-dom": "^21.0.4"
   },
   "config": {

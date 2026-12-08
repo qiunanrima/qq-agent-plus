@@ -219,7 +219,7 @@ export class MemoryV2 {
     if (!this.sync()) throw memoryError('DISABLED');
     return this.topics ||= new TopicRouter(this.store, { now: this.now });
   }
-  routeTopic(ctx, event) {
+  routeTopic(ctx, event, { observeWork = true } = {}) {
     let route;
     try { route = this.topicRouter().routeTurn(ctx, event); }
     catch (error) {
@@ -230,7 +230,7 @@ export class MemoryV2 {
       this.lastError = 'TOPIC_UNAVAILABLE';
       return { sourceId: source?.event_id || null, slotId: null, reason: 'degraded' };
     }
-    try { if (this.work?.sync()) this.work.observeTopic(ctx, route, event); }
+    try { if (observeWork && this.work?.sync()) this.work.observeTopic(ctx, route, event); }
     catch { this.lastError = 'WORK_TRIGGER_UNAVAILABLE'; }
     return route;
   }
@@ -282,6 +282,7 @@ export class MemoryV2 {
         route = topics.routeTurn(ctx, { platformId: existing.platform_id, content: existing.content,
           occurredAt: existing.occurred_at });
       }
+      if (!route) route = (!entries.length && topics.recoverFocus(turn.ctx)) || topics.recentRoute(turn.ctx);
       if (!route) return { triggerEntries: [], store: { recent: () => [] }, clarification: '' };
       if (route.actorId !== turn.ctx.actorId) throw memoryError('DENIED');
       turn.topicRoute = route;
@@ -530,6 +531,21 @@ export class MemoryV2 {
     return { ctx, link };
   }
 
+  deferReminder(item, botId, at) {
+    // Work schedules own their missed/grace policy. Never change the timing of
+    // an in-flight or uncertain occurrence to admit another external attempt.
+    if (item.memoryV2?.workTaskId || this.inFlight.has(item.id) || !this.sync()) return null;
+    try { this.#reminderContext(item, botId); }
+    catch (error) {
+      if (['DENIED', 'CANCELED', 'SCOPE_FROZEN'].includes(error.code)) return null;
+      throw error;
+    }
+    const effect = item.occurrenceId && this.effects?.get('reminder', `reminder:${item.id}:${item.occurrenceId}`);
+    if (effect && effect.state !== 'failed') return null;
+    if (!Number.isSafeInteger(at) || at <= this.now()) throw memoryError('INVALID_TIME');
+    return this.reminders.deferTo(item.id, at);
+  }
+
   dispatchDue(item, botId, { isCurrentIdentity = () => true } = {}) {
     const task = this.#dispatchDue(item, botId, isCurrentIdentity);
     this.tasks.add(task);
@@ -753,8 +769,11 @@ export class MemoryV2 {
     this.forgetPlans.delete(`${ctx.scopeId}:${ctx.actorId}`); this.invalidate(ctx);
   }
 
+  // Legacy executeCommands:false calls remain record-only: no evidence import.
+  // The trusted host may opt a still-pending catch-up into ordinary evidence via
+  // recordEvidence:true; that flag never enables commands, work triggers or acks.
   async handleIngress({ botId, kind, peerId, actorId, platformId, content, occurredAt, executeCommands = true,
-    replyTo = null, hasImages = false, fileNames = [] }) {
+    recordEvidence = executeCommands, replyTo = null, hasImages = false, fileNames = [] }) {
     // Store only bounded file-name markers, never download locations. Keep the
     // original text for privacy/command parsing; filenames also obey no-store.
     const fileMarkers = (Array.isArray(fileNames) ? fileNames : []).slice(0, 20)
@@ -788,9 +807,18 @@ export class MemoryV2 {
     };
     try {
       if (this.store.isDeletedEvent(ctx, String(platformId))) return { handled: true };
+      const reminderCommand = ctx.kind === 'private' && /^\d{1,5}\s*分钟后提醒我/u.test(content);
+      const cancel = /^取消提醒\s+([a-zA-Z0-9-]+)$/u.exec(content);
+      // Only ordinary reminders in the verified current conversation may fall
+      // through to remind. V2, foreign and unknown IDs retain scoped validation.
+      const ordinaryCancellation = cancel && this.reminders?.items.some(item => item.id === cancel[1]
+        && !item.memoryV2 && item.chatKey === `${ctx.kind}:${ctx.peerId}` && item.status === 'pending');
       const command = temporary || privateMail || this.conversation?.isCommand(content)
-        || /^(?:彻底忘掉记忆|以后(?:都)?(?:不要记|别记)|恢复保存新内容|(?:记住[，,:：\s]*)?以后整理邮件时|\d{1,5}\s*分钟后提醒我|取消提醒|固定记忆|解除固定|别再提记忆)/u.test(content);
-      if (command && !executeCommands) return { handled: true };
+        || reminderCommand || (!ordinaryCancellation && /^取消提醒/u.test(content))
+        || /^(?:彻底忘掉记忆|以后(?:都)?(?:不要记|别记)|恢复保存新内容|(?:记住[，,:：\s]*)?以后整理邮件时|固定记忆|解除固定|别再提记忆)/u.test(content);
+      // Catch-up verifies ordinary evidence, but must not replay either v2 or
+      // ordinary reminder commands, privacy mutations or acknowledgements.
+      if (!executeCommands && (command || /^(?:\d{1,5}\s*分钟后提醒我|取消提醒)/u.test(content))) return { handled: true };
       // A receipt contains only scoped IDs. Claim before mutating or sending an
       // acknowledgement: catch-up must never replay a privacy command or ack.
       // Temporary prompts deliberately leave no durable receipt or source trace.
@@ -857,12 +885,11 @@ export class MemoryV2 {
         return await reply(`已保存邮件整理规则（修订 ${memory.revision}）。只在获准整理邮件时使用。记忆 ID：${memory.memory_id}`);
       }
       const reminder = /^(\d{1,5})\s*分钟后提醒我[，,:：\s]*(.{1,200})$/u.exec(content);
-      if (reminder) {
+      if (reminder && ctx.kind === 'private') {
         const link = this.createReminder(ctx, event, { at: this.now() + Number(reminder[1]) * 60000, content: reminder[2] });
         return await reply(`提醒已保存：${link.scheduler_id}`);
       }
-      const cancel = /^取消提醒\s+([a-zA-Z0-9-]+)$/u.exec(content);
-      if (cancel) {
+      if (cancel && !ordinaryCancellation) {
         const result = this.cancelReminder(ctx, cancel[1]);
         return await reply(result.deliveryUncertain ? '已取消后续投递。此前是否送达仍需核对。' : '提醒已取消。');
       }
@@ -872,14 +899,15 @@ export class MemoryV2 {
       if (unpin) { this.store.unpin(ctx, unpin[1]); this.invalidate(ctx); return await reply('已解除固定，恢复原衰减策略。'); }
       const silence = /^别再提记忆\s+([a-f0-9-]+)$/u.exec(content);
       if (silence) { const memory = this.store.getMemory(ctx, silence[1]); this.store.setMentionPolicy(ctx, silence[1], 'no_proactive', memory.revision); this.invalidate(ctx); return await reply('不会主动提起；明确询问时仍可查询。'); }
-      const conversationResult = this.conversation?.handleIngress(ctx, event);
+      const conversationResult = recordEvidence === true ? this.conversation?.handleIngress(ctx, event) : null;
       if (conversationResult?.reply) return await reply(conversationResult.reply);
       if (conversationResult?.handled) return { handled: true };
       if (conversationResult) return conversationResult;
       if (command) return await reply('指令未执行，请使用完整的记忆或提醒 ID。');
-      if (executeCommands && platformId && (ingressContent || hasImages)) {
-        const route = this.routeTopic(ctx, { ...event, content: hasImages ? `${ingressContent || ''}\n[图片]`.trim() : ingressContent, replyTo });
-        if (this.evolution?.status().enabled && route?.sourceId) {
+      if (recordEvidence === true && platformId && (ingressContent || hasImages)) {
+        const route = this.routeTopic(ctx, { ...event, content: hasImages ? `${ingressContent || ''}\n[图片]`.trim() : ingressContent, replyTo },
+          { observeWork: executeCommands });
+        if (executeCommands && this.evolution?.status().enabled && route?.sourceId) {
           const source = this.store.db.prepare('SELECT * FROM raw_events WHERE event_id=?').get(route.sourceId);
           if (source) this.evolution.retainEvent(ctx, source);
         }
@@ -888,7 +916,7 @@ export class MemoryV2 {
     } catch (error) {
       // Once acknowledgement delivery was attempted, its outbox is authoritative.
       // Do not turn an ambiguous write into another automatic notification.
-      if (replyAttempted) return { handled: true };
+      if (replyAttempted || !executeCommands) return { handled: true };
       if (temporaryGuard) {
         try { temporaryGuard(); } catch { return { handled: true }; }
       }

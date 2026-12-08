@@ -278,7 +278,8 @@ test('20: long isolated mail work permits a new topic, delivers privately and pr
     const source = await f.ingress('请处理长邮件 CASE20_MAIL_REQUEST', 'group');
     let accepted;
     await wake(body => {
-      assert.doesNotMatch(JSON.stringify(body.messages), /CASE20_OLD_CHAT|CASE20_OLD_REPLY/);
+      assert.match(JSON.stringify(body.messages), /CASE20_OLD_CHAT/);
+      assert.match(JSON.stringify(body.messages), /CASE20_OLD_REPLY/);
       const response = body.messages.findLast(message => message.role === 'tool' && message.name === 'dispatch_task');
       if (!response) return completion(['dispatch_task', { title: 'Case 20 delegated mail', objective: 'Read the synthetic mail and privately deliver its verified summary.',
         mode: 'isolated', allowedTools: ['mail.read', 'work.notify'], delivery: 'private' }]);
@@ -304,7 +305,8 @@ test('20: long isolated mail work permits a new topic, delivers privately and pr
       await f.ingress(`这张图片好看吗 ${newChat}`, 'group');
       await wake(body => {
         assert.match(JSON.stringify(body.messages), new RegExp(newChat));
-        assert.doesNotMatch(JSON.stringify(body.messages), /CASE20_OLD_CHAT|CASE20_OLD_REPLY|CASE20_MAIL_REQUEST/);
+        for (const marker of [oldChat, oldReply, 'CASE20_MAIL_REQUEST']) assert.match(JSON.stringify(body.messages), new RegExp(marker),
+          'a new foreground topic retains ordinary recent conversation while delegated mail bodies stay private');
         return completion(['send_message', { messages: newReply }], ['finish', { summary: 'Picture reply delivered' }]);
       });
       assert.ok(f.sends.some(send => send.kind === 'group' && send.text === newReply));
@@ -334,13 +336,13 @@ test('20: long isolated mail work permits a new topic, delivers privately and pr
     assert.equal((await f.request('POST', '/api/memory-v2/work/operate', { scopeId: other.scopeId, actorId: other.actorId,
       action: 'task.result', input: { runId } })).body.code, 'DENIED');
 
-    // The same host must still generate from the picture slot after completion;
-    // checking only topic_focus would miss a stale provider/history transcript.
+    // Picture focus survives completion while ordinary conversation history
+    // remains available independently of the focused slot.
     await f.ingress('图片里的颜色呢 CASE20_PICTURE_FOLLOWUP', 'group');
     await wake(body => {
       assert.match(JSON.stringify(body.messages), new RegExp(newChat));
       assert.match(JSON.stringify(body.messages), new RegExp(newReply));
-      assert.doesNotMatch(JSON.stringify(body.messages), /CASE20_OLD_CHAT|CASE20_OLD_REPLY|CASE20_MAIL_REQUEST/);
+      for (const marker of [oldChat, oldReply, 'CASE20_MAIL_REQUEST']) assert.match(JSON.stringify(body.messages), new RegExp(marker));
       return completion(['finish', { summary: 'Picture remains active' }]);
     });
     assert.equal(focus(), newSlot);
@@ -363,7 +365,9 @@ test('20: long isolated mail work permits a new topic, delivers privately and pr
     await wake(body => {
       assert.match(JSON.stringify(body.messages), new RegExp(oldChat));
       assert.match(JSON.stringify(body.messages), new RegExp(oldReply));
-      assert.doesNotMatch(JSON.stringify(body.messages), /CASE20_NEW_PICTURE|CASE20_NEW_REPLY|CASE20_PICTURE_FOLLOWUP|CASE20_MAIL_REQUEST/);
+      for (const marker of [newChat, newReply, 'CASE20_PICTURE_FOLLOWUP', 'CASE20_MAIL_REQUEST']) {
+        assert.match(JSON.stringify(body.messages), new RegExp(marker), 'explicit topic recovery does not erase ordinary recent history');
+      }
       return completion(['finish', { summary: 'Original conversation explicitly recovered' }]);
     });
     assert.equal(focus(), oldSlot); assert.equal(slot(newSlot).status, 'suspended');

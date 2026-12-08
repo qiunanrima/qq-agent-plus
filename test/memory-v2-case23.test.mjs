@@ -6,6 +6,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
+import { removeTestDir } from './helpers/remove-test-dir.mjs';
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'memory-v2-case23-'));
 process.env.QQ_AGENT_DATA_DIR = path.join(root, 'data');
@@ -160,7 +161,7 @@ async function fixture(t) {
     return response.body.result;
   };
   const tick = async () => { app.orchestrator.fireDueReminders(); await app.memoryV2.drain(); };
-  t.after(async () => { await app?.stop(); fs.rmSync(root, { recursive: true, force: true }); });
+  t.after(async () => { await app?.stop(); await removeTestDir(root); });
   await boot();
   return { get app() { return app; }, context, identity, files, tools, live, requests, deliveries, permissions, reads, reports, logs,
     ingress, operate, request, runOf, dispatch, tick, setModel: fn => { model = fn; },

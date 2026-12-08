@@ -7,6 +7,8 @@ import net from 'node:net';
 import path from 'node:path';
 import { cliTextCompletion } from '../src/llm/cli-text-completion.js';
 import { closeAntigravityProcesses } from '../src/antigravity-cli/index.js';
+import { makeCodexWorkspace } from './helpers/codex-workspace.mjs';
+import { removeTestDir } from './helpers/remove-test-dir.mjs';
 
 // Real CLI modules and their authenticated MCP brokers; only the child process
 // protocol is simulated. No executable, model service, HTTP API or sender runs.
@@ -125,13 +127,8 @@ function fakeStream(scenario) {
 }
 
 async function setup(t, driver, tools = []) {
-  // A .codex parent without config.toml avoids inheriting the user's Codex
-  // project config from the Windows profile's temporary directory.
-  const root = path.resolve('.codex');
-  await fs.mkdir(root, { recursive: true });
-  const workspace = await fs.mkdtemp(path.join(root, 'completion-proposals-'));
-  await fs.mkdir(path.join(workspace, 'codex-home'));
-  t.after(async () => { await closeAntigravityProcesses(); await fs.rm(workspace, { recursive: true, force: true }); });
+  const workspace = makeCodexWorkspace('completion-proposals-');
+  t.after(async () => { await closeAntigravityProcesses(); await removeTestDir(workspace); });
   let apiRequests = 0;
   t.mock.method(globalThis, 'fetch', async () => { apiRequests++; throw new Error('Forbidden network API access'); });
   const request = { backend: driver === 'codex' ? 'codex' : 'agy',

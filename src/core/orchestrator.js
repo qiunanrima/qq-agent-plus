@@ -2213,6 +2213,7 @@ export class Orchestrator {
       chatKey, kind, chatId, chatName,
       triggerEntries,
       store: topicContext?.store || this.store,
+      topicHistory: Boolean(topicContext),
       stickerEntries,
       gameContext: this.getGames?.()?.summaryFor(chatKey) || '',
       slangContext,
@@ -2906,6 +2907,15 @@ export class Orchestrator {
     return !isTimeActive(chatKey);
   }
 
+  #deferReminderForTime(item, now, botId) {
+    if (!this.#wakeTimeBlocked(item.chatKey)) return;
+    const wait = timeUntilActive(item.chatKey);
+    const later = now + (wait > 0 ? Math.min(wait, 24 * 60 * 60 * 1000) : 30 * 60 * 1000);
+    if (later <= item.at + 60 * 1000) return;
+    if (item.memoryV2) this.memoryV2?.deferReminder(item, botId, later);
+    else this.reminders.deferTo(item.id, later);
+  }
+
   /** 安排一次稍后的主动发言（模型调用 schedule_wake / 补话 / 自主节奏唤醒共用）。 */
   scheduleInitiativeWake(chatKey, delayMs, note = '', { paced = false, kind = '', noteLimit = 200 } = {}) {
     if (!paced && quietPrivateChat(chatKey, getConfig())) throw new Error('非管理员私聊不安排自动补话或自安排追问；明确约定的提醒请使用 remind');
@@ -2969,6 +2979,7 @@ export class Orchestrator {
       if (item.memoryV2) {
         // Queue delays may outlive the active bot account or runtime permission.
         // The same live guard is checked again at the final transport boundary.
+        if (!this.paused && !canRun(item.chatKey)) this.#deferReminderForTime(item, now, botId);
         if (!this.paused && canRun(item.chatKey)) void this.memoryV2?.dispatchDue(item, botId, {
           isCurrentIdentity: ctx => ctx.botId === String(this.onebot.selfId || '')
             && !this.paused && !this.aborted && canRun(item.chatKey)
@@ -2982,11 +2993,7 @@ export class Orchestrator {
         // 这里必须顺延而不是干等 —— 干等的话，持续静默超过 12 小时会被上面的 expired()
         // 静默作废（deferTo 重置作废时钟；2026-10-10 审查）。白名单被清空等其它原因不值得
         // 动到点时间，保持原样每 tick 重试。只在"新到点时间确实更晚"时才写，避免每 tick 落盘。
-        if (this.#wakeTimeBlocked(item.chatKey)) {
-          const wait = timeUntilActive(item.chatKey);
-          const later = now + (wait > 0 ? Math.min(wait, 24 * 60 * 60 * 1000) : 30 * 60 * 1000);
-          if (later > item.at + 60 * 1000) this.reminders.deferTo(item.id, later);
-        }
+        this.#deferReminderForTime(item, now, botId);
         continue;
       }
       if (!byChat.has(item.chatKey)) byChat.set(item.chatKey, []);

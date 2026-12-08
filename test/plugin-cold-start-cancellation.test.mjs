@@ -1,17 +1,20 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import { EventEmitter, getEventListeners } from 'node:events';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
-import { test } from 'node:test';
+import { after, test } from 'node:test';
+import { removeTestDir } from './helpers/remove-test-dir.mjs';
 
-const tempRoot = process.env.LOCALAPPDATA
-  ? path.join(process.env.LOCALAPPDATA, 'Temp', 'opencode')
-  : path.join(process.env.TEMP, 'opencode');
-fs.mkdirSync(tempRoot, { recursive: true });
-const sandbox = fs.mkdtempSync(path.join(tempRoot, 'plugin-cold-cancel-'));
+const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), 'plugin-cold-cancel-'));
+const originalDataDir = process.env.QQ_AGENT_DATA_DIR;
 process.env.QQ_AGENT_DATA_DIR = sandbox;
-process.on('exit', () => fs.rmSync(sandbox, { recursive: true, force: true }));
+after(async () => {
+  await removeTestDir(sandbox);
+  if (originalDataDir === undefined) delete process.env.QQ_AGENT_DATA_DIR;
+  else process.env.QQ_AGENT_DATA_DIR = originalDataDir;
+});
 
 const { PluginRegistry } = await import('../src/plugins/registry.js');
 const { PluginHost } = await import('../src/plugins/host.js');

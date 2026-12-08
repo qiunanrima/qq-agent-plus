@@ -8,16 +8,14 @@ import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import { Readable } from 'node:stream';
 import { registerHooks } from 'node:module';
-import { fileURLToPath } from 'node:url';
 import { after, test } from 'node:test';
 import { programChild, containerSocket } from './fixtures/memory-v2-file-workflow-transports.mjs';
+import { makeCodexWorkspace } from './helpers/codex-workspace.mjs';
 
 // Real console ingress -> ChatStore -> topic -> selected backend protocol ->
 // host executor -> attachment download/container IPC -> SendQueue -> next turn.
 // Synthetic data only. No executable, real model, container, or external socket.
-const tempBase = process.platform === 'win32' && process.env.LOCALAPPDATA
-  ? path.join(process.env.LOCALAPPDATA, 'Temp', 'opencode') : os.tmpdir();
-const root = fs.mkdtempSync(path.join(tempBase, 'qq-file-workflow-'));
+const root = fs.mkdtempSync(path.join(os.tmpdir(), 'qq-file-workflow-'));
 const originalEnv = Object.fromEntries(['QQ_AGENT_DATA_DIR', 'QQ_AGENT_SKIP_NETWORK_PROBES', 'QQ_AGENT_SKIP_INDEX_WARM']
   .map(name => [name, process.env[name]]));
 process.env.QQ_AGENT_DATA_DIR = root;
@@ -128,11 +126,7 @@ for (const backend of ['api', 'agy', 'codex']) for (const automaticEnabled of [f
     Object.assign(cfg.api, { provider: '', baseUrl: 'https://file-workflow.invalid/v1', apiKey: 'synthetic',
       model: 'synthetic-api', extraBody: { store: true, prompt_cache_key: 'synthetic-cache' } });
     cfg.api.fallback.enabled = false;
-    // A user-profile temp directory can inherit a real ~/.codex/config.toml,
-    // which the real adapter correctly refuses. Keep this empty workspace in
-    // the fixture tree, outside every personal Codex configuration ancestor.
-    workspace = fs.mkdtempSync(fileURLToPath(new URL('./fixtures/file-workspace-', import.meta.url)));
-    fs.mkdirSync(path.join(workspace, 'codex-home'));
+    workspace = makeCodexWorkspace('file-workspace-');
     Object.assign(cfg.antigravityCli, { enabled: backend === 'agy', workspace, model: 'synthetic-agy', transport: 'json' });
     Object.assign(cfg.codexCli, { enabled: backend === 'codex', workspace, model: 'synthetic-codex', effort: 'low' });
     cfg.modelFallback = { enabled: false, graduated: false, order: [backend, ...['api', 'agy', 'codex'].filter(item => item !== backend)] };

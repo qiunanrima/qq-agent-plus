@@ -3,6 +3,8 @@ import { after, test } from 'node:test';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { removeTestDir } from './helpers/remove-test-dir.mjs';
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'qq-price-probe-'));
 process.env.QQ_AGENT_DATA_DIR = root;
@@ -12,9 +14,12 @@ const channel = await import('../src/pricing/channel-prices.js');
 const prices = await import('../src/pricing/model-prices.js');
 const feed = await import('../src/pricing/price-feed.js');
 
-after(() => {
+after(async () => {
   prices.setChannelPrices('demo-渠道', null);
-  fs.rmSync(root, { recursive: true, force: true });
+  // Config updates can queue a 400ms migration save; finish it before deleting
+  // the fixture, otherwise the timer can recreate config.json after cleanup.
+  await delay(500);
+  await removeTestDir(root);
 });
 
 /** 假 fetch：按 URL 返回预设载荷。 */

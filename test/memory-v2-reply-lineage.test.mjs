@@ -69,28 +69,28 @@ test('recordReply always depends on its own request even without a history acces
 test('history dependencies reflect returned accessor limits, excluding unconsumed and trimmed entries', t => {
   const f = fixture(t);
   const older = f.route('考试 EXCLUDED_OLD');
-  f.route('考试 INCLUDED_RECENT');
+  const recent = f.route('考试 INCLUDED_RECENT');
   const turn = f.route('考试 REQUEST');
   const prompt = f.topics.promptContext(f.ctx, turn);
   const withoutHistory = f.reply(turn, 'only the trigger');
   assert.deepEqual(f.parents(withoutHistory.event_id), [turn.sourceId]);
   assert.deepEqual(prompt.store.recent('private:ALICE', { limit: 0 }), []);
   const history = prompt.store.recent('private:ALICE', { limit: 1 });
-  assert.deepEqual(history.map(entry => entry.id), [withoutHistory.event_id]);
+  assert.deepEqual(history.map(entry => entry.id), [recent.sourceId], 'the prompt snapshot excludes replies recorded after assembly');
   const withHistory = f.reply(turn, 'request plus recent');
-  assert.deepEqual(f.parents(withHistory.event_id), [withoutHistory.event_id, turn.sourceId].sort());
+  assert.deepEqual(f.parents(withHistory.event_id), [recent.sourceId, turn.sourceId].sort());
   f.forget(f.memory(older));
   assert.ok(f.event(withHistory.event_id), 'an unconsumed older source cannot delete this reply');
   assert.ok(f.event(withoutHistory.event_id));
 });
 
-test('token budget trimming does not make excluded sources reply parents', t => {
+test('topic-specific token budget trimming does not make unread sources reply parents', t => {
   const f = fixture(t, { tokenBudget: 70, blockSize: 2 });
   const older = f.route(`考试 ${'OLD'.repeat(50)}`);
   f.route(`考试 ${'MIDDLE'.repeat(50)}`);
   const turn = f.route('考试 REQUEST');
   const prompt = f.topics.promptContext(f.ctx, turn);
-  assert.deepEqual(prompt.store.recent('private:ALICE'), []);
+  assert.deepEqual(prompt.topicStore.recent('private:ALICE'), []);
   const sent = f.reply(turn, 'short answer');
   assert.deepEqual(f.parents(sent.event_id), [turn.sourceId]);
   f.forget(f.memory(older));
@@ -102,7 +102,7 @@ test('context reads and multi-entry triggers are included without trusting suppl
   const first = f.route('考试 SOURCE_TRIGGER');
   const turn = f.route('考试 REQUEST');
   const prompt = f.topics.promptContext(f.ctx, turn, [
-    { mid: f.event(first.sourceId).platform_id, id: 'FORGED_ID', text: 'FORGED_BODY' }
+    { mid: f.event(first.sourceId).platform_id, senderId: identity.actorId, id: 'FORGED_ID', text: 'FORGED_BODY' }
   ]);
   assert.doesNotMatch(JSON.stringify(prompt.triggerEntries), /FORGED/);
   const triggerReply = f.reply(turn, 'multi-trigger reply');
@@ -129,24 +129,33 @@ test('delayed replies retain inputs seen before recent IDs roll over and exclude
   for (const turn of [pending, newer, newest]) assert.ok(f.event(turn.sourceId));
 });
 
-test('reply input sets stay isolated across concurrent topics, conversations and bot accounts', t => {
+test('reply input sets track consumed cross-topic history while isolating conversations and bot accounts', t => {
   const f = fixture(t);
   const original = f.route('考试 SOURCE_PRIVATE');
   f.topics.context(f.ctx, original);
   const ownReply = f.reply(original, 'SOURCE_PRIVATE');
   const others = [];
+  let crossTopicReply;
   for (const fields of [identity, { ...identity, peerId: 'BOB', actorId: 'BOB' },
     { ...identity, kind: 'group', peerId: 'G1' }, { ...identity, botId: 'BOT2' }]) {
     const ctx = f.store.context(fields);
     const turn = f.route('图片 OTHER_SOURCE', ctx);
-    f.topics.promptContext(ctx, turn).store.recent(`${ctx.kind}:${ctx.peerId}`);
+    const history = f.topics.promptContext(ctx, turn).store.recent(`${ctx.kind}:${ctx.peerId}`);
     const sent = f.reply(turn, 'OTHER_REPLY', ctx);
-    assert.deepEqual(f.parents(sent.event_id), [turn.sourceId]);
-    others.push(turn.sourceId, sent.event_id);
+    assert.deepEqual(f.parents(sent.event_id), [...history.map(entry => entry.id), turn.sourceId].sort());
+    others.push(turn.sourceId);
+    if (ctx.scopeId === f.ctx.scopeId) {
+      assert.deepEqual(history.map(entry => entry.id), [original.sourceId, ownReply.event_id]);
+      crossTopicReply = sent;
+    } else {
+      assert.deepEqual(history, []);
+      others.push(sent.event_id);
+    }
   }
   const remembered = f.memory(original);
   const plan = f.forget(remembered);
-  assert.deepEqual(eventTargets(plan), [original.sourceId, ownReply.event_id].sort());
+  assert.deepEqual(eventTargets(plan), [original.sourceId, ownReply.event_id, crossTopicReply.event_id].sort());
+  assert.equal(f.event(crossTopicReply.event_id), undefined, 'a derived reply must be forgotten even after switching topics');
   for (const id of others) assert.ok(f.event(id));
 });
 

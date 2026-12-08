@@ -9,6 +9,8 @@ import { codexCompletion, codexStatus } from '../src/codex-cli/index.js';
 import { antigravityCompletion, antigravityStatus, closeAntigravityProcesses } from '../src/antigravity-cli/index.js';
 import { createMcpHostRun } from '../src/cli/mcp-run.js';
 import { blocksToolFinish } from '../src/tools/tool-outcome.js';
+import { makeCodexWorkspace } from './helpers/codex-workspace.mjs';
+import { removeTestDir } from './helpers/remove-test-dir.mjs';
 
 // Only local IPC and in-memory child streams: no CLI, model, or network server.
 async function brokerClient(server) {
@@ -90,13 +92,8 @@ function fakeAcp(scenario, inspect = () => {}) {
 }
 
 async function setup(t, { partial = false, error = false, validation = false, failFirstOnly = false } = {}) {
-  // Match the Codex fixture suite: the Windows user temp tree inherits the
-  // user's .codex/config.toml and is intentionally rejected by the real guard.
-  const tempRoot = path.resolve('.codex');
-  await fs.mkdir(tempRoot, { recursive: true });
-  const workspace = await fs.mkdtemp(path.join(tempRoot, 'cli-consistency-'));
-  await fs.mkdir(path.join(workspace, 'codex-home'));
-  t.after(async () => { await closeAntigravityProcesses(); await fs.rm(workspace, { recursive: true, force: true }); });
+  const workspace = makeCodexWorkspace('cli-consistency-');
+  t.after(async () => { await closeAntigravityProcesses(); await removeTestDir(workspace); });
   const transcript = { messages: [], auditMessages: [], toolResults: [], imageUserMessages: [] };
   const calls = [];
   let priorFailure = false, deliveries = 0, sends = 0;

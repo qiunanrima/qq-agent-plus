@@ -3,19 +3,27 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
+import { removeTestDir } from './helpers/remove-test-dir.mjs';
 
 const tempParent = process.platform === 'win32' ? path.join(os.tmpdir(), 'opencode') : os.tmpdir();
 fs.mkdirSync(tempParent, { recursive: true });
 const root = fs.mkdtempSync(path.join(tempParent, 'qq-pricing-generation-'));
+const originalDataDir = process.env.QQ_AGENT_DATA_DIR;
 process.env.QQ_AGENT_DATA_DIR = root;
 const feed = await import('../src/pricing/price-feed.js');
 const channel = await import('../src/pricing/channel-prices.js');
 const prices = await import('../src/pricing/model-prices.js');
 const config = await import('../src/core/config.js');
+// Start with current defaults, avoiding an unrelated legacy migration's
+// deferred config save outliving the response-generation fixtures.
+config.setRuntimeConfig(structuredClone(config.DEFAULT_CONFIG));
 
-after(() => {
+after(async () => {
   feed.initPriceFeed('none');
-  fs.rmSync(root, { recursive: true, force: true });
+  channel.initChannelPrices([]);
+  await removeTestDir(root);
+  if (originalDataDir === undefined) delete process.env.QQ_AGENT_DATA_DIR;
+  else process.env.QQ_AGENT_DATA_DIR = originalDataDir;
 });
 
 function deferred() {

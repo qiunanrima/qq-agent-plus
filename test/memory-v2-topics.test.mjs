@@ -350,7 +350,7 @@ test('switching the live bot account fences an existing turn before context read
   assert.equal(f.sent.length, 0);
 });
 
-test('actual orchestrator generation input follows the selected slot instead of archived history or lifecycle transcript', async t => {
+test('actual generation retains same-chat recent history across topics and excludes unverified archives and other scopes', async t => {
   const [{ Orchestrator }, { ChatStore }, { SessionRegistry }, { DEFAULT_CONFIG, setRuntimeConfig }] = await Promise.all([
     import('../src/core/orchestrator.js'), import('../src/core/store.js'), import('../src/core/sessions.js'), import('../src/core/config.js')
   ]);
@@ -394,10 +394,11 @@ test('actual orchestrator generation input follows the selected slot instead of 
   ]);
   const second = await send('GEN2', '帮我看看 IMAGE_ACTUAL_INPUT', { hasImages: true });
   assert.match(second, /IMAGE_ACTUAL_INPUT/);
-  assert.doesNotMatch(second, /EXAM_ACTUAL_INPUT|STALE_PROVIDER_MARKER|SYNTHETIC_RAW_MAIL_BODY/);
+  assert.match(second, /EXAM_ACTUAL_INPUT/);
+  assert.doesNotMatch(second, /STALE_PROVIDER_MARKER|SYNTHETIC_RAW_MAIL_BODY/);
   const third = await send('GEN3', '还是担心明天考试');
   assert.match(third, /EXAM_ACTUAL_INPUT/);
-  assert.doesNotMatch(third, /IMAGE_ACTUAL_INPUT/);
+  assert.match(third, /IMAGE_ACTUAL_INPUT/);
   assert.equal(f.memory.store.db.prepare('SELECT count(*) AS n FROM topic_slots').get().n, 2);
   assert.equal(store.getConversationThread('private:101'), null);
   const quoted = await send('GEN4', 'ENRICHED_UNAUTHORIZED_MARKER 嗯', { content: '嗯', replyTo: 'GEN1',

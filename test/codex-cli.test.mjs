@@ -6,14 +6,14 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { codexCompletion, codexStatus } from '../src/codex-cli/index.js';
 import { CODEX_DEFAULTS, normalizeCodexConfig, usesCodex } from '../src/codex-cli/config.js';
+import { makeCodexWorkspace } from './helpers/codex-workspace.mjs';
+import { removeTestDir } from './helpers/remove-test-dir.mjs';
 const fixture = fileURLToPath(new URL('./fixtures/codex-acp.mjs', import.meta.url));
 // Protocol assertions need room for both local Node subprocesses under the full
 // suite's load. Queue/cancellation tests retain their explicit shorter budgets.
 async function setup(t, mode = 'ok', timeoutMs = 30000) {
-  await fs.mkdir(path.resolve('.codex'), { recursive: true });
-  const workspace = await fs.mkdtemp(path.resolve('.codex/qq-codex-test-'));
-  await fs.mkdir(path.join(workspace, 'codex-home'));
-  t.after(() => fs.rm(workspace, { recursive: true, force: true }));
+  const workspace = makeCodexWorkspace('qq-codex-test-');
+  t.after(() => removeTestDir(workspace));
   const calls = [];
   let finished = false, spawned = 0;
   const request = { config: { enabled: true, workspace, timeoutMs }, messages: [{ role: 'user', content: 'private $(shell)' }],

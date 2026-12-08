@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
+import { makeCodexWorkspace } from './helpers/codex-workspace.mjs';
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'qq-reply-guard-'));
 process.env.QQ_AGENT_DATA_DIR = root;
@@ -22,9 +23,7 @@ const replyText = '现在没开空间动态，暂时发不了。';
 
 test('Codex MCP 已确认 finish 后的内部文字不触发纠正或兜底发送', async t => {
   const f = fixture(t, { group: true });
-  fs.mkdirSync(path.resolve('.codex'), { recursive: true });
-  const workspace = fs.mkdtempSync(path.resolve('.codex/codex-guard-'));
-  fs.mkdirSync(path.join(workspace, 'codex-home'));
+  const workspace = makeCodexWorkspace('codex-guard-');
   const adapterScript = path.join(workspace, 'adapter.mjs');
   const adapter = new URL('./fixtures/codex-acp.mjs', import.meta.url).href;
   fs.writeFileSync(adapterScript, `process.argv[2] = 'finish-draft'; await import(${JSON.stringify(adapter)});`);

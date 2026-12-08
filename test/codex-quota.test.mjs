@@ -1,11 +1,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
-import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { createCodexQuotaReader, parseCodexQuota } from '../src/codex-cli/quota.js';
 import { readCodexQuotaStatus } from '../src/codex-cli/models.js';
+import { makeCodexWorkspace } from './helpers/codex-workspace.mjs';
+import { removeTestDir } from './helpers/remove-test-dir.mjs';
 const sample = '**Account:** ChatGPT pro (private@example.com)\n**Directory:** /private\n**Session:** `secret-id`\n**5h limit:** 73% left (resets 18:30)\n**Weekly limit:** 49% left (resets 12:00 on Nov 17)\n**Credits:** 0';
 
 test('Codex quota exposes remaining percentages and zero credits, never account email, path or session', () => {
@@ -34,10 +35,8 @@ test('Codex quota only runs on explicit read, coalesces, caches for a minute and
 });
 
 test('Codex quota uses only advertised /status without MCP and refuses unsupported adapters before prompting', async t => {
-  await fs.mkdir(path.resolve('.codex'), { recursive: true });
-  const workspace = await fs.mkdtemp(path.resolve('.codex/codex-quota-'));
-  await fs.mkdir(path.join(workspace, 'codex-home'));
-  t.after(() => fs.rm(workspace, { recursive: true, force: true }));
+  const workspace = makeCodexWorkspace('codex-quota-');
+  t.after(() => removeTestDir(workspace));
   const fixture = fileURLToPath(new URL('./fixtures/codex-acp.mjs', import.meta.url));
   const deps = mode => ({ spawnProcess: (_exe, _args, options) => spawn(process.execPath, [fixture, mode], options), timeoutMs: 6000 });
   const text = await readCodexQuotaStatus({ workspace }, deps('quota'));

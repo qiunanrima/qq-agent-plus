@@ -451,14 +451,18 @@ function renderSessionContextInspector(s) {
     }))
     .filter((entry) => entry.content);
 
+  const promptHistory = Number.isSafeInteger(s.promptHistoryCount) && s.promptHistoryCount >= 0
+    ? `${fmtTok(s.promptHistoryCount)} 条` : '未记录';
   let body = '';
-  if (active === 'injected') {
+  if (s.privateContext) {
+    body = '<div class="context-empty">本轮使用私有上下文，正文已隐藏。</div>';
+  } else if (active === 'injected') {
     body = injected.length
       ? `<pre class="context-json">${esc(JSON.stringify({
           threadId: s.threadId || null,
           messages: injected
         }, null, 2))}</pre>`
-      : '<div class="context-empty">本轮没有复用上一生命周期的 provider transcript。</div>';
+      : '<div class="context-empty">本轮没有续接上一生命周期的消息。会话历史可在完整输入中查看。</div>';
   } else if (active === 'reasoning') {
     body = reasoning.length
       ? `<div class="reasoning-list">${reasoning.slice().reverse().map((entry, index) => `
@@ -548,7 +552,7 @@ function renderSessionContextInspector(s) {
       <div class="context-request-summary">
         当前展示第 ${Number(s.inputRound) || Math.max(1, calls.length)} 轮请求快照
         · 请求体 ${fmtTok(payloadChars)} 字符
-        · 注入历史 ${fmtTok(injected.length)} 条
+        · ${s.privateContext ? '历史正文已隐藏' : `提示词历史 ${promptHistory} · 生命周期续接 ${fmtTok(injected.length)} 条`}
         · 工具定义 ${fmtTok(tools.length)} 个
       </div>
       ${calls.length ? `
@@ -564,7 +568,7 @@ function renderSessionContextInspector(s) {
           </table>
         </div>` : ''}
       <div class="context-tabs" role="tablist" aria-label="模型上下文检查器">
-        <button type="button" data-context-tab="injected" class="${active === 'injected' ? 'active' : ''}" aria-selected="${active === 'injected'}">注入对话 · ${injected.length}</button>
+        <button type="button" data-context-tab="injected" class="${active === 'injected' ? 'active' : ''}" aria-selected="${active === 'injected'}">生命周期续接 · ${s.privateContext ? '已隐藏' : injected.length}</button>
         <button type="button" data-context-tab="input" class="${active === 'input' ? 'active' : ''}" aria-selected="${active === 'input'}">完整输入 · ${request.messages.length}</button>
         <button type="button" data-context-tab="reasoning" class="${active === 'reasoning' ? 'active' : ''}" aria-selected="${active === 'reasoning'}">模型推理 · ${reasoning.length}</button>
       </div>

@@ -2610,6 +2610,8 @@ try {
     threadId: 'thread-1',
     inputRound: 2,
     inputPayloadChars: 4096,
+    promptHistoryCount: 3,
+    pastStateCount: 7,
     injectedMessages: [{ role: 'assistant', content: '上一轮回复' }],
     inputMessages: [
       { role: 'system', content: '系统提示\n- 规则一\n**重点**' },
@@ -2655,6 +2657,8 @@ try {
     && contextMetrics.webSearchCount === 2
     && contextMetrics.estimatedCost === 0.0123
     && inputInspector.includes('完整输入 · 4')
+    && inputInspector.includes('提示词历史 3 条 · 生命周期续接 1 条')
+    && injectedInspector.includes('生命周期续接 · 1')
     && inputInspector.includes('Session 全局统计 · 2 次模型调用')
     && inputInspector.includes('首轮缓存命中率')
     && inputInspector.includes('70.0%')

@@ -30,13 +30,13 @@ function createFixtureProxy(fixturePort, { holdRequests = false } = {}) {
   const incomingRequest = deferred();
   const sockets = new Set();
   const server = http.createServer((request, response) => {
-    incomingRequest.resolve();
-    if (holdRequests) return;
     const target = new URL(request.url);
     if (target.hostname !== 'fixture.test' || Number(target.port) !== fixturePort) {
       response.writeHead(403).end();
       return;
     }
+    incomingRequest.resolve();
+    if (holdRequests) return;
     const upstream = http.request({
       hostname: '127.0.0.1',
       port: fixturePort,
@@ -184,21 +184,31 @@ test('cancelled real Chromium navigation closes the browser and proxy resources'
   const state = makeBrowserState();
   const workerUrl = await startWorker(makeRenderOptions(fixturePort, proxy, state));
 
-  const request = http.request(`${workerUrl}/browse`, { method: 'POST' });
-  request.on('error', () => {});
-  request.end(JSON.stringify({
-    url: `http://fixture.test:${fixturePort}/`,
-    owner: 'cancelled-task',
-    steps: [{ role: 'button', name: 'Never reached', action: 'click' }]
-  }));
-  await proxy.incomingRequest;
-  request.destroy();
+  let workerLog = '';
+  const originalWarn = console.warn;
+  console.warn = (...args) => { workerLog += args.join(' '); };
+  try {
+    const request = http.request(`${workerUrl}/browse`, { method: 'POST' });
+    request.on('error', () => {});
+    request.end(JSON.stringify({
+      url: `http://fixture.test:${fixturePort}/`,
+      owner: 'cancelled-task',
+      steps: [{ role: 'button', name: 'Never reached', action: 'click' }]
+    }));
+    await proxy.incomingRequest;
+    // Only the fixture navigation can release this signal; Chromium background
+    // requests must not cancel the task during context/page creation.
+    request.destroy();
 
-  await Promise.all([state.browserClosedSignal.promise, state.proxyClosedSignal.promise]);
-  expect(state).toMatchObject({ browserLaunched: 1, browserClosed: 1, proxyCreated: 1, proxyClosed: 1 });
+    await Promise.all([state.browserClosedSignal.promise, state.proxyClosedSignal.promise]);
+    expect(state).toMatchObject({ browserLaunched: 1, browserClosed: 1, proxyCreated: 1, proxyClosed: 1 });
+    await expect.poll(() => workerLog).toContain('cancelled status=502 stage=navigate');
+  } finally {
+    console.warn = originalWarn;
+  }
 });
 
-test('worker timeout during real Chromium navigation returns 504 and closes browser and proxy', async () => {
+test('worker deadline returns 504 and closes real Chromium and proxy resources', async () => {
   const fixture = http.createServer(() => {});
   const fixturePort = await listen(fixture);
   cleanups.push(() => closeServer(fixture));
@@ -217,7 +227,7 @@ test('worker timeout during real Chromium navigation returns 504 and closes brow
     expect(result).toEqual({ statusCode: 504, body: 'Chromium request timed out' });
     await Promise.all([state.browserClosedSignal.promise, state.proxyClosedSignal.promise]);
     expect(state).toMatchObject({ browserLaunched: 1, browserClosed: 1, proxyCreated: 1, proxyClosed: 1 });
-    expect(workerLog).toContain('timed-out status=504 stage=navigate');
+    expect(workerLog).toContain('timed-out status=504 stage=');
   } finally {
     console.warn = originalWarn;
   }

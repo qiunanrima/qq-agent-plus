@@ -6,13 +6,13 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { readCodexModels, parseCodexModels } from '../src/codex-cli/models.js';
 import { registerCodexRoutes } from '../src/codex-cli/routes.js';
+import { makeCodexWorkspace } from './helpers/codex-workspace.mjs';
+import { removeTestDir } from './helpers/remove-test-dir.mjs';
 const fixture = fileURLToPath(new URL('./fixtures/codex-acp.mjs', import.meta.url));
 
 test('model discovery while disabled sends no prompt or MCP and cleans process workspace', async t => {
-  await fs.mkdir(path.resolve('.codex'), { recursive: true });
-  const workspace = await fs.mkdtemp(path.resolve('.codex/codex-catalog-'));
-  await fs.mkdir(path.join(workspace, 'codex-home'));
-  t.after(() => fs.rm(workspace, { recursive: true, force: true }));
+  const workspace = makeCodexWorkspace('codex-catalog-');
+  t.after(() => removeTestDir(workspace));
   const query = mode => ({ spawnProcess: (_exe, _args, options) => {
     assert.equal(options.env.CODEX_HOME, path.join(workspace, 'codex-home'));
     assert.ok(options.env.PATH.startsWith(path.dirname(process.execPath) + path.delimiter));

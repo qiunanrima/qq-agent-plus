@@ -2,9 +2,19 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
-import { test } from 'node:test';
+import { test as nodeTest } from 'node:test';
 import { setImmediate as turn } from 'node:timers/promises';
-import { Window } from 'happy-dom';
+let Window;
+try {
+  ({ Window } = await import('happy-dom'));
+} catch (error) {
+  // Missing happy-dom is expected after npm ci --omit=dev. A broken installed
+  // package (including a missing transitive dependency) must still fail.
+  if (error.code !== 'ERR_MODULE_NOT_FOUND' || !error.message.startsWith("Cannot find package 'happy-dom'")) throw error;
+}
+const test = (name, run) => nodeTest(name, {
+  skip: Window ? false : 'happy-dom 未安装（--omit=dev 环境按约定跳过）'
+}, run);
 
 const source = fs.readFileSync('ui/pages/memory-v2-work.js', 'utf8')
   .replace(/^import .*;\r?\n/gmu, '').replace(/^export .*;\r?$/gmu, '');
