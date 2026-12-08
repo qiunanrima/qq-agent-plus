@@ -103,10 +103,21 @@ Optional `memoryV2.maintenance` settings are validated by the owning module:
 | `maxSourceChars` | 24000 | 256–100000 |
 | `maxOutputTokens` | 2048 | 128–8192 |
 
-`dailyCaps` sets token admission limits per UTC day, workload, provider and model.
+`dailyCaps` sets local token admission limits for API text and all embeddings
+per UTC day, workload, provider and model.
 Defaults are chat 2000000, recall/direct 100000 each, executor 250000,
-extract/consolidate 50000 each. Setting a background cap to zero pauses that
-workload. Lifecycle defaults remain `enabled: false, graduated: false`.
+extract/consolidate 50000 each. Setting a background cap to zero pauses API
+inference and embeddings in that workload. AGY / Codex CLI token quotas are
+controlled by their upstream services, regardless of whether usage is reported.
+Local CLI rows still record calls, actual usage when available, and outstanding
+estimates when usage is unknown; neither new nor historical CLI reservations
+block CLI inference. They are never cleared or treated as measured zero usage.
+API and embedding caps remain enforced even while CLI text is selected. Timeout,
+concurrency, permissions and lifecycle controls remain in effect. Use module
+enablement to pause CLI maintenance; a zero local token cap does not pause it.
+Status exposes this policy in `resources.textBudgetAuthority`, and the memory
+page explains it alongside the six workload counters. Lifecycle defaults remain
+`enabled: false, graduated: false`.
 
 ## Migration, rollback and verification
 

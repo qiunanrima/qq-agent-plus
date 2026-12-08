@@ -1,7 +1,7 @@
 import { requestCliApproval } from '../antigravity-cli/approvals.js';
 import { normalizeWorkConfig } from './work-config.js';
 import { normalizeMaintenanceConfig } from './maintenance-config.js';
-import { providerUsage, resourceBucket } from './maintenance-budget.js';
+import { providerUsage, resourceBucket, textTokenCap } from './maintenance-budget.js';
 import { MemoryV2Work } from './work.js';
 import { digest, fail, id, integer, object, parsed, sync, text } from './work-common.js';
 
@@ -48,8 +48,11 @@ export class MemoryV2WorkHost extends MemoryV2Work {
       features: settings, maxRunMs: () => settings().maxRunMs,
       budget: memory.resources?.ledger,
       recordOperation: tier => memory.resources?.operation(tier),
-      budgetBucket: ({ tier }) => ({ ...resourceBucket(descriptor()), tokens: tier === 'executor' ? 16000 : 2000,
-        cap: normalizeMaintenanceConfig(memory.config().memoryV2?.maintenance).dailyCaps[tier] }),
+      budgetBucket: ({ tier }) => {
+        const request = descriptor(), cap = normalizeMaintenanceConfig(memory.config().memoryV2?.maintenance).dailyCaps[tier];
+        return { ...resourceBucket(request), tokens: tier === 'executor' ? 16000 : 2000,
+          cap: textTokenCap(request, cap) };
+      },
       complete: complete ? async request => {
         const bucket = descriptor(request);
         const result = await complete(request);

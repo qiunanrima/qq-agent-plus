@@ -75,12 +75,14 @@ function bindMemoryV2WorkPanel(panel, { identity, visible, refresh }) {
     panel.querySelector('[data-work-status]').textContent = `${runtime.active ? '工作运行中' : '工作已停用或受父模块限制'} · schema ${runtime.schemaVersion ?? '未初始化'} · 等待 ${runtime.pending ?? 0} · 待核对 ${runtime.needsReconcile ?? 0}`;
     const resources = statusData.resources;
     budgetBase = {};
-    panel.querySelector('[data-work-usage]').innerHTML = `<h4>全局六类用量（只读统计）</h4><p>UTC ${workText(resources?.day || '日期未知')}。缓存输入包含在总输入中；未知用量保留预留，不视为零。上方仅编辑工作模块的两类预算。</p>`
+    const cliQuota = resources?.textBudgetAuthority?.antigravityCli === 'upstream'
+      ? '<p>AGY / Codex CLI 的 Token 额度由各自上游控制，本地预留仅供记录，不拦截 CLI 调用。以下本地上限用于 API 文本与向量调用；超时、并发及工具权限限制仍生效。</p>' : '';
+    panel.querySelector('[data-work-usage]').innerHTML = `<h4>全局六类用量（只读统计）</h4><p>UTC ${workText(resources?.day || '日期未知')}。缓存输入包含在总输入中；未知用量保留预留，不视为零。上方仅编辑工作模块的两类预算。</p>${cliQuota}`
       + Object.entries(memoryUsageTiers).map(([tier, label]) => {
         const workload = resources?.workloads?.find(item => item.tier === tier);
         const cap = workload?.capPerProviderModel;
         if (Object.hasOwn(workTiers, tier)) { budgetBase[tier] = cap; budgetForm.elements[tier].value = cap ?? ''; }
-        return `<section data-work-tier="${tier}"><h4>${label}</h4><p>每日上限（每供应商/模型）：${workText(cap ?? '未知')}</p>${workload ? (workload.buckets || []).map(bucket => `<p>${workText(bucket.provider)} / ${workText(bucket.model)} · 输入 ${workText(bucket.input)}（缓存 ${workText(bucket.cached)}） · 输出 ${workText(bucket.output)} · 向量调用 ${workText(bucket.embeddings)} · 预留 ${workText(bucket.reserved)} · 未结算 ${workText(bucket.unsettled)} · 调用 ${workText(bucket.calls)}</p>`).join('') || '<p>今日暂无用量</p>' : '<p>用量状态不可用，请刷新；不可用不等于零用量。</p>'}</section>`;
+        return `<section data-work-tier="${tier}"><h4>${label}</h4><p>本地每日上限（每供应商/模型）：${workText(cap ?? '未知')}</p>${workload ? (workload.buckets || []).map(bucket => `<p>${workText(bucket.provider)} / ${workText(bucket.model)} · 输入 ${workText(bucket.input)}（缓存 ${workText(bucket.cached)}） · 输出 ${workText(bucket.output)} · 向量调用 ${workText(bucket.embeddings)} · 预留 ${workText(bucket.reserved)} · 未结算 ${workText(bucket.unsettled)} · 调用 ${workText(bucket.calls)}</p>`).join('') || '<p>今日暂无用量</p>' : '<p>用量状态不可用，请刷新；不可用不等于零用量。</p>'}</section>`;
       }).join('');
     retrievalBase = Object.fromEntries(Object.keys(retrievalSwitches).map(key => [key, state.config?.memoryV2?.retrieval?.[key] ?? key !== 'vectorsEnabled']));
     for (const key of Object.keys(retrievalSwitches)) retrievalForm.elements[key].checked = retrievalBase[key];

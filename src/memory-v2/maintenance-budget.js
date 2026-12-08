@@ -5,6 +5,7 @@ import { memoryError } from './store.js';
 const identifier = value => typeof value === 'string' && /^[\w./:@+-]{1,160}$/u.test(value) ? value : 'unknown';
 const cliOrigins = { 'antigravity-cli:': 'antigravityCli', 'codex-cli:': 'codexCli' };
 const cliDefaultModels = { antigravityCli: 'antigravity-default', codexCli: 'codex-default' };
+const textBudgetAuthority = Object.freeze({ antigravityCli: 'upstream', codexCli: 'upstream', default: 'local' });
 export function resourceBucket({ originBaseUrl, baseUrl, provider, model } = {}) {
   let endpoint = '';
   try {
@@ -13,6 +14,10 @@ export function resourceBucket({ originBaseUrl, baseUrl, provider, model } = {})
   } catch { /* No endpoint was reported. */ }
   const selectedProvider = identifier(endpoint || provider);
   return { provider: selectedProvider, model: identifier(model || cliDefaultModels[selectedProvider]) };
+}
+
+export function textTokenCap(request, localCap) {
+  return Object.hasOwn(cliDefaultModels, resourceBucket(request).provider) ? null : localCap;
 }
 
 // Estimates are admission reservations only. Missing/invalid provider usage
@@ -33,7 +38,7 @@ export function providerUsage(response) {
 export function resourceStatus(config = {}, now = Date.now(), buckets = []) {
   const day = new Date(now).toISOString().slice(0, 10);
   const caps = normalizeMaintenanceConfig(config).dailyCaps;
-  return { day, cachedInputIsSubset: true, unknownUsage: 'retained-reservation',
+  return { day, cachedInputIsSubset: true, unknownUsage: 'retained-reservation', textBudgetAuthority,
     workloads: usageTiers.map(tier => ({ tier, capPerProviderModel: caps[tier],
       buckets: buckets.filter(bucket => bucket.tier === tier) })) };
 }
@@ -50,7 +55,11 @@ export class MaintenanceBudget {
     const bucket = resourceBucket(request);
     const tokens = Buffer.byteLength(JSON.stringify({ messages, tools }), 'utf8') + (maxTokens || 4096) + 256;
     let id;
-    try { id = this.ledger.reserve({ ...bucket, tier, tokens, cap: settings.dailyCaps[tier], now: this.now() }); }
+    // CLI subscriptions own their token quota and may never report usage (ACP).
+    // Retain unknown reservations, including existing ones, without using them
+    // to block CLI work. API text and all embedding calls keep local admission.
+    const cap = textTokenCap(request, settings.dailyCaps[tier]);
+    try { id = this.ledger.reserve({ ...bucket, tier, tokens, cap, now: this.now() }); }
     catch { this.lastError = 'ACCOUNTING_UNAVAILABLE'; throw memoryError(this.lastError); }
     if (!id) throw memoryError('BUDGET_EXHAUSTED');
     // The promise continues to account a late response even if its consumer has

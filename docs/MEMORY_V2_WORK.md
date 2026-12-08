@@ -171,7 +171,7 @@ work 可以注入 `authorize`、`verifyOwner`、`canRun`、`tools`、`resolveRes
 
 复用 `ResourceLedger` 六类账本。隔离推理记入 `executor`，含模型开销的直接工具记入 `direct`，
 确定性操作只记录本地零 Token 调用，不因模型额度耗尽阻塞提醒、取消或删除。
-限额取 `memoryV2.maintenance.dailyCaps`，按天、工作类型、供应商和模型预留；缺预算桶或额度不足时保留队列。
+API 文本与向量限额取 `memoryV2.maintenance.dailyCaps`，按 UTC 天、工作类型、供应商和模型预留；缺预算桶或额度不足时保留队列。AGY / Codex CLI 的 Token 额度交给各自上游控制，本地仍记录已知用量和未知预留，已有预留不阻止 CLI 工作；超时、并发和权限约束照常生效。本地上限设为零不会暂停 CLI 工作，暂停请使用模块运行开关。
 结算使用真实 `input/cached/output/embeddings`，缓存输入是总输入的子集，不能重复计费。
 API 返回的实际模型别名进入实际用量，原请求模型仍保留为准入来源，不能靠改别名绕过限额。
 未知/非法用量或记账失败保留预留，不当作零用量，也不因此重试已接受的动作。

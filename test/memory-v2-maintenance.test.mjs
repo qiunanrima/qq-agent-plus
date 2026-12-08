@@ -277,23 +277,34 @@ test('invalid or unavailable provider counts never become fabricated measured us
   assert.equal(providerUsage({ usage: { input: 12, output: 1, cached: 13 } }), null);
 });
 
-test('CLI origins and default models retain their admission bucket and unknown usage consumes quota', async t => {
-  const f = fixture(t, { dailyCaps: { extract: 1000 } });
+test('CLI quotas belong upstream while historical and new unknown reservations stay intact', async t => {
+  const f = fixture(t, { dailyCaps: { extract: 0, recall: 0 } });
   for (const [provider, originBaseUrl, model] of [
     ['antigravityCli', 'antigravity-cli://local', 'antigravity-default'],
     ['codexCli', 'codex-cli://local', 'codex-default']
   ]) {
     assert.deepEqual(resourceBucket({ provider, model: '' }), { provider, model });
     assert.deepEqual(resourceBucket({ originBaseUrl, model }), { provider, model });
+    const historical = f.budget.ledger.reserve({ tier: 'extract', provider, model, tokens: 50000, cap: 50000, now: BASE });
     const request = { tier: 'extract', provider, model: '', maxTokens: 128, messages: [] };
-    for (let attempt = 0; attempt < 2; attempt++) {
+    for (let attempt = 0; attempt < 4; attempt++) {
       await f.budget.runModel(request, async () => ({ originBaseUrl, model,
         usage: { input: 0, output: 0 }, raw: { usageUnavailable: true } }));
     }
-    await assert.rejects(f.budget.runModel(request, () => { throw new Error('must not call'); }), { code: 'BUDGET_EXHAUSTED' });
+    await f.budget.runModel(request, async () => ({ originBaseUrl, model, usage: { input: 12, output: 8 } }));
     const bucket = f.budget.status().workloads.find(row => row.tier === 'extract').buckets.find(row => row.provider === provider);
-    assert.equal(bucket.model, model); assert.equal(bucket.calls, 2); assert.equal(bucket.unsettled, 2); assert.ok(bucket.reserved > 0);
+    assert.equal(bucket.model, model); assert.equal(bucket.calls, 6); assert.equal(bucket.unsettled, 5);
+    assert.ok(bucket.reserved > 50000); assert.equal(bucket.input, 12); assert.equal(bucket.output, 8);
+    assert.deepEqual({ ...f.store.db.prepare('SELECT reserved,settled FROM memory_v2_usage WHERE id=?').get(historical) }, { reserved: 50000, settled: 0 });
+    await assert.rejects(f.budget.runEmbedding({ tier: 'recall', provider, model, texts: ['synthetic'] },
+      () => { throw new Error('embedding cap must remain enforced, even for a CLI-named provider'); }), { code: 'BUDGET_EXHAUSTED' });
   }
+  assert.deepEqual(f.budget.status().textBudgetAuthority, { antigravityCli: 'upstream', codexCli: 'upstream', default: 'local' });
+  await assert.rejects(f.budget.runModel({ tier: 'extract', baseUrl: 'https://antigravityCli/v1', model: 'api' },
+    () => { throw new Error('HTTP endpoint resembling a CLI must keep local admission'); }), { code: 'BUDGET_EXHAUSTED' });
+  f.store.db.exec('DROP TABLE memory_v2_usage');
+  await assert.rejects(f.budget.runModel({ tier: 'extract', provider: 'antigravityCli' },
+    () => { throw new Error('upstream quota does not bypass durable accounting'); }), { code: 'ACCOUNTING_UNAVAILABLE' });
 });
 
 test('maintenance configuration fails closed and accepts bounded six-tier caps', () => {

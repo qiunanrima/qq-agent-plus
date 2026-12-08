@@ -31,14 +31,16 @@ export class ResourceLedger {
       throw new TypeError('Invalid usage bucket');
     }
     count(tokens);
-    count(cap);
+    // null explicitly delegates token admission to an upstream CLI. Accounting
+    // still persists the estimate and any later measured usage in the same row.
+    if (cap !== null) count(cap);
     const day = new Date(now).toISOString().slice(0, 10);
     this.db.exec('BEGIN IMMEDIATE');
     try {
       const { used } = this.db.prepare(`SELECT COALESCE(SUM(reserved+input+output),0) AS used FROM memory_v2_usage
         WHERE day=? AND tier=? AND ((provider=? AND model=?) OR (admission_provider=? AND admission_model=?))`)
         .get(day,tier,provider,model,provider,model);
-      const id = tokens <= cap - used ? randomUUID() : null;
+      const id = cap === null || tokens <= cap - used ? randomUUID() : null;
       if (id) this.db.prepare(`INSERT INTO memory_v2_usage(id,day,tier,provider,model,reserved,admission_provider,admission_model)
         VALUES(?,?,?,?,?,?,?,?)`).run(id,day,tier,provider,model,tokens,provider,model);
       this.db.exec('COMMIT');

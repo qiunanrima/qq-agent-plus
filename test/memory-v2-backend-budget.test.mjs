@@ -27,10 +27,11 @@ const hooks = registerHooks({
     return { url: `data:text/javascript,${encodeURIComponent(source)}`, shortCircuit: true };
   }
 });
-let createApp, DEFAULT_CONFIG, setRuntimeConfig;
+let createApp, DEFAULT_CONFIG, setRuntimeConfig, chatCompletion;
 try {
   ({ createApp } = await import('../src/console/app.js'));
   ({ DEFAULT_CONFIG, setRuntimeConfig } = await import('../src/core/config.js'));
+  ({ chatCompletion } = await import('../src/llm/llm.js'));
 } finally { hooks.deregister(); }
 after(() => {
   delete globalThis[transport];
@@ -50,6 +51,8 @@ for (const backend of ['agy', 'codex', 'api']) {
       Object.assign(cfg.api, { baseUrl: backend === 'api' ? 'https://memory-synthetic.invalid/v1' : '',
         model: backend === 'api' ? 'api-requested' : '', apiKey: '', thinking: 'on' });
       cfg.memoryV2 = { enabled: true, maintenance: { intervalMs: 300000 }, work: { enabled: true } };
+      if (backend !== 'api') cfg.memoryV2.maintenance.dailyCaps = Object.fromEntries(
+        ['chat', 'recall', 'direct', 'executor', 'extract', 'consolidate'].map(tier => [tier, 0]));
       cfg.plugins.enabled = false; cfg.autoUpdate.enabled = false;
       cfg.proactive.enabled = false; cfg.pacing.enabled = false;
       setRuntimeConfig(cfg);
@@ -62,6 +65,9 @@ for (const backend of ['agy', 'codex', 'api']) {
           : { prompt_tokens: 30, completion_tokens: 8, prompt_tokens_details: { cached_tokens: 20 } },
         ...(!measured ? { raw: { usageUnavailable: true } } : {}) });
       const next = async args => {
+        if (args.messages.some(message => message.content === 'Synthetic foreground completion')) {
+          return response({ role: 'assistant', content: 'Synthetic foreground result' });
+        }
         const maintenance = args.messages.find(message => /^You propose /u.test(message.content || ''));
         if (maintenance) {
           assert.equal(args.tools?.length || 0, 0);
@@ -111,6 +117,14 @@ for (const backend of ['agy', 'codex', 'api']) {
       app.onebot.selfInfo = { user_id: 88888, nickname: 'Synthetic bot' };
       const memory = app.memoryV2;
       memory.sync();
+      const historicalIds = new Set();
+      if (backend !== 'api' && !measured) {
+        // Reproduce an already deployed instance with exhausted CLI buckets.
+        for (const tier of ['chat', 'recall', 'direct', 'executor', 'extract', 'consolidate']) {
+          historicalIds.add(memory.resources.ledger.reserve({ tier, provider, model,
+            tokens: 2000000, cap: 2000000, now: Date.now() }));
+        }
+      }
       const ctx = memory.context({ botId: '88888', kind: 'private', peerId: '10001', actorId: '10001' });
       const source = memory.store.recordEvent(ctx, { platformId: `${backend}-${measured}`, content: 'Synthetic delegated preference', occurredAt: Date.now() });
       const queued = memory.store.enqueue(ctx, { batchKey: `${backend}-${measured}`, sourceIds: [source.event_id] });
@@ -124,21 +138,40 @@ for (const backend of ['agy', 'codex', 'api']) {
       assert.equal(reads, 1); assert.equal(workTurns, 2);
       assert.equal(cli.length, backend === 'api' ? 0 : 4);
       assert.equal(http.length, backend === 'api' ? 4 : 0);
-      const admissions = memory.store.db.prepare(`SELECT admission_provider,admission_model FROM memory_v2_usage
-        WHERE tier IN ('extract','consolidate','executor')`).all();
+      for (const resourceTier of ['chat', 'recall', 'direct']) {
+        const foreground = await chatCompletion({ messages: [{ role: 'user', content: 'Synthetic foreground completion' }],
+          resourceTier, maxTokens: 128,
+          ...(resourceTier === 'chat' ? { mcpRun: { execute: () => { throw new Error('No foreground tools expected'); } } } : {}) });
+        assert.equal(foreground.message.content, 'Synthetic foreground result');
+      }
+      assert.equal(cli.length, backend === 'api' ? 0 : 7);
+      assert.equal(http.length, backend === 'api' ? 7 : 0);
+      const admissions = memory.store.db.prepare(`SELECT id,admission_provider,admission_model FROM memory_v2_usage
+        WHERE tier IN ('extract','consolidate','executor')`).all().filter(row => !historicalIds.has(row.id));
       assert.equal(admissions.length, 4);
       for (const admission of admissions) {
         assert.equal(admission.admission_provider, provider);
         assert.equal(admission.admission_model, backend === 'api' ? 'api-requested' : model);
       }
-      for (const tier of ['extract', 'consolidate', 'executor']) {
-        const buckets = memory.resources.status().workloads.find(row => row.tier === tier).buckets;
+      for (const tier of ['chat', 'recall', 'direct', 'extract', 'consolidate', 'executor']) {
+        const buckets = memory.resources.status().workloads.find(row => row.tier === tier).buckets.filter(bucket => bucket.provider !== 'local');
         assert.equal(buckets.length, 1, tier);
-        const bucket = buckets[0], calls = tier === 'executor' ? 2 : 1;
+        const bucket = buckets[0], calls = (tier === 'executor' ? 2 : 1) + (historicalIds.size ? 1 : 0);
         assert.equal(bucket.provider, provider); assert.equal(bucket.model, model); assert.equal(bucket.calls, calls);
         assert.equal(bucket.unsettled, measured ? 0 : calls);
         if (measured) assert.deepEqual([bucket.input, bucket.cached, bucket.output, bucket.reserved], [30 * calls, 20 * calls, 8 * calls, 0]);
         else { assert.ok(bucket.reserved > 0); assert.equal(bucket.input + bucket.output, 0); }
+      }
+      for (const id of historicalIds) {
+        const row = memory.store.db.prepare('SELECT reserved,settled FROM memory_v2_usage WHERE id=?').get(id);
+        assert.equal(row.reserved, 2000000); assert.equal(row.settled, 0);
+      }
+      if (backend !== 'api') {
+        assert.equal(cfg.memoryV2.maintenance.dailyCaps.direct, 0);
+        const directId = memory.work.executor.reserve('direct', 'synthetic.model-tool');
+        assert.ok(directId, 'the separate work direct-tool admission must also delegate CLI quota upstream');
+        const directRow = memory.store.db.prepare('SELECT provider,reserved,settled FROM memory_v2_usage WHERE id=?').get(directId);
+        assert.equal(directRow.provider, provider); assert.equal(directRow.reserved, 2000); assert.equal(directRow.settled, 0);
       }
     });
   }

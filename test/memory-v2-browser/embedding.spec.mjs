@@ -24,6 +24,10 @@ test('settings search reaches vector configuration while memory is disabled', as
     await page.locator('#memory-v2-open').click();
     await expect(page.locator('[data-embedding-config]')).toBeVisible();
     await expect(page.locator('#memory-v2-runtime')).not.toBeChecked();
+    const usage = page.locator('[data-work-usage]');
+    await expect(usage).toContainText('AGY / Codex CLI 的 Token 额度由各自上游控制');
+    await expect(usage).toContainText('未知用量保留预留，不视为零');
+    await usage.screenshot({ path: testInfo.outputPath(`cli-budget-${width}.png`) });
 
     await page.request.post('/api/config', { data: { memoryV2: { graduated: true } } });
     await page.reload(); await switchTo(page, 'settings');
