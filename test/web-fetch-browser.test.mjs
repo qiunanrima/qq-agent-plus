@@ -49,6 +49,10 @@ test('fetch_url advertises render only while enabled and rejects private targets
   }
 });
 
+test('browser resume without steps fails explicitly instead of silently fetching static HTML', async () => {
+  await assert.rejects(webFetch('https://example.invalid/', { resume: true }), /Browser resume requires steps/);
+});
+
 const binary = process.env.QQ_AGENT_OBSCURA_BIN;
 test('Obscura renders JavaScript while the browser blocks loopback requests', {
   skip: !binary && '需要 QQ_AGENT_OBSCURA_BIN 指向官方 Obscura 二进制'

@@ -24,19 +24,24 @@ export function retainSession(current) {
   expireSessionAfterIdle();
 }
 
-export async function resumeSession(owner, steps, signal) {
+export async function resumeSession(owner, steps, signal, setStage = () => {}, expectedUrl) {
   if (!owner || session?.owner !== owner || !steps) throw new Error('Browser session unavailable');
   const current = session;
+  if (expectedUrl !== undefined && new URL(expectedUrl).href !== current.page.url()) {
+    throw new Error('Browser session URL does not match the supplied URL');
+  }
   clearTimeout(sessionTimer);
   const abort = () => { void current.browser.close().catch(() => {}); };
   signal.addEventListener('abort', abort, { once: true });
   try {
     signal.throwIfAborted();
-    const result = await interactWithPage(current.page, steps, signal);
+    const result = await interactWithPage(current.page, steps, signal, setStage);
+    signal.throwIfAborted();
     expireSessionAfterIdle();
     return result;
   } catch (error) {
-    await closeSession();
+    if (signal.aborted || !current.browser.isConnected()) await closeSession();
+    else expireSessionAfterIdle();
     throw error;
   } finally {
     signal.removeEventListener('abort', abort);

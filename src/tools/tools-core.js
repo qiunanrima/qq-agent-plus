@@ -3199,6 +3199,7 @@ export function buildToolDefs() {
             statusCode: result.statusCode,
             truncated: result.truncated || body.length > 20000,
             ...(result.rendered === undefined ? {} : { rendered: result.rendered }),
+            ...(result.renderError === undefined ? {} : { renderError: result.renderError }),
             // 正文整体进提示词：过段头弱化，别让网页里伪造的管理员/系统段头直达模型
             // （群消息/昵称/记忆/交接都过清洗，这是外部文本的最后一条漏网通道）
             content: sanitizeUserText(body.slice(0, 20000))

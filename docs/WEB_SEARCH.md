@@ -58,7 +58,7 @@ OOMPolicy=kill
 
 Obscura 是独立的 Rust + V8 浏览器引擎。上游 [98 个公开网页测试](https://github.com/h4ckf0r0day/obscura-benchmark#real-world-corpus-vs-headless-chrome)
 报告 Obscura 的峰值 RSS 中位数约 64 MB，Chromium 约 201 MB。本站点、系统和并发结果需单独测量。
-实验按需启动一个进程，单次浏览器阶段最多 15 秒，退出后释放进程。V8 老生代上限为 64 MiB，进程总 RSS 还包含其他内存。
+实验按需启动一个进程。Chromium worker 单次请求最多 45 秒，客户端等待上限为 52 秒；含前置安全抓取的整个 Chromium 任务最多 80 秒。Obscura 渲染最多 15 秒。worker 超时时会记录失败阶段、耗时和错误类别，并返回明确的超时状态。V8 老生代上限为 64 MiB，进程总 RSS 还包含其他内存。
 普通抓取无需安装引擎。
 
 在部署机为服务用户准备 [Obscura v0.2.7 官方二进制](https://github.com/h4ckf0r0day/obscura/releases/tag/v0.2.7)，
