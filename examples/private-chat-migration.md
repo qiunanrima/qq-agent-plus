@@ -65,15 +65,17 @@
 
 | 项目 | 基线 | 修复后 |
 | --- | ---: | ---: |
-| 常驻工具数 | 45 | 12 |
-| tools JSON 字符数 | 23,932 | 4,729 |
+| 常驻工具数 | 45 | 14 |
+| tools JSON 字符数 | 23,932 | 4,734 |
 | messages JSON 字符数 | 8,238 | 8,238 |
-| `JSON.stringify({messages, tools}).length` | 32,192 | 12,989 |
+| `JSON.stringify({messages, tools}).length` | 32,192 | 12,994 |
 
 这些是假 fixture 结果，不能与旧生产样本 29,317 直接相减，不能推导真实模型 token 数或口吻。
 完整历史 checkout 可重复前后对比；浅克隆缺少基线时只跳过历史对比，当前预算和真实 MCP 验收仍运行。
-私聊以 12 项白名单为上限，已关闭的功能仍撤下；全部 `linux_*`、办公与低频工具按需发现，
-不改 Linux 执行器或其授权。群聊保留原来的工具常驻及技能提示行为。
+私聊以 14 项白名单为上限，已关闭或未授权的功能仍撤下；Linux 仅常驻
+`linux_find_workspace_files`、`linux_read_workspace_material` 两个只读工具，其余 `linux_*`、
+办公与低频工具按需发现。不改 Linux 执行器或其授权，目录仍须由管理员在本轮明确指定。
+群聊保留原来的工具常驻及技能提示行为。
 
 ```sh
 node --test test/private-tool-catalog.test.mjs

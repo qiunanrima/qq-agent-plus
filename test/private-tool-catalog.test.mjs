@@ -74,13 +74,20 @@ async function baselineModule(relative) {
   return import(`data:text/javascript;base64,${Buffer.from(absolute).toString('base64')}`);
 }
 
-test('private first round exposes exactly the twelve residents and keeps all other schemas deferred', () => {
+test('private first round exposes fourteen residents including only the two read-only Linux tools', () => {
   const original = makeCatalog();
   const before = JSON.stringify(toOpenAiTools(original));
   const mounted = mount(original);
-  assert.equal(mounted.length, 12);
+  assert.equal(mounted.length, 14);
   assert.deepEqual(sorted(names(mounted)), sorted(RESIDENT_NAMES));
-  assert.equal(new Set(names(mounted)).size, 12);
+  assert.equal(new Set(names(mounted)).size, 14);
+  assert.deepEqual(sorted(names(mounted).filter(name => name.startsWith('linux_'))),
+    ['linux_find_workspace_files', 'linux_read_workspace_material']);
+  for (const name of ['linux_find_workspace_files', 'linux_read_workspace_material']) {
+    const tool = mounted.find(def => def.name === name);
+    assert.equal(tool.execute, original.find(def => def.name === name).execute);
+    assert.deepEqual(tool.parameters, original.find(def => def.name === name).parameters);
+  }
   assert.equal(JSON.stringify(toOpenAiTools(original)), before, 'mounting must not mutate reusable definitions');
   const send = mounted.find(def => def.name === 'send_message');
   assert.ok(send.parameters.properties.replyToMessageId);
@@ -116,8 +123,8 @@ test('every catalog entry is discoverable in exactly one category, including fut
   assert.equal(new Set(names(found)).size, found.length);
   assert.ok(found.every(def => !Object.hasOwn(def, 'execute')), 'discovery only returns schemas');
   const linux = await discover(gateway, 'linux');
-  assert.deepEqual(sorted(names(linux)), sorted(names(original.filter(def => def.name.startsWith('linux_')))));
-  assert.ok(linux.length >= 6, 'all five current Linux tools plus a future prefix must be deferred');
+  assert.deepEqual(sorted(names(linux)), sorted(names(deferred.filter(def => def.name.startsWith('linux_')))));
+  assert.ok(linux.length >= 4, 'shell, invitation export, attachment import and future Linux tools remain deferred');
   assert.equal(executions, 0);
 });
 
@@ -158,6 +165,7 @@ test('unauthorized office and Linux schemas cannot be recovered from any group o
   const forbidden = new Set([...OFFICE_NAMES, ...makeCatalog().filter(def => def.name.startsWith('linux_')).map(def => def.name)]);
   let executions = 0;
   const mounted = mount(makeCatalog().filter(def => !forbidden.has(def.name)), async () => { executions++; });
+  assert.ok(names(mounted).every(name => !forbidden.has(name)));
   const gateway = gatewayOf(mounted);
   assert.equal(gateway.parameters.properties.group.enum.includes('office'), false);
   assert.equal(gateway.parameters.properties.group.enum.includes('linux'), false);
@@ -261,7 +269,7 @@ test('git baseline and current real schema/prompt factories produce repeatable p
   assert.deepEqual(fixtureMessages(baselinePrompt, cfg), beforeMessages);
   assert.equal(before.messagesJsonChars, MESSAGES_JSON_CHARS);
   assert.equal(afterMetrics.messagesJsonChars, MESSAGES_JSON_CHARS);
-  assert.equal(afterMetrics.toolCount, 12);
+  assert.equal(afterMetrics.toolCount, 14);
   assert.ok(before.toolCount > afterMetrics.toolCount);
   assert.ok(afterMetrics.toolsJsonChars < before.toolsJsonChars);
   assert.ok(afterMetrics.inputPayloadChars <= 13000, JSON.stringify(afterMetrics));

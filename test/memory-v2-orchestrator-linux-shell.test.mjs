@@ -16,7 +16,7 @@ const root = fs.mkdtempSync(path.join(tempBase, 'qq-memory-linux-shell-'));
 process.env.QQ_AGENT_DATA_DIR = root;
 process.env.QQ_AGENT_SKIP_NETWORK_PROBES = '1';
 process.env.QQ_AGENT_SKIP_INDEX_WARM = '1';
-after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
+after(() => fs.promises.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
 
 const transportKey = 'qq-test-memory-linux-shell';
 const containerUrl = new URL('../src/tools/linux-container.js', import.meta.url).href;
@@ -181,6 +181,7 @@ function fixture(t, { memoryEnabled = true, automaticEnabled = false, scheduler 
     assert.equal(growth.status, 'active');
   };
   return { cfg, memory, store, http, sockets, requests, sent, wake, seed, seedGrowth,
+    containerOutput: text => { socketResponse.output = text; },
     advance: ms => { now += ms; },
     respond: handler => { responder = handler; },
     apply: () => setRuntimeConfig(cfg) };
@@ -251,6 +252,69 @@ function assertCompleted(f, session, rounds) {
   assert.ok(f.http.every(body => body.stream === false && body.tool_choice === 'auto'));
 }
 
+const residentLinuxCases = [
+  { name: 'linux_find_workspace_files', args: { directory: '/workspace/fixture', keywords: ['notes'] },
+    output: '1790000000\t13\t/workspace/fixture/notes.txt\0', result: { paths: ['/workspace/fixture/notes.txt'] } },
+  { name: 'linux_read_workspace_material', args: { directory: '/workspace/fixture', file: '/workspace/fixture/notes.txt' },
+    output: 'FAKE material', result: { excerpt: 'FAKE material' } }
+];
+
+for (const item of residentLinuxCases) {
+  for (const memoryEnabled of [false, true]) {
+    test(`resident ${item.name} executes directly through the real API and executor with memory=${memoryEnabled}`, async t => {
+      const f = fixture(t, { memoryEnabled, scheduler: true });
+      f.containerOutput(item.output);
+      f.respond((_body, round) => round === 1 ? [call(item.name, item.args)] : finishCalls());
+      const session = await f.wake('请查阅 /workspace/fixture 中的 notes 资料');
+      assertCompleted(f, session, 2);
+      assert.deepEqual(names(f.http[0]).filter(name => name.startsWith('linux_')).sort(),
+        ['linux_find_workspace_files', 'linux_read_workspace_material']);
+      assert.equal(f.requests.length, 1);
+      assert.equal(f.requests[0].action, 'exec');
+      assert.match(f.requests[0].command, /\/workspace\/fixture/);
+      const result = JSON.parse(toolResults(f.http[1], item.name)[0].content);
+      for (const [key, expected] of Object.entries(item.result)) assert.deepEqual(result[key], expected);
+    });
+  }
+
+  test(`resident ${item.name} rejects a directory absent from the current request`, async t => {
+    const f = fixture(t, { memoryEnabled: false });
+    f.respond((_body, round) => round === 1 ? [call(item.name, { ...item.args, directory: '/workspace/other' })] : finishCalls());
+    const session = await f.wake('请查阅 /workspace/fixture 中的 notes 资料');
+    assertCompleted(f, session, 2);
+    assert.match(toolResults(f.http[1], item.name)[0].content, /本轮明确/);
+    assert.equal(f.sockets.length, 0);
+  });
+
+  test(`resident ${item.name} rechecks container permission after mounting`, async t => {
+    const f = fixture(t, { memoryEnabled: false });
+    f.respond((_body, round) => {
+      if (round !== 1) return finishCalls();
+      f.cfg.linuxContainer.enabled = false; f.apply();
+      return [call(item.name, item.args)];
+    });
+    const session = await f.wake('请查阅 /workspace/fixture 中的 notes 资料');
+    assertCompleted(f, session, 2);
+    assert.ok(names(f.http[0]).includes(item.name));
+    assert.equal(toolResults(f.http[1], item.name)[0].content, '容器访问已关闭');
+    assert.equal(f.sockets.length, 0);
+  });
+
+  test(`resident ${item.name} cannot export sensitive recalled memory`, async t => {
+    const f = fixture(t);
+    f.seed();
+    f.respond((_body, round) => round === 1 ? [call('recall_memory', { query: '星河灯塔' })]
+      : round === 2 ? [call(item.name, item.args)] : finishCalls());
+    const session = await f.wake('星河灯塔，请查阅 /workspace/fixture 中的 notes 资料');
+    assertCompleted(f, session, 3);
+    assert.equal(session.privateContext, true);
+    assert.match(toolResults(f.http[1], 'recall_memory')[0].content, /PRIVATE_SYNTHETIC_MEMORY/);
+    assert.equal(toolResults(f.http[2], item.name)[0].content, '错误：PRIVATE_TOOL_DENIED');
+    assert.deepEqual(f.requests, []);
+    assert.equal(f.sockets.length, 0);
+  });
+}
+
 for (const options of [
   { memoryEnabled: false, scheduler: false },
   { memoryEnabled: true, scheduler: false },
@@ -299,7 +363,7 @@ for (const options of [{ containerEnabled: false }, { peerId: '10002' }]) {
     f.respond((_body, round) => round === 1 ? [call('discover_tools', { group: 'linux' })] : finishCalls());
     const session = await f.wake();
     assertCompleted(f, session, 2);
-    assert.ok(!names(f.http[0]).includes('linux_shell'));
+    assert.ok(names(f.http[0]).every(name => !name.startsWith('linux_')));
     assert.deepEqual(JSON.parse(toolResults(f.http[1], 'discover_tools')[0].content).tools, []);
     assert.deepEqual(f.requests, []);
     assert.equal(f.sockets.length, 0);

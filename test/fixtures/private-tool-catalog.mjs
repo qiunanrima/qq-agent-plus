@@ -8,7 +8,8 @@ export const CHAT_KEY = `private:${OWNER}`;
 export const RESIDENT_NAMES = [
   'send_message', 'send_sticker', 'send_face', 'send_poke', 'send_voice',
   'get_message_images', 'get_recent_messages', 'recall_memory', 'remind',
-  'finish', 'discover_tools', 'skill_use'
+  'finish', 'discover_tools', 'skill_use',
+  'linux_find_workspace_files', 'linux_read_workspace_material'
 ];
 export const OFFICE_NAMES = [
   'personal_mail_search', 'expense_reconcile', 'phone_calendar',

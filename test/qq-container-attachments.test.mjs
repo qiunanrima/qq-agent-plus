@@ -182,7 +182,8 @@ for (const withMemory of [false, true]) test(`real API payload discovers a previ
     const body = JSON.parse(options.body); payloads.push(body);
     const tools = body.tools.map(tool => tool.function);
     assert.ok(tools.some(tool => tool.name === 'discover_tools'), 'the actual API catalog must declare lazy discovery');
-    assert.ok(tools.every(tool => !tool.name.startsWith('linux_')), 'Linux tools must not become private residents');
+    assert.deepEqual(tools.filter(tool => tool.name.startsWith('linux_')).map(tool => tool.name).sort(),
+      ['linux_find_workspace_files', 'linux_read_workspace_material'], 'Only the two authorized read-only Linux tools stay resident');
     const discoveryIds = new Set(body.messages.flatMap(message => message.role === 'assistant' ? message.tool_calls || [] : [])
       .filter(call => call.function.name === 'discover_tools' && JSON.parse(call.function.arguments).group === 'linux')
       .map(call => call.id));

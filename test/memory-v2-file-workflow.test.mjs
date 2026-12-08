@@ -62,7 +62,8 @@ const toolResult = (body, name) => discoveryResult(body, args => args.tool === n
 const deferredCall = (tool, args) => call('discover_tools', { tool, args });
 const toolNames = body => body.tools.map(tool => tool.function.name);
 const privateResidents = new Set(['send_message', 'send_sticker', 'send_face', 'send_poke', 'send_voice',
-  'get_message_images', 'get_recent_messages', 'recall_memory', 'remind', 'finish', 'discover_tools', 'skill_use']);
+  'get_message_images', 'get_recent_messages', 'recall_memory', 'remind', 'finish', 'discover_tools', 'skill_use',
+  'linux_find_workspace_files', 'linux_read_workspace_material']);
 const privateMemory = 'SYNTHETIC_OPTIONAL_PRIVATE_MEMORY';
 const rawOutput = 'UNSENT_RAW_CONTAINER_DIAGNOSTIC';
 const silentOutput = 'UNSENT_LATER_VERIFICATION_ONLY';
