@@ -165,7 +165,16 @@ for (const backend of ['agy', 'codex']) {
     const memoryNames = f.memory.toolDefs(f.memory.beginTurn(identity)).map(tool => tool.name);
     assert.ok(memoryNames.includes('recall_memory'));
     f.cliRespond(async args => {
-      for (const name of memoryNames) assert.ok(names(args.tools).includes(name), name);
+      const available = new Set(names(args.tools));
+      assert.ok(available.has('recall_memory'));
+      assert.equal(available.has('summarize_mail'), false);
+      const discovery = args.tools.find(tool => tool.function.name === 'discover_tools');
+      for (const group of discovery.function.parameters.properties.group.enum) {
+        const result = await args.mcpRun.execute('discover_tools', { group }, args.signal);
+        assert.equal(Boolean(result.isError), false);
+        for (const tool of JSON.parse(result.content).tools) available.add(tool.name);
+      }
+      for (const name of memoryNames) assert.ok(available.has(name), name);
       return f.completeHostRun(args);
     });
     const session = await f.wake('普通合成聊天');
@@ -215,7 +224,9 @@ for (const backend of ['agy', 'codex']) {
     let recalled = false;
     f.cliRespond(async args => {
       assert.ok(names(args.tools).includes('recall_memory'));
-      assert.ok(names(args.tools).includes('summarize_mail'));
+      assert.equal(names(args.tools).includes('summarize_mail'), false);
+      const catalog = await args.mcpRun.execute('discover_tools', { group: 'office' }, args.signal);
+      assert.ok(JSON.parse(catalog.content).tools.some(tool => tool.name === 'summarize_mail'));
       const result = await args.mcpRun.execute('recall_memory', { query: '蓝石头' }, args.signal);
       assertRecalled(result, saved);
       recalled = true;

@@ -1,5 +1,8 @@
-/** Compatibility is spelling-only: never choose a target or override an explicit one. */
+import { stripTransientToolLabels } from './transient-label.js';
+
+/** Compatibility never chooses a target or overrides an explicit one. */
 export function normalizeToolArgumentAliases(name, args) {
+  if (name === 'send_message' || name === 'discover_tools') args = stripTransientToolLabels(args);
   if (name !== 'send_poke' || !args || typeof args !== 'object' || Array.isArray(args) || Object.hasOwn(args, 'targetUserId')) return args;
   const aliases = ['userId', 'user_id', 'target_user_id'].filter(key => Object.hasOwn(args, key));
   if (!aliases.length) return args;

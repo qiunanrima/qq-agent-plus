@@ -52,8 +52,17 @@ try {
 let serial = 10000;
 const call = (name, args = {}) => ({ id: `synthetic-${++serial}`, type: 'function',
   function: { name, arguments: JSON.stringify(args) } });
-const toolResult = (body, name) => body.messages.filter(message => message.role === 'tool' && message.name === name).at(-1);
+const discoveryResult = (body, matches) => {
+  const ids = new Set(body.messages.flatMap(message => message.role === 'assistant' ? message.tool_calls || [] : [])
+    .filter(item => item.function.name === 'discover_tools' && matches(JSON.parse(item.function.arguments)))
+    .map(item => item.id));
+  return body.messages.filter(message => message.role === 'tool' && ids.has(message.tool_call_id)).at(-1);
+};
+const toolResult = (body, name) => discoveryResult(body, args => args.tool === name);
+const deferredCall = (tool, args) => call('discover_tools', { tool, args });
 const toolNames = body => body.tools.map(tool => tool.function.name);
+const privateResidents = new Set(['send_message', 'send_sticker', 'send_face', 'send_poke', 'send_voice',
+  'get_message_images', 'get_recent_messages', 'recall_memory', 'remind', 'finish', 'discover_tools', 'skill_use']);
 const privateMemory = 'SYNTHETIC_OPTIONAL_PRIVATE_MEMORY';
 const rawOutput = 'UNSENT_RAW_CONTAINER_DIAGNOSTIC';
 const silentOutput = 'UNSENT_LATER_VERIFICATION_ONLY';
@@ -148,36 +157,44 @@ for (const backend of ['api', 'agy', 'codex']) for (const automaticEnabled of [f
     function finish(text) { return [...(text ? [call('send_message', { messages: [text] })] : []), call('finish', { summary: 'Synthetic turn completed' })]; }
     function complete(body) {
       const text = JSON.stringify(body.messages);
+      assert.ok(toolNames(body).includes('discover_tools'), `${turn}: the lazy discovery gateway must be declared`);
+      assert.ok(toolNames(body).every(name => privateResidents.has(name)), `${turn}: nonresident tools must stay deferred`);
       if (turn === 'ordinary') return finish('普通聊天合成回复');
       if (turn === 'file') return finish();
-      assert.ok(toolNames(body).includes('linux_shell'), `${turn}: shell must be declared`);
       assert.doesNotMatch(text, new RegExp(privateMemory), `${turn}: optional learned memory must not enter operational requests`);
+      let linux;
+      if (['open', 'install', 'retry', 'silent'].includes(turn)) {
+        const discovery = discoveryResult(body, args => args.group === 'linux');
+        if (!discovery) return [call('discover_tools', { group: 'linux' })];
+        linux = JSON.parse(discovery.content).tools;
+        assert.ok(linux.some(tool => tool.name === 'linux_shell'), `${turn}: Linux discovery must authorize shell execution`);
+      }
       if (turn === 'open') {
         const imported = toolResult(body, 'linux_import_qq_file');
         if (!imported) {
-          const tool = body.tools.find(item => item.function.name === 'linux_import_qq_file');
+          const tool = linux.find(item => item.name === 'linux_import_qq_file');
           assert.ok(tool, 'File-free follow-up must offer the earlier QQ attachment');
-          assert.match(tool.function.description, /资料\.zip/); assert.match(tool.function.description, new RegExp(String(fileMid)));
-          return [call('linux_import_qq_file', { index: 1 })];
+          assert.match(tool.description, /资料\.zip/); assert.match(tool.description, new RegExp(String(fileMid)));
+          return [deferredCall('linux_import_qq_file', { index: 1 })];
         }
         assert.equal(JSON.parse(imported.content).path, zipPath);
         assert.equal(JSON.parse(imported.content).sourceMessageId, String(fileMid));
         const shell = toolResult(body, 'linux_shell');
-        if (!shell) return [call('linux_shell', { command: probeCommand })];
+        if (!shell) return [deferredCall('linux_shell', { command: probeCommand })];
         assert.match(shell.content, /退出码 0[\s\S]*unzip missing; archive not extracted/);
         return finish('容器缺少 unzip，尚未解压资料.zip。');
       }
       if (turn === 'install') {
         expectContains(text, '尚未解压资料.zip');
         const shell = toolResult(body, 'linux_shell');
-        if (!shell) return [call('linux_shell', { command: installCommand })];
+        if (!shell) return [deferredCall('linux_shell', { command: installCommand })];
         assert.match(shell.content, /退出码 0[\s\S]*synthetic unzip installed/);
         return finish('已核验 unzip 安装成功，资料.zip 仍待解压。');
       }
       if (turn === 'retry') {
         expectContains(text, '已核验 unzip 安装成功');
         const shell = toolResult(body, 'linux_shell');
-        if (!shell) return [call('linux_shell', { command: extractCommand })];
+        if (!shell) return [deferredCall('linux_shell', { command: extractCommand })];
         assert.match(shell.content, /退出码 0[\s\S]*SYNTHETIC_ZIP_PROOF/);
         return finish(verifiedReply);
       }
@@ -191,7 +208,7 @@ for (const backend of ['api', 'agy', 'codex']) for (const automaticEnabled of [f
       }
       if (turn === 'silent') {
         const shell = toolResult(body, 'linux_shell');
-        if (!shell) return [call('linux_shell', { command: verifyCommand })];
+        if (!shell) return [deferredCall('linux_shell', { command: verifyCommand })];
         assert.match(shell.content, /SYNTHETIC_ZIP_PROOF/);
         assert.ok(shell.content.includes(silentOutput)); return finish();
       }
@@ -280,6 +297,8 @@ for (const backend of ['api', 'agy', 'codex']) for (const automaticEnabled of [f
       assert.ok(session, `${stage}: must create an actual host session`);
       assert.equal(app.sessions.get(session.id).error, null, `${stage}: ${logs.join('\n')}`);
       assert.ok(payloads.length > start, `${stage}: selected protocol must see generation payload`);
+      const expectedRounds = { ordinary: 1, file: 1, open: 4, install: 3, retry: 3, followup: 1, silent: 3, 'after-silent': 1 };
+      assert.equal(payloads.length - start, expectedRounds[stage], `${stage}: discovery and execution use separate model rounds`);
       return { mid: currentMid, payload: payloads[start].body, session: app.sessions.get(session.id) };
     }
 
@@ -316,6 +335,9 @@ for (const backend of ['api', 'agy', 'codex']) for (const automaticEnabled of [f
     assert.ok(evidence.every(row => !row.content.includes(rawOutput) && !row.content.includes(silentOutput)),
       'Raw unsent diagnostics are not persisted as topic evidence of any kind');
     assert.equal(onebotCalls.filter(item => item.action === 'get_private_file_url').length, 1);
+    assert.equal(payloads.length, 18, 'The complete replay includes one Linux discovery in each of four operational turns');
+    t.diagnostic(JSON.stringify({ backend, automaticEnabled, generationPayloads: payloads.length,
+      attachmentImports: imports.length, containerCommands: requests.filter(request => request.action === 'exec').length }));
     assert.deepEqual(failures, [], 'Composition regressions found after running the complete replay');
   });
 }

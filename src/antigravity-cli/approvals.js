@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { redactText } from '../core/redact.js';
+import { stripTransientToolLabels } from '../tools/transient-label.js';
 
 // Single-use decisions belong to a live run, never to future/restarted runs.
 const pending = new Map();
@@ -15,6 +16,7 @@ export function decideCliApproval(id, approved) {
   return true;
 }
 export function requestCliApproval({ category, chatKey, runId, tool, args, signal, timeoutMs = 60000, allowed = () => true, notify }) {
+  if (category === 'qq') args = stripTransientToolLabels(args);
   if (!['qq', 'native'].includes(category) || !chatKey || !runId || !tool || !args || typeof args !== 'object') return Promise.resolve(false);
   const canApprove = () => { try { return !signal?.aborted && allowed() === true; } catch { return false; } };
   if (!canApprove() || pending.size >= 32) return Promise.resolve(false);

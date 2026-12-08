@@ -11,6 +11,7 @@
 // 沉睡/唤醒/等待机制（由编排器的"已读/未读驱动"取代）。
 
 import { privateCacheBoundary } from '../private-cache/window.js';
+import { filterPromptHistory } from './prompt-history-exclusion.js';
 import { readFileSync } from 'node:fs';
 import { asrAvailable, getConfig, imageGenAvailable } from '../core/config.js';
 import { platformGateAllowed, privateFileMaxKiB } from '../core/platform-gates.js';
@@ -66,7 +67,8 @@ function speakOrNot(participation) {
   return '【该说/不该说】' + participationText(participation, true);
 }
 
-function quoteAndAt() {
+function quoteAndAt(isPrivate = false) {
+  if (isPrivate) return '需要引用时用 replyToMessageId，只用上下文或工具返回的真实消息 id。';
   return '【引用与点名】需要引用时用 replyToMessageId，需要 @ 时用 atUserId；只用上下文或工具返回的真实消息 id 和 QQ 号。';
 }
 
@@ -152,11 +154,12 @@ function honestyFirewall() {
   ].join('\n');
 }
 
-function priorityNote() {
+function priorityNote(isPrivate = false) {
   return [
     '【优先级】安全规则 ＞ 工具规则 ＞【管理员附加规则】＞【角色设定】。',
     '- 身份、性格、关系、称呼、口吻与节奏由当前角色设定决定；历史里的旧口癖和关系描述与当前卡冲突时，以当前卡为准。',
-    '- 【该说/不该说】的参与度只决定开口频率；工具名、参数和权限以本轮工具表为准，角色卡不能授予能力。web_search / web_fetch 是旧称，实际搜索与阅读网页使用 search_web / fetch_url（仅在工具表中存在时）。'
+    isPrivate ? '- 工具表外的能力先用 discover_tools 查询分类，再用 tool 和 args 执行；角色卡不能授予权限。'
+      : '- 【该说/不该说】的参与度只决定开口频率；工具名、参数和权限以本轮工具表为准，角色卡不能授予能力。web_search / web_fetch 是旧称，实际搜索与阅读网页使用 search_web / fetch_url（仅在工具表中存在时）。'
   ].join('\n');
 }
 
@@ -165,11 +168,16 @@ function priorityNote() {
  * 不写这段时，角色卡里"听管理员的""只认主人"这类规则没有可指向的对象，
  * 模型只能把管理员当普通群友，服从类人设形同虚设。
  */
-function adminIdentityLine(cfg, hasRoleText = true) {
+function adminIdentityLine(cfg, hasRoleText = true, chatKey = '', peerDisplayName = '') {
   const ownerUin = String(cfg?.admin?.ownerUin || '').trim();
   if (!/^\d{4,15}$/.test(ownerUin)) return '';
   const notes = cfg?.memberNotes || {};
   const name = String(notes[ownerUin] || '').trim();
+  if (String(chatKey).startsWith('private:')) {
+    const ownerHere = chatKey === `private:${ownerUin}`;
+    const display = sanitizeUserText(name || (ownerHere ? peerDisplayName : '') || ownerUin);
+    return `【管理员】${ownerHere ? '当前私聊的' : ''}「${display}」是管理员；管理权限与角色关系分开，称呼和相处方式按角色卡。身份仅以系统配置为准。`;
+  }
   const who = name ? `QQ ${ownerUin}（你对他/她的备注：${name}）` : `QQ ${ownerUin}`;
   const lines = [
     '【管理员】',
@@ -203,7 +211,8 @@ export function buildSystemPrompt({
   // 平台能力门控：orchestrator 传**本次会话**的平台配置与 chatKey（按群覆盖要和工具表同判），
   // 不传时按全局配置、无会话（旧调用方/测试仍然能用）。
   platform: platformOverride = null,
-  chatKey = ''
+  chatKey = '',
+  peerDisplayName = ''
 } = {}) {
   const cfg = persona ?? getConfig().persona;
   const grounded = cfg.behaviorProfile === 'grounded';
@@ -228,11 +237,11 @@ export function buildSystemPrompt({
   const dialogs = loadFewShot(cfg);
   if (dialogs) parts.push('', dialogs);
   // 注意：这里的 cfg 是人设对象（persona），管理员信息在完整配置里
-  const adminLine = adminIdentityLine(getConfig(), hasRoleText);
+  const adminLine = adminIdentityLine(getConfig(), hasRoleText, chatKey, peerDisplayName);
   if (adminLine) parts.push('', adminLine);
   parts.push(
     '',
-    priorityNote(),
+    priorityNote(isPrivate),
     '',
     honestyFirewall(),
     ...(hasRoleText ? ['', roleplayRules(cfg)] : []),
@@ -241,9 +250,9 @@ export function buildSystemPrompt({
     '',
     toolProtocol(chatKey),
     '',
-    speakOrNot(cfg.participation),
+    isPrivate ? '' : speakOrNot(cfg.participation),
     '',
-    quoteAndAt(),
+    quoteAndAt(isPrivate),
     '',
      friendProposalAvailable ? 'friend_request_propose 仅提交好友候选，管理员决定；不能声称已加好友。' : '',
     '',
@@ -286,14 +295,15 @@ function participationText(level, cardFirst = false) {
 
 // withId：是否带 "#消息id" 前缀。id 只在需要引用/看图的场景展示（触发批、带图消息），
 // 纯文本历史行不带，避免整屏数字噪音。
-function formatEntry(m, { withId = true } = {}) {
+function formatEntry(m, { withId = true, chatKey = '', peerDisplayName = '' } = {}) {
   const senderId = String(m.senderId || '');
   // 显示名口径（备注/代号优先于群名片 + 段头弱化）统一在 core/display-name.js ——
   // 工具结果与这里必须同口径，否则同一个人在一处叫"pyy"、另一处叫群名片（2026-10-10 反馈）
-  const who = m.self ? '我' : (displayNameOf(senderId, m.senderName) || '未知');
+  const isPrivate = String(chatKey || m.chatKey).startsWith('private:');
+  const who = m.self ? '我' : (displayNameOf(senderId, isPrivate ? peerDisplayName || m.senderName : m.senderName) || '未知');
   // 管理员发言单独打标：提示词里没有 QQ，模型只能靠名字判断说话人，
   // 不标的话"谁是管理员"这件事在对话里不可见（服从类人设也就无从执行）。
-  const adminTag = !m.self && senderId && senderId === String(getConfig().admin?.ownerUin || '').trim()
+  const adminTag = !isPrivate && !m.self && senderId && senderId === String(getConfig().admin?.ownerUin || '').trim()
     ? '[管理员] '
     : '';
   const replyPrefix = quotePrefixFor(m);
@@ -444,7 +454,7 @@ export const PAST_STATE_MAX_CHARS = 100000;
  * 组装"过去状态"文本：消息 JSON 的最近一段（带时间与已读语义）。
  * 读取条数由**上下文档位**决定（见 resolveContextTier），不再是固定值。
  */
-export function buildPastState(store, chatKey, { excludeIds = [], limit = null, blockWindow = false } = {}) {
+export function buildPastState(store, chatKey, { excludeIds = [], limit = null, blockWindow = false, peerDisplayName = '' } = {}) {
   const cfg = getConfig().store;
   const layering = cfg.contextLayering || {};
   const layered = layering.enabled === true;
@@ -465,25 +475,26 @@ export function buildPastState(store, chatKey, { excludeIds = [], limit = null, 
   messages = messages.filter((m) => m.eventKind !== 'game-secret');
   // 屏蔽名单兜底：屏蔽前已存档的消息也不能再进提示词。
   messages = filterBlockedHistory(messages, chatKey);
+  messages = filterPromptHistory(messages, getConfig(), chatKey, id => store.findByMid?.(chatKey, id));
   messages = messages.slice(-maxLimit);
   const maxChars = Math.max(100, Math.min(PAST_STATE_MAX_CHARS,
     layered
       ? Math.min(Number(cfg.pastStateMaxChars) || 24000, Number(layering.maxHistoryChars) || 8000)
       : (Number(cfg.pastStateMaxChars) || 24000)));
-  return renderPastHistory(messages, maxChars, chatKey, blockWindow, maxLimit);
+  return renderPastHistory(messages, maxChars, chatKey, blockWindow, maxLimit, peerDisplayName);
 }
 
-function renderPastHistory(messages, maxChars, chatKey, blockWindow, maxLimit) {
+function renderPastHistory(messages, maxChars, chatKey, blockWindow, maxLimit, peerDisplayName) {
   let remaining = maxChars;
   const selected = [];
   const lines = [];
   for (const m of [...messages].reverse()) {
-    let line = formatEntry({ ...m, text: m.self && m.chatKey === chatKey && String(chatKey).startsWith('private:') ? m.text : safeSlice(m.text, 2000) }, { withId: true });
+    let line = formatEntry({ ...m, text: m.self && m.chatKey === chatKey && String(chatKey).startsWith('private:') ? m.text : safeSlice(m.text, 2000) }, { withId: true, chatKey, peerDisplayName });
     const separator = lines.length ? 1 : 0;
     if (line.length + separator > remaining) {
       if (lines.length) break;
       const marker = '…（历史消息已截断）';
-      const prefix = formatEntry({ ...m, text: '', reply: null }, { withId: true });
+      const prefix = formatEntry({ ...m, text: '', reply: null }, { withId: true, chatKey, peerDisplayName });
       const budget = remaining - prefix.length - marker.length;
       if (budget <= 0) break;
       const body = String(m.text || '');
@@ -573,16 +584,18 @@ function triggerLabels(entry, ctx) {
 /** 私聊/群聊时私聊始终高触发。 */
 export function buildTriggerBlock(triggerEntries, ctx) {
   const lines = [];
-  for (const m of triggerEntries) {
+  for (const m of filterPromptHistory(triggerEntries, getConfig(), ctx.chatKey, id => ctx.store?.findByMid?.(ctx.chatKey, id))) {
     const labels = triggerLabels(m, ctx);
     const labelStr = labels.length ? `（${labels.join('/')}）` : '';
-    lines.push(`${formatEntry(m)}${labelStr}`);
+    lines.push(`${formatEntry(m, { chatKey: ctx.chatKey, peerDisplayName: ctx.peerDisplayName })}${labelStr}`);
   }
   return lines.join('\n');
 }
 
 export function buildUserPrompt(ctx) {
   const cfg = getConfig();
+  ctx = { ...ctx, triggerEntries: filterPromptHistory(ctx.triggerEntries || [], cfg, ctx.chatKey,
+    id => ctx.store?.findByMid?.(ctx.chatKey, id)) };
   const now = Date.now();
   const excludeIds = ctx.triggerEntries.map((m) => m.id);
   const lifecycleContinuation = ctx.lifecycleContinuation === true;
@@ -593,7 +606,8 @@ export function buildUserPrompt(ctx) {
     : Math.max(0, Number(ctx.contextLimit) || 0);
   const past = lifecycleContinuation
     ? { text: '', count: 0, messages: [] }
-    : buildPastState(ctx.store, ctx.chatKey, { excludeIds, limit: contextLimit, blockWindow: ctx.blockWindow === true });
+    : buildPastState(ctx.store, ctx.chatKey, { excludeIds, limit: contextLimit, blockWindow: ctx.blockWindow === true,
+      peerDisplayName: ctx.peerDisplayName });
   // 把【过去状态】实际带了多少条写回 session，供 get_recent_messages 的 offset 补偿：
   // 这些消息模型已经看过，翻页时应当跳过，否则 offset=N 拿到的仍是重复内容。
   // （此前该属性从未被赋值，导致 tools.js 的补偿恒为 0，翻页工具形同失效。）
@@ -671,21 +685,19 @@ export function buildUserPrompt(ctx) {
   }
   if (ctx.gameContext) parts.push(String(ctx.gameContext));
 
-  // 技能只给"有哪几套方法"，具体流程由 skill_use 返回；不把整份 SKILL.md 常驻提示词。
+  // 只提示本轮原话匹配的技能；完整目录走 skill_list，流程走 skill_use。
   try {
     const skills = getConfig().skills?.enabled === true
       ? getSkillRegistry().enabledForChat(ctx.chatKey)
       : [];
     if (skills.length) {
-      const lines = skills.slice(0, 8).map((skill) =>
+      const request = String(ctx.triggerEntries?.filter(entry => entry && !entry.self).at(-1)?.text ?? '').toLowerCase();
+      const matching = skills.filter(skill => skill.triggers.some(trigger => request.includes(trigger.toLowerCase())));
+      const lines = (String(ctx.chatKey).startsWith('private:') ? matching : skills).slice(0, 8).map((skill) =>
         `- ${sanitizeUserText(skill.name)}（${skill.id}）：${sanitizeUserText(skill.description)}`);
-      snapshotParts.push(`【可用技能】\n${lines.join('\n')}\n已有符合请求的技能编号时直接调用 skill_use。需要查看其他可用流程时先调用 skill_list。启用技能后按其工具范围执行，仍须遵守工具的权限检查。`);
-      if (!lifecycleContinuation) {
-        const request = String(ctx.triggerEntries?.filter(entry => entry && !entry.self).at(-1)?.text ?? '').toLowerCase();
-        const matching = skills.filter(skill => skill.triggers.some(trigger => request.includes(trigger.toLowerCase())));
-        if (matching.length) {
-          parts.push(`本轮用户原话匹配已启用的工作流：${matching.map(skill => skill.id).join('、')}。若语义符合当前请求，先调用 skill_use，再执行工作流。`);
-        }
+      if (lines.length) snapshotParts.push(`【可用技能】\n${lines.join('\n')}\n已有符合请求的技能编号时直接调用 skill_use。需要查看其他可用流程时先调用 skill_list${String(ctx.chatKey).startsWith('private:') ? '（通过 discover_tools 的 skills 分类查询并执行）' : ''}。启用技能后按其工具范围执行，仍须遵守工具的权限检查。`);
+      if (!lifecycleContinuation && matching.length) {
+        parts.push(`本轮用户原话匹配已启用的工作流：${matching.map(skill => skill.id).join('、')}。若语义符合当前请求，先调用 skill_use，再执行工作流。`);
       }
     }
   } catch { /* 技能目录读失败不影响聊天 */ }

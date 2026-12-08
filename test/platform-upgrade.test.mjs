@@ -48,8 +48,9 @@ it('工具表：平台能力工具都在（防改名/误删）', () => {
   }
 });
 
-it('私聊发送前亮「正在输入」，群聊不亮；typingIndicator=false 时不亮', async () => {
+it('私聊发送前亮「正在输入」，群聊不亮；typingIndicator=false 时不亮', async t => {
   const store = new ChatStore(0, { dataDir: dir });
+  t.after(() => store.close());
   const calls = [];
   const onebot = {
     selfId: '9',

@@ -448,9 +448,14 @@ describe('Orchestrator', () => {
     globalThis.fetch = async (_url, options) => {
       calls++;
       const body = JSON.parse(options.body);
-      const owner = calls === 2;
-      assert.equal(body.tools.some((tool) => tool.function.name === 'schedule_wake'), owner);
+      const owner = calls > 2;
+      assert.equal(body.tools.some((tool) => tool.function.name === 'schedule_wake'), false);
       if (!owner) assert.doesNotMatch(body.messages[0].content, /schedule_wake/);
+      if (calls % 2 === 1) return Response.json({ choices: [{ message: { tool_calls: [
+        { id: 'discover', type: 'function', function: { name: 'discover_tools', arguments: '{"group":"more"}' } }
+      ] } }], usage: { total_tokens: 10 } });
+      const discovered = body.messages.filter(message => message.role === 'tool' && message.name === 'discover_tools').at(-1);
+      assert.equal(JSON.parse(discovered.content).tools.some(tool => tool.name === 'schedule_wake'), owner);
       return Response.json({ choices: [{ message: { tool_calls: [
         { id: 'send', type: 'function', function: { name: 'send_message', arguments: '{"messages":["收到"]}' } },
         { id: 'done', type: 'function', function: { name: 'finish', arguments: '{"summary":"已回复"}' } }
@@ -460,7 +465,7 @@ describe('Orchestrator', () => {
       store.appendIncoming(`private:${id}`, { text: '在吗', senderId: id, ts: Date.now() });
       await runner.wake(`private:${id}`);
     }
-    assert.equal(calls, 2);
+    assert.equal(calls, 4);
     assert.equal(runner.scheduledWakes.has('private:777777'), false);
     assert.equal(runner.scheduledWakes.get('private:900001')?.kind, 'followUp');
     assert.throws(() => runner.scheduleInitiativeWake('private:777777', 60000, '追问'), /不安排自动补话/);

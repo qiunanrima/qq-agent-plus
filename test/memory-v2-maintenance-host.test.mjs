@@ -57,9 +57,17 @@ test('composed host consumes maintenance jobs, accounts six workloads and fences
     }
     if (system.includes('你是受限资料检索子代理')) return Response.json(reply({ content: 'Synthetic executor conclusion' }));
     mainRound++;
-    if (mainRound === 1) return Response.json(tool('delegate_research', { task: 'Return a synthetic conclusion without tools' }));
-    if (mainRound === 2) return Response.json(tool('recall_memory', { query: 'SYNTHETIC_EXTRACTED_PREFERENCE' }));
-    if (mainRound === 3) return Response.json(tool('summarize_mail', {}));
+    if (mainRound === 1) return Response.json(tool('discover_tools', { group: 'tasks' }));
+    if (mainRound === 2) {
+      assert.match(body.messages.at(-1).content, /delegate_research/);
+      return Response.json(tool('discover_tools', { tool: 'delegate_research', args: { task: 'Return a synthetic conclusion without tools' } }));
+    }
+    if (mainRound === 3) return Response.json(tool('recall_memory', { query: 'SYNTHETIC_EXTRACTED_PREFERENCE' }));
+    if (mainRound === 4) return Response.json(tool('discover_tools', { group: 'office' }));
+    if (mainRound === 5) {
+      assert.match(body.messages.at(-1).content, /summarize_mail/);
+      return Response.json(tool('discover_tools', { tool: 'summarize_mail', args: {} }));
+    }
     return Response.json(tool('finish', { summary: 'Synthetic host finished' }));
   });
   for (const method of ['log', 'warn', 'error', 'debug']) t.mock.method(console, method, (...args) => logs.push(args.join(' ')));
@@ -113,7 +121,7 @@ test('composed host consumes maintenance jobs, accounts six workloads and fences
   assert.equal((await app.memoryV2.runMaintenance()).processed, 1, 'incremental consolidation is consumed by the same host');
   const run = await app.orchestrator.wake('private:10001');
   assert.ok(run?.sessionId);
-  assert.equal(mainRound, 4, 'main, restricted executor, recall and direct adapters all executed');
+  assert.equal(mainRound, 6, 'tasks/office discovery, restricted executor, recall and direct adapters all executed');
   const initial = (await request('GET', '/api/memory-v2/status')).body;
   assert.equal(initial.resources.workloads.length, 6);
   assert.equal((await request('GET', '/api/status')).body.memoryV2.resources.workloads.length, 6);

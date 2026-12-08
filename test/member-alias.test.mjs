@@ -71,6 +71,6 @@ test('锚点：显示名统一走 displayNameOf（防回退到原始群名片）
   ];
   for (const marker of markers) assert.ok(src.includes(marker), `缺锚点：${marker}`);
   const promptSrc = fs.readFileSync(new URL('../src/llm/prompt.js', import.meta.url), 'utf8');
-  assert.ok(promptSrc.includes("const who = m.self ? '我' : (displayNameOf(senderId, m.senderName) || '未知');"),
+  assert.ok(/const who = m.self \? '我' : \(displayNameOf\(senderId,/.test(promptSrc),
     '提示词消息行要用同一口径（此前是内联 notes||senderName）');
 });

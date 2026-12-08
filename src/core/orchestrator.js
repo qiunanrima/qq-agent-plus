@@ -1,6 +1,8 @@
 import { containerTools } from '../tools/linux-container.js';
 import { channelForChat, isExternalChat, isWechatChat } from '../channels/registry.js';
 import { mountOnDemandTools } from '../tools/on-demand.js';
+import { stripTransientToolLabels } from '../tools/transient-label.js';
+import { promptHistoryExclusion } from '../llm/prompt-history-exclusion.js';
 import { wechatBindingContext } from '../agent-wechat/config.js';
 import { proactiveCandidates, triggerKindForTier } from './orchestrator-helpers.js';
 import { ensureCliSummary } from '../antigravity-cli/summary.js';
@@ -1893,6 +1895,9 @@ export class Orchestrator {
   }) {
     const cfg = getConfig();
     const channel = channelForChat(chatKey);
+    const peerDisplayName = kind === 'private'
+      ? (triggerEntries || []).filter(entry => !entry.self && String(entry.senderId) === String(chatId)).at(-1)?.senderName || '' : '';
+    const excludePromptHistory = promptHistoryExclusion(cfg, chatKey).length > 0;
     // 本轮生效的人设：全局 persona + 这个群的覆盖（见 personas.resolvePersona）。
     // 一次解析、多处共用 —— 提示词、群内显示名、运行记录必须是同一份，
     // 否则会出现"提示词是猫娘、落款还是小鲸鱼"。
@@ -2118,7 +2123,7 @@ export class Orchestrator {
       const action = { set_group_ban: 'ban', kick_group_member: 'kick', recall_message: 'recall', set_group_admin: 'admin' }[def.name];
       return mod.enabled !== false && (!action || mod.actions?.[action] !== false)
         && (!idList(mod.groups).length || idList(mod.groups).includes(String(chatId)));
-    }));
+    }, { privateChat: !channel && kind === 'private' }));
     const openAiTools = toOpenAiTools(toolDefs);
     const baseSystemPrompt = channel ? channel.systemPrompt(persona) : buildSystemPrompt({
       // 按群生效的人设（缺省 = 全局）
@@ -2129,7 +2134,8 @@ export class Orchestrator {
       // 表情清单与游戏状态是动态的：走 buildUserPrompt，不再进 system 前缀（Issue #86）。
       // 平台能力的"教不教"必须与上面工具表的"给不给"同判（含按群覆盖）：同一个 chatKey。
       platform: cfg.platform,
-      chatKey
+      chatKey,
+      peerDisplayName
     });
     // 状态行放本轮 user 消息，不拼进 system prompt：system 前缀参与 cacheKey/线程续接判定，
     // 每半小时变一次会让前缀缓存和 lifecycle 线程反复失效。
@@ -2169,7 +2175,7 @@ export class Orchestrator {
       .digest('hex');
 
     let priorProviderMessages = [];
-    if (!topicContext && conversationCfg.mode === 'lifecycle' && thread?.mode === 'lifecycle'
+    if (!excludePromptHistory && !topicContext && conversationCfg.mode === 'lifecycle' && thread?.mode === 'lifecycle'
       && ['active', 'listening'].includes(thread.state)) {
       if (thread.promptHash && thread.promptHash !== promptPrefixHash) {
         this.store.closeConversationThread?.(chatKey, 'prompt-prefix-changed');
@@ -2200,7 +2206,7 @@ export class Orchestrator {
 
     // 动态上下文只供本轮读取，不写入生命周期 transcript。
     const snapshotParts = humanLines ? [humanLines] : [];
-    if (topicContext?.clarification) snapshotParts.push(topicContext.clarification);
+    if (!excludePromptHistory && topicContext?.clarification) snapshotParts.push(topicContext.clarification);
     const bindingContext = channel?.bindingContext?.(chatKey, (triggerEntries || []).map(row => row.senderId))
       || (!channel ? wechatBindingContext(cfg.agentWechat, { chatKey, participantIds: (triggerEntries || []).map(row => row.senderId) }) : '');
     if (bindingContext) snapshotParts.push(bindingContext);
@@ -2211,6 +2217,7 @@ export class Orchestrator {
       historyFirst,
       snapshotParts,
       chatKey, kind, chatId, chatName,
+      peerDisplayName,
       triggerEntries,
       store: topicContext?.store || this.store,
       topicHistory: Boolean(topicContext),
@@ -2596,7 +2603,7 @@ export class Orchestrator {
         totalTokens: Number(response.usage?.total_tokens) || 0
       });
 
-      const msg = response.message;
+      const msg = stripTransientToolLabels(response.message);
       const finalContent = typeof msg.content === 'string' ? msg.content : (msg.content ?? null);
       const reasoningContent = typeof msg.reasoning_content === 'string'
         ? msg.reasoning_content
@@ -2628,7 +2635,7 @@ export class Orchestrator {
       };
       const assistantEntry = {
         ...providerAssistant,
-        raw: response.raw ?? null
+        raw: stripTransientToolLabels(response.raw ?? null)
       };
       messages.push(providerAssistant);
       session.messages.push(structuredClone(assistantEntry));
@@ -2646,7 +2653,7 @@ export class Orchestrator {
       const rawContent = typeof msg.content === 'string' ? msg.content : '';
       let inlineCalls = [];
       if (!response.toolsExecutedViaMcp && !toolCalls.length && rawContent) {
-        inlineCalls = parseInlineToolCalls(rawContent);
+        inlineCalls = stripTransientToolLabels(parseInlineToolCalls(rawContent));
       }
       if (inlineCalls.length) {
         toolCalls = inlineCalls.map((c, i) => ({

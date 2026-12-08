@@ -115,13 +115,17 @@ test('P3 composes with real application ingress, HTTP approval, provider input a
       await ingress(`Independent mail summary request ${index}.`);
       let round = 0;
       model = body => {
-        if (++round === 1) return calls(['summarize_mail', {}]);
+        if (++round === 1) return calls(['discover_tools', { group: 'office' }]);
+        if (round === 2) {
+          assert.match(body.messages.at(-1).content, /summarize_mail/);
+          return calls(['discover_tools', { tool: 'summarize_mail', args: {} }]);
+        }
         assert.match(JSON.stringify(body.messages), new RegExp(MAIL));
         assert.equal(body.store, false);
         return calls(['finish', { summary: 'Synthetic summary received.' }]);
       };
       await app.orchestrator.wake('private:10001');
-      assert.equal(round, 2);
+      assert.equal(round, 3, 'discover catalog, execute authorized read, consume private result');
     }
     assert.equal(readCount, 2);
     const record = (await request('evolution/records', first.identity)).body.families.find(family => family.name === 'mail-format');

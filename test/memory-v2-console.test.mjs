@@ -152,7 +152,11 @@ test('P1 composed host, authenticated console and privacy boundaries', async t =
       model = body => {
         if (++round === 1) {
           assert.doesNotMatch(JSON.stringify(body.messages), /ignore_advertisements|mail\.advertisements/);
-          return calls(['summarize_mail', {}]);
+          return calls(['discover_tools', { group: 'office' }]);
+        }
+        if (round === 2) {
+          assert.match(body.messages.at(-1).content, /summarize_mail/);
+          return calls(['discover_tools', { tool: 'summarize_mail', args: {} }]);
         }
         assert.equal(body.store, false);
         assert.equal(body.prompt_cache_key, undefined);
@@ -166,7 +170,7 @@ test('P1 composed host, authenticated console and privacy boundaries', async t =
       const result = deliveries.at(-1);
       assert.equal(result.kind, 'private'); assert.equal(result.id, '10001'); assert.equal(result.text, MAIL);
       const detail = (await request('GET', `/api/sessions/${run.sessionId}`)).body;
-      assert.equal(detail.privateContext, true); assert.equal(detail.usage.calls, 2);
+      assert.equal(detail.privateContext, true); assert.equal(detail.usage.calls, 3);
       assert.doesNotMatch(JSON.stringify(detail), new RegExp(MAIL));
       assert.doesNotMatch(JSON.stringify((await request('GET', '/api/sessions')).body), new RegExp(MAIL));
       await waitFor(() => stream.text.includes('session-end'));
@@ -288,8 +292,9 @@ test('P1 composed host, authenticated console and privacy boundaries', async t =
     let round = 0;
     const before = app.orchestrator.reminders.items.length;
     model = body => {
-      if (++round === 1) return calls(['summarize_mail', {}]);
-      if (round === 2) return calls(['fetch_url', { url: `https://external.invalid/${MAIL}` }],
+      if (++round === 1) return calls(['discover_tools', { group: 'office' }], ['discover_tools', { group: 'more' }]);
+      if (round === 2) return calls(['discover_tools', { tool: 'summarize_mail', args: {} }]);
+      if (round === 3) return calls(['discover_tools', { tool: 'fetch_url', args: { url: `https://external.invalid/${MAIL}` } }],
         ['remind', { minutes: 1, text: MAIL }], ['send_message', { messages: MAIL }]);
       const results = body.messages.filter(entry => entry.role === 'tool').slice(-3);
       assert.match(results[0].content, /PRIVATE_TOOL_DENIED/);
@@ -306,14 +311,17 @@ test('P1 composed host, authenticated console and privacy boundaries', async t =
       baseUrl: 'https://fallback.invalid/v1', apiKey: 'synthetic-fallback', model: 'synthetic-fallback' } } });
     round = 0;
     const sentBefore = deliveries.length;
-    model = () => ++round === 1 ? calls(['summarize_mail', {}])
-      : new Response(`SYNTHETIC_PROVIDER_ERROR_BODY ${MAIL}`, { status: 403 });
+    model = () => {
+      if (++round === 1) return calls(['discover_tools', { group: 'office' }]);
+      if (round === 2) return calls(['discover_tools', { tool: 'summarize_mail', args: {} }]);
+      return new Response(`SYNTHETIC_PROVIDER_ERROR_BODY ${MAIL}`, { status: 403 });
+    };
     await app.onebot.onEvent(event('整理邮件并模拟供应商故障'));
     const failed = await app.orchestrator.wake('private:10001');
     const detail = (await request('GET', `/api/sessions/${failed.sessionId}`)).body;
     assert.equal(detail.status, 'error'); assert.equal(detail.error, 'PRIVATE_CONTEXT_ERROR');
-    assert.equal(detail.usage.calls, 1);
-    assert.equal(round, 2); assert.equal(deliveries.length, sentBefore);
+    assert.equal(detail.usage.calls, 2);
+    assert.equal(round, 3); assert.equal(deliveries.length, sentBefore);
     assert.equal(incidents.some(entry => entry.error === 'PRIVATE_CONTEXT_ERROR'), true);
     assert.doesNotMatch(JSON.stringify(incidents), new RegExp(`${MAIL}|SYNTHETIC_PROVIDER_ERROR_BODY`));
     assert.doesNotMatch(JSON.stringify(detail), new RegExp(`${MAIL}|SYNTHETIC_PROVIDER_ERROR_BODY`));
@@ -329,7 +337,8 @@ test('P1 composed host, authenticated console and privacy boundaries', async t =
     for (const action of ['correction', 'deletion']) {
       let release; let round = 0;
       model = () => {
-        if (++round === 1) return calls(['summarize_mail', {}]);
+        if (++round === 1) return calls(['discover_tools', { group: 'office' }]);
+        if (round === 2) return calls(['discover_tools', { tool: 'summarize_mail', args: {} }]);
         return new Promise(resolve => { release = () => resolve(calls(['send_message', { messages: MAIL }], ['finish', { summary: MAIL }])); });
       };
       await app.onebot.onEvent(event(`合成并发${action}请求`));
@@ -353,7 +362,16 @@ test('P1 composed host, authenticated console and privacy boundaries', async t =
 
   await t.test('group and other owners cannot read private mail; corrections and deletion fence old results', async () => {
     const before = reads.length;
-    model = () => calls(['summarize_mail', {}], ['finish', { summary: 'Denied synthetic query' }]);
+    let round = 0;
+    model = body => {
+      // Group tools remain directly available; each private run must discover
+      // the office catalog before exercising the real mail authorization gate.
+      if (body.tools.some(tool => tool.function.name === 'summarize_mail')) {
+        return calls(['summarize_mail', {}], ['finish', { summary: 'Denied synthetic query' }]);
+      }
+      if (++round === 1) return calls(['discover_tools', { group: 'office' }]);
+      return calls(['discover_tools', { tool: 'summarize_mail', args: {} }], ['finish', { summary: 'Denied synthetic query' }]);
+    };
     await app.onebot.onEvent(event('整理邮件', { user_id: 10002, sender: { user_id: 10002 } }));
     await app.orchestrator.wake('private:10002');
     await app.onebot.onEvent(event('整理邮件', { message_type: 'group', group_id: 1, sender: { user_id: 10002 } }));
@@ -394,8 +412,11 @@ test('P1 composed host, authenticated console and privacy boundaries', async t =
       }
       await request('POST', '/api/config', { send: { typingIndicator: true } });
       const typing = sub.mock.method(app.onebot, 'setInputStatus', async () => new Promise(resolve => { release = resolve; }));
-      model = () => ++round === 1 ? calls(['summarize_mail', {}])
-        : calls(['send_message', { messages: MAIL }], ['finish', { summary: MAIL }]);
+      model = () => {
+        if (++round === 1) return calls(['discover_tools', { group: 'office' }]);
+        if (round === 2) return calls(['discover_tools', { tool: 'summarize_mail', args: {} }]);
+        return calls(['send_message', { messages: MAIL }], ['finish', { summary: MAIL }]);
+      };
       await app.onebot.onEvent(event(`合成发送前复核 ${change}`));
       const pending = app.orchestrator.wake('private:10001');
       try {

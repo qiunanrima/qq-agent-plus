@@ -181,24 +181,38 @@ for (const withMemory of [false, true]) test(`real API payload discovers a previ
     assert.match(String(url), /^https:\/\/model\.invalid\//);
     const body = JSON.parse(options.body); payloads.push(body);
     const tools = body.tools.map(tool => tool.function);
-    const tool = tools.find(tool => tool.name === 'linux_import_qq_file');
+    assert.ok(tools.some(tool => tool.name === 'discover_tools'), 'the actual API catalog must declare lazy discovery');
+    assert.ok(tools.every(tool => !tool.name.startsWith('linux_')), 'Linux tools must not become private residents');
+    const discoveryIds = new Set(body.messages.flatMap(message => message.role === 'assistant' ? message.tool_calls || [] : [])
+      .filter(call => call.function.name === 'discover_tools' && JSON.parse(call.function.arguments).group === 'linux')
+      .map(call => call.id));
+    const discovery = body.messages.filter(message => message.role === 'tool' && discoveryIds.has(message.tool_call_id)).at(-1);
+    if (!discovery) {
+      return Response.json({ choices: [{ message: { tool_calls: [{ id: `synthetic-discovery-${payloads.length}`, type: 'function',
+        function: { name: 'discover_tools', arguments: '{"group":"linux"}' } }] } }], usage: { total_tokens: 1 } });
+    }
+    const discoveredTools = JSON.parse(discovery.content).tools;
+    assert.ok(discoveredTools.some(tool => tool.name === 'linux_shell'), 'the authorized Linux catalog must be returned');
+    const tool = discoveredTools.find(tool => tool.name === 'linux_import_qq_file');
     if (!expectImport) {
       assert.equal(tool, undefined, 'live no-store policy must remove the archived file from the actual API catalog');
       return Response.json({ choices: [{ message: { tool_calls: [{ id: 'privacy-done', type: 'function',
         function: { name: 'finish', arguments: '{"summary":"privacy verified"}' } }] } }], usage: { total_tokens: 1 } });
     }
-    assert.ok(tool, 'the actual API catalog must contain the import tool after a file-free follow-up: ' + tools.map(tool => tool.name).join(','));
+    assert.ok(tool, 'Linux discovery must contain the import tool after a file-free follow-up: ' + discoveredTools.map(tool => tool.name).join(','));
     assert.match(tool.description, /-1001/); assert.match(tool.description, /资料.zip/);
     assert.doesNotMatch(tool.description, /其他会话/);
     const result = body.messages.find(message => message.role === 'tool' && message.tool_call_id === 'synthetic-import');
-    const name = result ? 'finish' : 'linux_import_qq_file';
+    const name = result ? 'finish' : 'discover_tools';
     if (result) importedResult = result.content;
     return Response.json({ choices: [{ message: { tool_calls: [{ id: result ? 'done' : 'synthetic-import', type: 'function',
-      function: { name, arguments: JSON.stringify(result ? { summary: 'import verified' } : { index: 1 }) } }] } }],
+      function: { name, arguments: JSON.stringify(result ? { summary: 'import verified' } : {
+        tool: 'linux_import_qq_file', args: { index: 1 }
+      }) } }] } }],
       usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 } });
   });
   await runner.wake(chatKey);
-  assert.equal(payloads.length, 2);
+  assert.equal(payloads.length, 3, 'discover Linux, execute the discovered import, then finish');
   assert.match(String(importedResult), /workspace\/inbox\/资料.zip/);
   assert.match(String(importedResult), /sourceMessageId/);
   assert.deepEqual(onebotCalls, [{ action: 'get_private_file_url', params: { user_id: Number(owner), file_id: 'qq-file-1' } }]);
@@ -212,13 +226,13 @@ for (const withMemory of [false, true]) test(`real API payload discovers a previ
     expectImport = false;
     await add('1003', '再看看附件');
     await runner.wake(chatKey);
-    assert.equal(payloads.length, 3);
+    assert.equal(payloads.length, 5, 'the no-store follow-up discovers the filtered Linux catalog before finishing');
     assert.equal(fake.imports.length, 1);
     cfg.memoryV2.enabled = false;
     setRuntimeConfig(cfg); memory.sync();
     await add('1006', '打开附件');
     await runner.wake(chatKey);
-    assert.equal(payloads.length, 4, 'no-store restrictions must survive disabling memory runtime');
+    assert.equal(payloads.length, 7, 'no-store restrictions must survive discovery after disabling memory runtime');
     assert.equal(fake.imports.length, 1);
     for (const [platformId, content, fileNames] of [['1004', '', ['资料.zip']], ['1005', '这条不要记', ['temporary.zip']]]) {
       const result = await memory.handleIngress({ ...identity, platformId, content, fileNames });

@@ -7,6 +7,7 @@ import { historySearchTool } from './history-search.js';
 import { actionGate, actionDone } from './action-policy.js';
 import { normalizeMid, sanitizeDeep } from './result-sanitize.js';
 import { normalizeToolArgumentAliases } from './argument-aliases.js';
+import { stripTransientToolLabels } from './transient-label.js';
 export { normalizeMid, sanitizeDeep } from './result-sanitize.js';
 // 工具自动绑定本次运行对应的会话（chatKey），
 // 不再需要 key/token 参数 —— 模型物理上无法把消息发到别的群/私聊，安全性反而更强。
@@ -597,12 +598,13 @@ export function buildToolDefs() {
       parameters: {
         type: 'object',
         properties: {
+          inner_thought: { type: 'string', maxLength: 15, description: '15字内语气或第一反应短标签；不写推理过程，不发送、不留存' },
           messages: { description: '要发送的内容：字符串=一条；数组=分多条', oneOf: [{ type: 'string' }, { type: 'array', items: { type: 'string' } }] },
           respondingToMessageId: { type: ['integer', 'string'], description: '群聊多人插话时标明正在回应的消息 id。只用于内部续聊，不在 QQ 显示引用。' },
           replyToMessageId: { type: ['integer', 'string'], description: '要引用/回复的消息 id（聊天记录里每条消息前的 #数字，可选）' },
           atUserId: { type: ['integer', 'string'], description: '要 @ 的群成员 QQ 号（可选；和引用同时给时保留引用、忽略 @；不要滥用）' }
         },
-        required: ['messages']
+        required: ['inner_thought', 'messages']
       },
       async execute(ctx, args) {
         try {
@@ -3317,7 +3319,8 @@ export function toOpenAiTools(defs) {
 export async function executeTool(defs, ctx, name, argsJson) {
   const def = defs.find((d) => d.name === name) || defs.find((d) => d.name === canonicalToolName(name));
   if (!def) return { content: `错误：未知工具 ${name}`, isError: true };
-  const raw = argsJson ?? '{}';
+  const raw = ['send_message', 'discover_tools'].includes(def.name)
+    ? stripTransientToolLabels(argsJson ?? '{}') : argsJson ?? '{}';
   const parsed = parseToolArguments(name, raw);
   if (parsed.error) {
     return {
@@ -3331,7 +3334,11 @@ export async function executeTool(defs, ctx, name, argsJson) {
   const args = normalizeToolArgumentAliases(def.name, parsed.args ?? {});
   try {
     ctx.signal?.throwIfAborted();
-    ctx.memoryV2?.beforeTool(def.name);
+    // Discovery only lists schemas. Its executor re-enters this function with
+    // the resolved tool, so private-memory policy still checks the actual action
+    // (including summarize_mail, which remains allowed in a sensitive turn).
+    if (def.name === 'discover_tools') ctx.memoryV2?.guard();
+    else ctx.memoryV2?.beforeTool(def.name);
     const task = def.execute(ctx, args ?? {});
     const result = !ctx.signal
       ? await task
