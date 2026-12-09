@@ -19,6 +19,7 @@ async function patchMemoryV2(patch) {
   const response = await api('/api/config', { method: 'POST', body: JSON.stringify({ memoryV2: patch }) });
   state.config = response.config || state.config;
   syncGraduatedFeatureNavigation(state.config);
+  return state.config;
 }
 
 function bindMemoryV2Experiment() {
@@ -48,6 +49,73 @@ function bindMemoryV2Experiment() {
   });
 }
 
+// A tab can be left and reopened while a settings POST is in flight.
+const dedupWrites = new WeakMap();
+
+function bindDedupPanel(box, visible) {
+  const toggle = box.querySelector('#memory-v2-semantic-dedup');
+  const backend = box.querySelector('#memory-v2-semantic-backend');
+  const output = box.querySelector('#memory-v2-dedup-status');
+  let saved = null, saving = false, version = 0;
+  function render(config) {
+    const maintenance = config.memoryV2?.maintenance || {};
+    saved = { semanticDeduplication: maintenance.semanticDeduplication === true,
+      semanticDedupBackend: maintenance.semanticDedupBackend || 'api' };
+    toggle.checked = saved.semanticDeduplication;
+    backend.value = saved.semanticDedupBackend;
+    for (const option of backend.options) {
+      const cli = option.value === 'codex' ? config.codexCli : config.antigravityCli;
+      const isApi = option.value === 'api';
+      const model = isApi ? config.api?.model : cli?.model;
+      const name = isApi ? 'API' : option.value === 'codex' ? 'Codex CLI' : 'AGY CLI';
+      option.textContent = `${name} · ${model || '当前配置模型'}${!isApi && !cli?.enabled ? '（未启用）' : ''}`;
+      option.disabled = !isApi && cli?.enabled !== true;
+    }
+    toggle.disabled = backend.disabled = false;
+  }
+  async function refresh() {
+    const ticket = ++version;
+    const inflight = dedupWrites.get(box);
+    if (inflight) await inflight.catch(() => {});
+    if (!visible() || saving || ticket !== version) return;
+    try {
+      // Read persisted settings even when the memory worker is stopped.
+      const config = await api('/api/config');
+      if (visible() && ticket === version && !saving) render(config);
+    } catch (error) {
+      if (visible() && ticket === version && !saved) output.textContent = `读取设置失败：${error.message}`;
+    }
+  }
+  async function save(key, value) {
+    if (!visible() || !saved || saving) return;
+    saving = true; ++version;
+    toggle.disabled = backend.disabled = true;
+    output.textContent = '正在保存…';
+    // The config endpoint deep-merges leaves. Never replay another editor's settings.
+    const operation = patchMemoryV2({ maintenance: { [key]: value } });
+    dedupWrites.set(box, operation);
+    try {
+      const config = await operation;
+      if (!visible()) return;
+      render(config);
+      output.textContent = key === 'semanticDedupBackend' ? '去重模型后端已更新。'
+        : value ? '已启用语义去重。' : '已关闭语义去重，仍保留本地精确去重。';
+    } catch (error) {
+      if (!visible()) return;
+      toggle.checked = saved.semanticDeduplication;
+      backend.value = saved.semanticDedupBackend;
+      output.textContent = `设置未保存：${error.message}`;
+    } finally {
+      if (dedupWrites.get(box) === operation) dedupWrites.delete(box);
+      saving = false;
+      if (visible()) toggle.disabled = backend.disabled = false;
+    }
+  }
+  toggle.addEventListener('change', () => void save('semanticDeduplication', toggle.checked));
+  backend.addEventListener('change', () => void save('semanticDedupBackend', backend.value));
+  return { refresh };
+}
+
 const memoryLoads = new WeakMap();
 const reminderStatus = { pending: '等待调度', scheduled: '已安排', completed: '已送达', canceled: '已取消',
   expired: '已过期', failed: '已停止重试', needs_reconcile: '送达未知，待核对', paused_by_forget: '删除预览已暂停' };
@@ -61,18 +129,36 @@ async function loadMemoryV2() {
   memoryLoads.get(box)?.abort();
   const controller = new AbortController(); memoryLoads.set(box, controller);
   const visible = () => !controller.signal.aborted && state.tab === 'memory-v2';
-  box.innerHTML = `<h2>记忆与提醒 v2</h2><p>私聊与各群独立。邮件规则仅在获准的邮件整理中使用。</p>
-    <div class="memory-v2-controls"><label class="checkbox-row"><input id="memory-v2-runtime" type="checkbox">启用运行</label>
-      <button class="btn btn-small" id="memory-v2-refresh" type="button">刷新</button><span id="memory-v2-status" role="status">正在读取</span></div>
-    <p id="memory-v2-capabilities"></p><section id="memory-v2-embedding"></section><div class="memory-v2-controls">
+  box.innerHTML = `<div class="memory-v2-page">
+    <header class="memory-v2-page-head"><h2>记忆与提醒 v2</h2><p>私聊与各群独立。邮件规则仅在获准的邮件整理中使用。</p></header>
+     <div class="memory-v2-top-grid">
+      <section class="settings-card memory-v2-status-card"><h3>运行概况</h3>
+        <div class="memory-v2-controls"><label class="checkbox-row"><input id="memory-v2-runtime" type="checkbox">启用运行</label>
+          <button class="btn btn-small" id="memory-v2-refresh" type="button">刷新</button><span id="memory-v2-status" role="status">正在读取</span></div>
+        <p id="memory-v2-capabilities"></p></section>
+       <section id="memory-v2-embedding" class="settings-card"></section>
+     </div>
+     <section class="settings-card memory-v2-dedup-card"><h3>重复记忆判断</h3>
+       <label class="checkbox-row"><input id="memory-v2-semantic-dedup" type="checkbox" disabled>启用语义去重</label>
+       <div class="memory-v2-controls"><label for="memory-v2-semantic-backend">去重模型后端
+         <select id="memory-v2-semantic-backend" disabled><option value="api">API（当前 API 模型）</option>
+           <option value="codex">Codex CLI（已配置模型）</option><option value="agy">AGY CLI（已配置模型）</option></select></label></div>
+       <p>模型后端独立于记忆提取和聊天模型；选择 API、Codex CLI 或 AGY CLI 后使用该后端当前配置的模型。默认关闭，关闭时仍保留本地精确去重。开启后，判断重复时会把候选事实与同一用户、同一会话内可比较的已有记忆发送给所选后端，并产生相应模型用量。</p>
+       <p id="memory-v2-dedup-status" role="status"></p></section>
+     <section class="settings-card memory-v2-scope-card"><h3>查看范围</h3><div class="memory-v2-controls">
       <label>会话 <select id="memory-v2-scope" aria-label="记忆会话"></select></label>
       <label>用户 <select id="memory-v2-actor" aria-label="记忆用户"></select></label></div>
-    <p id="memory-v2-feedback" role="status"></p><div id="memory-v2-records"></div>
-    <form id="memory-v2-simulate" class="memory-v2-controls"><label>只读检索 <input name="query" maxlength="500" required></label>
-      <label>模式 <select name="mode"><option value="explicit">明确追忆</option><option value="current">当前事实</option>
-        <option value="history">历史版本</option><option value="automatic">自动联想</option></select></label>
-      <button class="btn btn-small" type="submit">模拟检索</button></form><pre id="memory-v2-result"></pre>
-    <section id="memory-v2-evolution"></section><section id="memory-v2-work"></section>`;
+      <p id="memory-v2-feedback" role="status"></p></section>
+    <section class="settings-card memory-v2-records-card"><h3>记忆与提醒记录</h3><div id="memory-v2-records"></div></section>
+    <section class="settings-card memory-v2-simulate-card"><h3>只读检索模拟</h3><p>模拟不同检索模式，不会修改记忆。</p>
+      <form id="memory-v2-simulate" class="memory-v2-controls"><label>检索内容 <input name="query" maxlength="500" required></label>
+        <label>模式 <select name="mode"><option value="explicit">明确追忆</option><option value="current">当前事实</option>
+          <option value="history">历史版本</option><option value="automatic">自动联想</option></select></label>
+        <button class="btn btn-small" type="submit">模拟检索</button></form><pre id="memory-v2-result"></pre></section>
+    <section id="memory-v2-evolution" class="settings-card"></section>
+    <section id="memory-v2-work" class="settings-card"></section>
+    </div>`;
+  const dedupPanel = bindDedupPanel(box, visible);
   const scopeSelect = box.querySelector('#memory-v2-scope');
   const actorSelect = box.querySelector('#memory-v2-actor');
   const feedback = box.querySelector('#memory-v2-feedback');
@@ -99,13 +185,13 @@ async function loadMemoryV2() {
       records = data;
       recordsBox.innerHTML = `<div class="memory-v2-controls"><button class="btn btn-small" type="button" data-memory-action="no-store">
         ${data.noStore ? '恢复保存新内容' : '停止保存新内容'}</button>${scope()?.frozen ? '<button class="btn btn-small" type="button" data-memory-action="resume">取消删除预览并解除暂停</button>' : ''}</div>
-        <h3>记忆与修订</h3>${data.memories.map(memory => {
+        <h4>记忆与修订</h4>${data.memories.map(memory => {
           const pin = data.pins.find(item => item.target_id === memory.memory_id);
           return `<article class="memory-v2-record"><p>${esc(memory.condition_key === 'mail_summary' ? mailRuleText[memory.content] || memory.content : memory.content)}</p><small>${esc(memory.memory_id)} · 修订 ${Number(memory.revision)} · ${esc(memoryStatus[memory.status] || memory.status)} · ${esc(mentionStatus[memory.mention_policy] || memory.mention_policy)}</small>
             <div class="memory-v2-controls">${[['source', '来源'], [pin ? 'unpin' : 'pin', pin ? '解除固定' : '固定'],
               ['silence', '禁止主动提及'], ['disclose', '禁止披露'], ['allow', '恢复提及'], ['forget', '删除预览']]
               .map(([action, label]) => `<button type="button" class="btn btn-small" data-memory-action="${action}" data-memory-id="${esc(memory.memory_id)}">${label}</button>`).join('')}</div></article>`;
-        }).join('') || '<p>暂无记忆</p>'}<h3>提醒投递</h3>${data.reminders.map(item => `<article class="memory-v2-record"><p>${esc(item.schedulerId || item.id)} · ${esc(reminderStatus[item.status] || item.status)}</p>
+        }).join('') || '<p>暂无记忆</p>'}<h4>提醒投递</h4>${data.reminders.map(item => `<article class="memory-v2-record"><p>${esc(item.schedulerId || item.id)} · ${esc(reminderStatus[item.status] || item.status)}</p>
           <div class="memory-v2-controls">${item.status === 'needs_reconcile' ? `<button class="btn btn-small" type="button" data-memory-action="sent" data-reminder-id="${esc(item.schedulerId)}">确认已送达</button>
             <button class="btn btn-small" type="button" data-memory-action="not_sent" data-reminder-id="${esc(item.schedulerId)}">确认未送达，允许重试</button>` : ''}
           ${['pending', 'scheduled', 'needs_reconcile'].includes(item.status) && item.schedulerId ? `<button class="btn btn-small" type="button" data-memory-action="cancel" data-reminder-id="${esc(item.schedulerId)}">取消提醒</button>` : ''}</div></article>`).join('') || '<p>暂无提醒</p>'}`;
@@ -119,6 +205,7 @@ async function loadMemoryV2() {
   }
   async function refresh() {
     const ticket = ++refreshVersion;
+    void dedupPanel.refresh();
     try {
       const [status, response] = await Promise.all([api('/api/memory-v2/status'), api('/api/memory-v2/scopes')]);
       if (!visible() || ticket !== refreshVersion) return;

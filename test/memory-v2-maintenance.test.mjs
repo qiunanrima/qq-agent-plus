@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { MemoryV2Store } from '../src/memory-v2/store.js';
 import { TopicRouter } from '../src/memory-v2/topics.js';
+import { completionDescriptor } from '../src/llm/backend-selection.js';
 import { MaintenanceBudget, providerUsage, resourceBucket } from '../src/memory-v2/maintenance-budget.js';
 import { MemoryMaintenance } from '../src/memory-v2/maintenance.js';
 import { normalizeMaintenanceConfig } from '../src/memory-v2/maintenance-config.js';
@@ -23,7 +24,10 @@ function fixture(t, config = {}) {
   const budget = new MaintenanceBudget(store, { config: () => settings });
   const calls = []; let model = () => response();
   const worker = new MemoryMaintenance(store, { budget, config: () => settings,
-    descriptor: () => ({ baseUrl: 'https://synthetic.invalid/v1', model: 'requested-model' }),
+    descriptor: args => completionDescriptor({
+      api: { provider: 'synthetic', model: 'requested-model', baseUrl: 'https://synthetic.invalid/v1' },
+      codexCli: { enabled: false, model: 'codex-model' }, antigravityCli: { enabled: false, model: 'agy-model' }
+    }, args),
     authorize: () => authorized,
     guard: () => { if (!active) throw Object.assign(new Error('DISABLED'), { code: 'DISABLED' }); },
     complete: async request => { calls.push(request); return model(request); } });
@@ -234,6 +238,157 @@ test('same evidence deduplicates across jobs and consolidation uses original sou
   assert.deepEqual(JSON.parse(consolidation.messages[1].content).sources.map(source => source.id), roots.map(source => source.event_id));
 });
 
+const duplicates = (pairs = []) => ({ message: { content: JSON.stringify({ duplicates: pairs }) },
+  usage: { prompt_tokens: 30, completion_tokens: 8 } });
+const createFact = (f, factKey, content, opts = {}) => {
+  const { source = f.event('evidence: ' + factKey), ...settings } = opts;
+  return f.store.reviseMemory(f.ctx, { sourceId: source.event_id, factKey, content, ...settings });
+};
+
+test('only selected backend receives eligible paraphrases; duplicates never join forget closures', async t => {
+  for (const backend of ['api', 'codex', 'agy']) {
+    const f = fixture(t, { semanticDeduplication: true, semanticDedupBackend: backend });
+    const memory = createFact(f, 'preference.color', 'Synthetic preference');
+    const para = f.event('another turn with two facts'), exact = f.event('repeat');
+    const unrelated = createFact(f, 'other', 'Separate fact', { source: para });
+    const job = f.queue([para, exact]);
+    f.setModel(r => {
+      const input = JSON.parse(r.messages[1].content);
+      if (r.purpose === 'memory-v2-semantic-dedup') {
+        assert.equal(r.completionBackend, backend); assert.equal(r.privateContext, true);
+        assert.deepEqual(input.existingMemories, [{ id: 'm0', content: memory.content }]);
+        assert.deepEqual(input.candidates, [{ candidateIndex: 0, content: 'A paraphrase', allowed: ['m0'] }]);
+        return duplicates([{ candidateIndex: 0, memoryId: 'm0' }]);
+      }
+      assert.equal(Object.hasOwn(input, 'existingMemories'), false);
+      return response([candidate([para], { content: 'A paraphrase' }), candidate([exact])]);
+    });
+    await f.tick();
+    assert.equal(f.job(job.job_id).status, 'completed');
+    assert.deepEqual(f.calls.map(c => c.purpose), ['memory-v2-extract', 'memory-v2-semantic-dedup']);
+    assert.ok(f.budget.status().workloads.find(r => r.tier === 'extract').buckets.some(b =>
+      b.provider === ({ api: 'synthetic.invalid', codex: 'codexCli', agy: 'antigravityCli' })[backend] && b.calls >= 1));
+    assert.equal(f.store.stats().memories, 2);
+    f.store.commitForget(f.ctx, f.store.planForget(f.ctx, memory.memory_id));
+    assert.ok(f.store.getMemory(f.ctx, unrelated.memory_id));
+    assert.ok(f.store.db.prepare('SELECT 1 FROM raw_events WHERE event_id=?').get(para.event_id));
+  }
+});
+
+test('exact duplicates are local no-ops with either toggle state and events remain distinct', async t => {
+  for (const semanticDeduplication of [false, true]) {
+    const f = fixture(t, { semanticDeduplication });
+    const m = createFact(f, 'preference.color', 'Synthetic preference');
+    const s = f.event('repeat'); const job = f.queue([s]);
+    f.setModel(() => response([candidate([s]), candidate([s], { kind: 'event', factKey: '', content: 'A separate event' })]));
+    await f.tick(); assert.equal(f.job(job.job_id).status, 'completed');
+    assert.deepEqual(f.calls.map(r => r.purpose), ['memory-v2-extract']);
+    assert.equal(f.store.stats().memories, 2);
+    assert.equal(f.store.db.prepare("SELECT count(*) AS n FROM memory_lineage WHERE child_type='memory' AND child_id=?").get(m.memory_id).n, 1);
+  }
+});
+
+test('dedup excludes protected existing facts, underlying sources, metadata, candidates and inapplicable facts', async t => {
+  const f = fixture(t, { semanticDeduplication: true });
+  createFact(f, 'public', 'Visible fact');
+  const pin = createFact(f, 'pin', 'FORBID_pin'); f.store.pin(f.ctx, pin.memory_id, { expectedRevision: 1 });
+  const lock = createFact(f, 'locked', 'FORBID_lock'); f.store.db.prepare("UPDATE memories SET mutate_policy='locked' WHERE memory_id=?").run(lock.memory_id);
+  createFact(f, 'mail.advertisements', 'FORBID_mail', { kind: 'procedure', conditionKey: 'mail_summary' });
+  createFact(f, 'scoped', 'FORBID_scoped', { conditionKey: 'work' });
+  createFact(f, 'no-retain.key', 'FORBID_key'); createFact(f, 'blocked.text', 'no-retain FORBID_content');
+  createFact(f, 'blocked.root', 'FORBID_root', { source: f.event('no-retain raw source') });
+  const shared = f.event('shared initial source');
+  const other = createFact(f, 'restricted.shared', 'FORBID_sibling', { source: shared });
+  createFact(f, 'ordinary.shared', 'FORBID_sibling_projection', { source: shared });
+  f.store.setMentionPolicy(f.ctx, other.memory_id, 'no_disclosure', 1);
+  createFact(f, 'future', 'FORBID_future', { source: f.event('future', { occurredAt: BASE + 200 }) });
+  createFact(f, 'expiry', 'FORBID_other_expiry', { validUntil: BASE + 2000 });
+  f.store.setNoStore(f.ctx, 'no-retain');
+  const s = f.event('new event'); const job = f.queue([s]);
+  f.setModel(r => {
+    if (r.purpose === 'memory-v2-semantic-dedup') {
+      const input = JSON.parse(r.messages[1].content);
+      assert.deepEqual(input.existingMemories.map(m => m.content), ['Visible fact']);
+      assert.deepEqual(input.candidates.map(c => c.content), ['Allowed']);
+      assert.doesNotMatch(r.messages[1].content, /FORBID_|no-retain/);
+      return duplicates([]);
+    }
+    return response([candidate([s], { factKey: 'new', content: 'Allowed' }),
+      candidate([s], { factKey: 'no-retain.new', content: 'FORBID_candidate_key' }),
+      candidate([s], { conditionKey: 'no-retain', content: 'FORBID_candidate_condition' }),
+      candidate([s], { content: 'no-retain FORBID_candidate' })]);
+  });
+  await f.tick(); assert.equal(f.job(job.job_id).status, 'completed'); assert.equal(f.calls.length, 2);
+  assert.equal(f.store.db.prepare("SELECT count(*) AS n FROM memories WHERE content LIKE '%FORBID_candidate%'").get().n, 0);
+});
+
+test('stale, pinned and locked candidates cannot gain evidence; exact text with a changed expiry is a revision', async t => {
+  const f = fixture(t, { semanticDeduplication: true }), stale = f.event('old source');
+  const pin = createFact(f, 'pin', 'Pinned'); f.store.pin(f.ctx, pin.memory_id, { expectedRevision: 1 });
+  const lock = createFact(f, 'lock', 'Locked'); f.store.db.prepare("UPDATE memories SET mutate_policy='locked' WHERE memory_id=?").run(lock.memory_id);
+  createFact(f, 'newer', 'Current'); createFact(f, 'timed', 'Timed', { validUntil: BASE + 10000 });
+  const s = f.event('eligible'); const job = f.queue([stale, s]); f.advance(50);
+  f.setModel(() => response([candidate([s], { factKey: 'pin', content: 'Pinned' }), candidate([s], { factKey: 'lock', content: 'Locked' }),
+    candidate([stale], { factKey: 'newer', content: 'Current' }), candidate([s], { factKey: 'expired', validUntil: BASE + 5 }),
+    candidate([s], { factKey: 'timed', content: 'Timed', validUntil: BASE + 20000 })]));
+  await f.tick(); assert.equal(f.calls.length, 1); assert.equal(f.job(job.job_id).status, 'completed');
+  assert.equal(f.store.db.prepare("SELECT count(*) AS n FROM memory_lineage WHERE child_type='memory' AND parent_id=?").get(stale.event_id).n, 0);
+  assert.equal(f.store.db.prepare("SELECT count(*) AS n FROM memory_lineage WHERE child_type='memory' AND parent_id=?").get(s.event_id).n, 1);
+  assert.equal(f.store.retrieve(f.ctx, { factKey: 'timed' })[0].valid_until, BASE + 20000);
+});
+
+test('changing opt-in or backend fences dispatch and discards in-flight comparison results', async t => {
+  for (const mode of ['disable-before', 'switch-before', 'disable-after']) {
+    const f = fixture(t, { semanticDeduplication: true, semanticDedupBackend: 'codex' });
+    createFact(f, 'preference.color', 'Old'); const s = f.event('new'); const job = f.queue([s]);
+    f.setModel(r => {
+      if (r.purpose === 'memory-v2-semantic-dedup') {
+        f.settings.semanticDeduplication = false; return duplicates([{ candidateIndex: 0, memoryId: 'm0' }]);
+      }
+      if (mode === 'disable-before') f.settings.semanticDeduplication = false;
+      if (mode === 'switch-before') f.settings.semanticDedupBackend = 'api';
+      return response([candidate([s], { content: 'New' })]);
+    });
+    await f.tick(); assert.equal(f.job(job.job_id).status, 'completed'); assert.equal(f.calls.length, mode === 'disable-after' ? 2 : 1);
+    assert.equal(f.store.retrieve(f.ctx, { factKey: 'preference.color' })[0].content, 'New');
+  }
+});
+
+test('cross-key matches only suppress new families and unknown matches never suppress corrections', async t => {
+  for (const valid of [true, false]) {
+    const f = fixture(t, { semanticDeduplication: true, maxAttempts: 1 });
+    createFact(f, 'one', 'Old one'); createFact(f, 'two', 'Old two');
+    const s = f.event('correction and new fact'); const job = f.queue([s]);
+    f.setModel(r => {
+      if (r.purpose !== 'memory-v2-semantic-dedup') return response([candidate([s], { factKey: 'one', content: 'New one' }),
+        candidate([s], { factKey: 'new-key', content: 'Two reworded' })]);
+      const input = JSON.parse(r.messages[1].content); const id = input.existingMemories.find(m => m.content === 'Old two').id;
+      assert.ok(!input.candidates[0].allowed.includes(id)); assert.ok(input.candidates[1].allowed.includes(id));
+      return duplicates([{ candidateIndex: valid ? 1 : 0, memoryId: id }]);
+    });
+    await f.tick(); assert.equal(f.job(job.job_id).status, 'completed');
+    assert.equal(f.store.retrieve(f.ctx, { factKey: 'one' })[0].content, 'New one');
+    assert.equal(f.store.retrieve(f.ctx, { factKey: 'new-key' }).length, valid ? 0 : 1);
+    assert.equal(f.worker.status().semanticDedupErrorCode, valid ? '' : 'INVALID_CANDIDATE');
+  }
+});
+
+test('optional backend error falls back locally; policy revocation during that call still fences the job', async t => {
+  for (const revoke of [true, false]) {
+    const f = fixture(t, { semanticDeduplication: true }); const old = createFact(f, 'preference.color', 'Old');
+    const s = f.event('new evidence'); const job = f.queue([s]);
+    f.setModel(r => {
+      if (r.purpose !== 'memory-v2-semantic-dedup') return response([candidate([s], { content: 'New' })]);
+      if (revoke) f.store.setMentionPolicy(f.ctx, old.memory_id, 'no_disclosure', 1);
+      throw new Error('private transport error should not survive');
+    });
+    await f.tick(); assert.equal(f.calls.length, 2);
+    assert.equal(f.job(job.job_id).status, revoke ? 'pending' : 'completed');
+    assert.equal(f.store.stats().memories, revoke ? 1 : 2);
+    assert.doesNotMatch(JSON.stringify(f.worker.status()), /private transport/);
+  }
+});
+
 test('missing usage stays unknown/reserved and actual model aliases cannot reset the admission budget', async t => {
   const f = fixture(t, { dailyCaps: { extract: 1200 } });
   const request = { tier: 'extract', provider: 'synthetic', model: 'alias', messages: [], maxTokens: 128 };
@@ -309,9 +464,14 @@ test('CLI quotas belong upstream while historical and new unknown reservations s
 
 test('maintenance configuration fails closed and accepts bounded six-tier caps', () => {
   for (const config of [null, [], { leaseMs: 0 }, { maxAttempts: 99 }, { dailyCaps: { extract: -1 } },
-    { dailyCaps: { unknown: 1 } }, { rawContent: 'not config' }, { toString: 1 },
+    { dailyCaps: { unknown: 1 } }, { semanticDeduplication: 'yes' }, { semanticDedupBackend: 'local' },
+    { rawContent: 'not config' }, { toString: 1 },
     JSON.parse('{"__proto__":1}')]) assert.throws(() => normalizeMaintenanceConfig(config));
   assert.equal(normalizeMaintenanceConfig({ dailyCaps: { extract: 0 } }).dailyCaps.extract, 0);
+  assert.equal(normalizeMaintenanceConfig({}).semanticDeduplication, false);
+  assert.equal(normalizeMaintenanceConfig({ semanticDeduplication: true }).semanticDeduplication, true);
+  assert.equal(normalizeMaintenanceConfig({}).semanticDedupBackend, 'api');
+  assert.equal(normalizeMaintenanceConfig({ semanticDedupBackend: 'agy' }).semanticDedupBackend, 'agy');
 });
 
 test('hung models are bounded by the lease timeout; late usage settles without writing a timed-out result', async t => {
@@ -365,4 +525,19 @@ test('consolidation groups original event fragments, retains root lineage and do
   assert.equal(memories.length, 3); assert.equal(new Set(memories.map(row => row.cluster_id)).size, 1);
   assert.ok(memories.every(row => row.stability_days === 30));
   assert.equal(f.store.db.prepare("SELECT count(*) AS n FROM memory_lineage WHERE child_type='memory' AND parent_type='event'").get().n, 4);
+});
+
+test('a hung optional comparison yields before the shared lease and late output never changes the result', async t => {
+  const f = fixture(t, { semanticDeduplication: true, leaseMs: 250 });
+  createFact(f, 'preference.color', 'Old');
+  const s = f.event('a newer report'); const job = f.queue([s]);
+  let finish;
+  f.setModel(r => r.purpose === 'memory-v2-semantic-dedup' ? new Promise(resolve => { finish = resolve; })
+    : response([candidate([s], { content: 'New' })]));
+  await f.tick(); assert.equal(f.calls.length, 2); assert.equal(f.job(job.job_id).status, 'completed');
+  assert.equal(f.worker.status().semanticDedupErrorCode, 'DEDUP_TIMEOUT');
+  assert.equal(f.calls[1].signal.aborted, true);
+  finish(duplicates([{ candidateIndex: 0, memoryId: 'm0' }]));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(f.store.retrieve(f.ctx, { factKey: 'preference.color' })[0].content, 'New');
 });

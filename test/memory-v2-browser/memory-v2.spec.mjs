@@ -1,4 +1,4 @@
-/* global document, innerWidth, requestAnimationFrame */
+/* global document, innerWidth, requestAnimationFrame, getComputedStyle */
 import { test, expect } from '@playwright/test';
 import { login, switchTo, collectPageErrors } from '../browser/helpers.mjs';
 
@@ -154,4 +154,74 @@ test('memory lifecycle, inspection, privacy controls and deletion work on deskto
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
   expect(errors).toEqual(['console: Failed to load resource: the server responded with a status of 409 (Conflict)']);
   expect(warnings.filter(message => /QARegistry|icons|module/i.test(message))).toEqual([]);
+});
+
+test('semantic dedup controls persist independent leaf settings and handle stale reads and rejected saves', async ({ page }) => {
+  await login(page);
+  const configURL = '/api/config';
+  const write = async memoryV2 => expect((await page.request.post(configURL, { data: { memoryV2 } })).ok()).toBe(true);
+  const maintenance = async () => (await (await page.request.get(configURL)).json()).memoryV2.maintenance;
+  await write({ enabled: false, graduated: true, maintenance: { semanticDeduplication: false,
+    semanticDedupBackend: 'api', maxAttempts: 3 } });
+  const writes = [];
+  const gate = () => { let resolve; const done = new Promise(yes => { resolve = yes; }); return { done, resolve }; };
+  let holdGet = null, holdPost = null, rejectNext = false;
+  await page.route('**/api/config', async route => {
+    const post = route.request().method() === 'POST';
+    if (post) writes.push(route.request().postDataJSON());
+    if (post && rejectNext) {
+      rejectNext = false;
+      return route.fulfill({ status: 409, json: { code: 'TEST_CONFLICT', error: 'TEST_CONFLICT' } });
+    }
+    const hold = post ? holdPost : holdGet;
+    if (post) holdPost = null; else holdGet = null;
+    const response = await route.fetch(); const body = await response.json();
+    if (hold) { hold.ready.resolve(); await hold.release.done; }
+    // Only advertise synthetic CLI availability in the browser; no CLI or real model runs.
+    const cfg = body.config || body;
+    cfg.codexCli = { ...cfg.codexCli, enabled: true, model: 'test-codex' };
+    cfg.antigravityCli = { ...cfg.antigravityCli, enabled: true, model: 'test-agy' };
+    await route.fulfill({ response, json: body });
+  });
+  await page.goto('/');
+  await expect(page.locator('#tabs .tab[aria-current="page"]')).toHaveCount(1);
+  const first = holdGet = { ready: gate(), release: gate() };
+  await switchTo(page, 'memory-v2'); await first.ready.done;
+  const toggle = page.locator('#memory-v2-semantic-dedup'), backend = page.locator('#memory-v2-semantic-backend');
+  await expect(toggle).toBeDisabled(); await expect(backend).toBeDisabled();
+  first.release.resolve();
+  await expect(toggle).toBeEnabled(); await expect(toggle).not.toBeChecked(); await expect(backend).toHaveValue('api');
+  const columns = () => page.locator('.memory-v2-top-grid').evaluate(el => getComputedStyle(el).gridTemplateColumns.split(' ').length);
+  await page.setViewportSize({ width: 1280, height: 900 }); await expect.poll(columns).toBe(2);
+  await page.setViewportSize({ width: 390, height: 844 }); await expect.poll(columns).toBe(1);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
+
+  // Simulate a concurrent admin updating a different maintenance setting after this page loaded.
+  await write({ maintenance: { maxAttempts: 2 } });
+  const stale = holdGet = { ready: gate(), release: gate() };
+  await page.locator('#memory-v2-refresh').click(); await stale.ready.done;
+  const pending = holdPost = { ready: gate(), release: gate() };
+  await backend.selectOption('codex'); await pending.ready.done;
+  await expect(toggle).toBeDisabled(); await expect(backend).toBeDisabled();
+  pending.release.resolve();
+  await expect(backend).toBeEnabled(); await expect(backend).toHaveValue('codex');
+  const staleApplied = page.waitForResponse(r => r.url().endsWith(configURL) && r.request().method() === 'GET');
+  stale.release.resolve(); await (await staleApplied).finished();
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  await expect(backend).toHaveValue('codex');
+  for (const choice of ['agy', 'api']) {
+    await backend.selectOption(choice); await expect(backend).toBeEnabled();
+    await expect.poll(async () => (await maintenance()).semanticDedupBackend).toBe(choice);
+    await expect(toggle).not.toBeChecked();
+  }
+  await toggle.check(); await expect(toggle).toBeEnabled();
+  expect((await maintenance()).maxAttempts).toBe(2);
+  expect(writes).toEqual(['codex', 'agy', 'api'].map(semanticDedupBackend => ({ memoryV2: { maintenance: { semanticDedupBackend } } }))
+    .concat([{ memoryV2: { maintenance: { semanticDeduplication: true } } }]));
+  await page.reload(); await switchTo(page, 'memory-v2'); await expect(toggle).toBeChecked();
+  rejectNext = true; await toggle.uncheck(); await expect(toggle).toBeChecked();
+  await expect(page.locator('#memory-v2-dedup-status')).toContainText('TEST_CONFLICT');
+  rejectNext = true; await backend.selectOption('agy'); await expect(backend).toHaveValue('api');
+  expect((await maintenance()).semanticDeduplication).toBe(true);
+  await toggle.uncheck(); await expect.poll(async () => (await maintenance()).semanticDeduplication).toBe(false);
 });

@@ -6794,11 +6794,35 @@ html[data-side-rail='1'] .tab .pending-badge { top: 3px; right: 4px; min-width: 
 .skills-market-refresh.is-loading svg { animation: spin 1s linear infinite; }
 #view-character-life.view.active {display:block;overflow:auto;padding:18px}
 #view-memory-v2.view.active {display:block;overflow:auto;padding:18px}
+.memory-v2-page {max-width:1480px;margin:0 auto}
+.memory-v2-page-head {margin:0 0 16px}
+.memory-v2-page-head h2 {margin:0 0 5px}
+.memory-v2-page-head p {margin:0;color:var(--muted)}
+.memory-v2-page .settings-card {max-width:none;min-width:0;margin:0 0 16px}
+.memory-v2-top-grid {display:grid;grid-template-columns:minmax(220px,.8fr) minmax(0,1.6fr);gap:16px;align-items:start;margin-bottom:16px}
+.memory-v2-top-grid > .settings-card {margin-bottom:0}
+.memory-v2-status-card .memory-v2-controls {align-items:center}
+.memory-v2-status-card #memory-v2-status {flex:1 1 100%;color:var(--muted)}
+.memory-v2-status-card > p:last-child,.memory-v2-scope-card > p:last-child {margin-bottom:0}
+.memory-v2-scope-card .memory-v2-controls label {flex:1 1 16rem}
+.memory-v2-scope-card select {width:100%}
+.memory-v2-records-card #memory-v2-records > h4 {margin:16px 0 4px;font-size:var(--fs-md)}
+.memory-v2-records-card #memory-v2-records > h4:first-of-type {margin-top:8px}
+.memory-v2-records-card #memory-v2-records > .memory-v2-controls {padding-bottom:10px;border-bottom:1px solid var(--border)}
+.memory-v2-simulate-card form label:first-child {flex:1 1 20rem}
+.memory-v2-simulate-card form input[name='query'] {flex:1 1 14rem}
+.memory-v2-simulate-card > pre:empty {display:none}
+.memory-v2-page details {margin:10px 0}
+.memory-v2-page [data-work-usage] > section {padding:8px 0;border-top:1px solid var(--border)}
+.memory-v2-page [data-work-usage] > section:first-of-type {margin-top:10px}
 .memory-v2-controls {display:flex;flex-wrap:wrap;align-items:center;gap:var(--sp-2, 8px);margin:12px 0}
 .memory-v2-controls label {display:flex;flex-wrap:wrap;align-items:center;gap:6px;min-width:0;max-width:100%}
 .memory-v2-controls select,.memory-v2-controls input {max-width:100%;min-width:0}
 .memory-v2-record {border-top:1px solid var(--line);padding:12px 0;overflow-wrap:anywhere}
 #memory-v2-page pre {white-space:pre-wrap;overflow-wrap:anywhere;max-width:100%}
+@media (max-width:900px) {
+  .memory-v2-top-grid {grid-template-columns:minmax(0,1fr)}
+}
 .life-meter {display:grid;grid-template-columns:minmax(6em,1fr) 2fr 3em;align-items:center;gap:.6em;max-width:36em}
 .life-meter meter {width:100%}
 .life-rhythm {height:7rem;display:flex;align-items:end;gap:2px;max-width:36em}

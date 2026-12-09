@@ -25,6 +25,7 @@ function safeContent(value) {
   }
   return content;
 }
+export { safeContent };
 function integer(value) {
   if (!Number.isSafeInteger(value) || value < 0) throw memoryError('INVALID_INPUT');
   return value;

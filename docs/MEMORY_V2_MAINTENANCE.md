@@ -18,7 +18,8 @@ shutdown. The host defers work while paused, outside the active time window,
 in observation mode, or while foreground chats are running. An idle-topic scan
 is bounded to 64 scopes with unqueued sources per tick. Extract jobs run before
 consolidation; each tick selects at most `maxJobsPerTick` jobs and makes at most
-one model call per selected job. No transactions await network calls.
+one extraction or consolidation model call per selected job, plus an optional
+semantic deduplication call. No transactions await network calls.
 The live host account, chat access list, actor blocklist, runtime permission and
 active time window are checked before inference and again before commit. Access
 revocation preserves pending work and sources but blocks new model dispatch and
@@ -102,6 +103,17 @@ Optional `memoryV2.maintenance` settings are validated by the owning module:
 | `retryBaseMs` | 30000 | 1–3600000 |
 | `maxSourceChars` | 24000 | 256–100000 |
 | `maxOutputTokens` | 2048 | 128–8192 |
+| `semanticDeduplication` | false | Boolean opt-in |
+| `semanticDedupBackend` | api | `api`, `codex`, or `agy` |
+
+In the memory management page, enable semantic deduplication only if you want
+the selected backend to compare eligible memory text. It uses that backend's
+configured model, independently of extraction and chat routing, and adds a
+model call when there is an eligible comparison. Restricted and mail-only
+records are excluded. Deduplication never appends evidence to an existing
+record; the raw source keeps its own retention and deletion scope.
+Local exact deduplication does not need an extra model call and remains enabled
+when semantic deduplication is off.
 
 `dailyCaps` sets local token admission limits for API text and all embeddings
 per UTC day, workload, provider and model.
