@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
+import vm from 'node:vm';
 
 import {
   DEFAULT_CATCHUP_REPLY_WINDOW_MS,
@@ -64,4 +65,63 @@ test('app.js 的补课路径确实走这三个函数（不是又写死一套）'
   assert.doesNotMatch(body, /30 \* 60 \* 1000/, '不许在补课路径里留写死的半小时');
   const imports = source.slice(0, source.indexOf('const router'));
   assert.match(imports, /catchupReplyWindowMs, catchupLogLine, isFreshForReply/);
+});
+
+
+test('startup and reconnect do not fetch history when disabled', async () => {
+  const source = fs.readFileSync(path.join(repo, 'src/console/app.js'), 'utf8');
+  const callback = source.indexOf('  onebot.onStatus((status) => {');
+  const callbackEnd = source.indexOf('  });', callback) + '  });'.length;
+  const begin = source.indexOf('  let lastCatchUpAt = 0;');
+  const end = source.indexOf('  async function handleFriendProposalAdminCommand', begin);
+  assert.ok(callback > 0 && begin > 0 && end > begin);
+  const cfg = { onebot: { catchupHistoryEnabled: false }, allow: { groups: ['1'], private: ['2'] } };
+  let now = 120_000;
+  let onStatus;
+  const timers = [];
+  const calls = [];
+  const saved = [];
+  vm.runInNewContext(source.slice(begin, end) + source.slice(callback, callbackEnd), {
+    ingestStopping: false,
+    getConfig: () => cfg,
+    Date: { now: () => now },
+    clearTimeout: () => {},
+    setTimeout: cb => { timers.push(cb); return { unref() {} }; },
+    emit: () => {},
+    incidentPilot: null,
+    autoUpdate: null,
+    catchupReplyWindowMs, isFreshForReply, catchupLogLine,
+    idList: value => value ?? [],
+    store: { findByMid: () => false },
+    ingestMessage: (kind, id) => { saved.push([kind, id]); },
+    onebot: {
+      onStatus: cb => { onStatus = cb; },
+      call: async action => {
+        calls.push(action);
+        return { messages: [{ message_id: 10, time: 120 }] };
+      },
+    },
+    console: { log() {} },
+  });
+  onStatus({ connected: true });
+  onStatus({ connected: false });
+  now += 61_000;
+  onStatus({ connected: true });
+  assert.deepEqual(timers, []);
+  assert.deepEqual(calls, []);
+  cfg.onebot.catchupHistoryEnabled = true;
+  onStatus({ connected: true });
+  assert.equal(timers.length, 1);
+  cfg.onebot.catchupHistoryEnabled = false;
+  timers.shift()();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(calls, []);
+  delete cfg.onebot.catchupHistoryEnabled;
+  now += 61_000;
+  onStatus({ connected: true });
+  assert.equal(timers.length, 1);
+  timers.shift()();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(calls, ['get_group_msg_history', 'get_friend_msg_history']);
+  assert.deepEqual(saved, [['group', '1'], ['private', '2']]);
 });

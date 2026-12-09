@@ -1797,7 +1797,7 @@ function buildApp({
   let lastCatchUpAt = 0;
   let catchUpTimer = null;
   function scheduleCatchUp() {
-    if (ingestStopping) return;
+    if (ingestStopping || getConfig().onebot?.catchupHistoryEnabled === false) return;
     if (Date.now() - lastCatchUpAt < 60000) return;   // 断线重连可能连续触发，一分钟内只补一次
     lastCatchUpAt = Date.now();
     clearTimeout(catchUpTimer);
@@ -1810,6 +1810,7 @@ function buildApp({
   async function catchUpMissedMessages() {
     if (ingestStopping) return;
     const cfgNow = getConfig();
+    if (cfgNow.onebot?.catchupHistoryEnabled === false) return;
     const windowMs = catchupReplyWindowMs(cfgNow);
     const targetMap = new Map();
     for (const g of idList(cfgNow.allow?.groups)) targetMap.set(`group:${g}`, { kind: 'group', id: g });
@@ -1826,7 +1827,7 @@ function buildApp({
     const targets = [...targetMap.values()];
     const count = Math.max(1, Math.min(500, Number(cfgNow.onebot?.catchupHistoryCount) || 100));
     for (const { kind, id } of targets) {
-      if (ingestStopping) break;
+      if (ingestStopping || getConfig().onebot?.catchupHistoryEnabled === false) return;
       const chatKey = `${kind}:${id}`;
       try {
         const data = kind === 'group'
@@ -1839,7 +1840,7 @@ function buildApp({
         let added = 0;
         let recordedOnly = 0;
         for (const item of list) {
-          if (ingestStopping) break;
+          if (ingestStopping || getConfig().onebot?.catchupHistoryEnabled === false) return;
           const mid = item?.message_id;
           if (mid === undefined || mid === null) continue;
           if (store.findByMid(chatKey, mid)) continue;         // 库里已有（含自己发的），跳过

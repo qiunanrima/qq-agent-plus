@@ -334,6 +334,7 @@ export const DEFAULT_CONFIG = {
     // WebSocket 心跳 ping 策略：auto（默认）第一次遇到"发 ping 就被断开"的对端后不再发
     // （NapCat 的实测行为，Issue #22）；on 始终发；off 从不发。改完要重启才生效。
     wsHeartbeat: 'auto',
+    catchupHistoryEnabled: true,
     // 断线/重启后补回的消息超过这个时长只入库不回复（0 = 一律只补记录，不唤醒模型）。默认 30 分钟。
     catchupReplyWindowMs: 30 * 60 * 1000,
     // 每次补课从协议端拉多少条历史（1-500）。长停机时可调大；只补窗口内可回复的，更早的只入库。

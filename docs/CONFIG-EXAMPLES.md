@@ -738,6 +738,7 @@ MiMo 的写法（想要语气、又不想上 GPU 时最省事）：
 {
   "onebot": {
     "wsHeartbeat": "auto",
+    "catchupHistoryEnabled": true,
     "catchupReplyWindowMs": 1800000
   }
 }
@@ -749,6 +750,7 @@ MiMo 的写法（想要语气、又不想上 GPU 时最省事）：
   改由 close/error 事件发现断线；`on` 始终发送（老行为，适合会回 pong 的协议端）；
   `off` 从不发送。非法值按 `auto` 兜底。**改完重启生效**（连接只在启动时建立）。
   控制台「设置 → OneBot」里有同一个开关。
+- `catchupHistoryEnabled`：默认 `true`。设为 `false` 后，启动和重连时不再自动拉旧消息，实时消息不受影响。
 - `catchupReplyWindowMs`：断线或重启后从历史里补回的消息，超过这个时长只入库不回复，
   默认 30 分钟（`1800000`）；`0` = 一律只补记录、不唤醒模型。补课日志会把两个数分开写
   （「补进 5 条 —— 其中 2 条超过回复窗口，只补记录、不回复」），避免"补进来了却不回"看起来像故障。
