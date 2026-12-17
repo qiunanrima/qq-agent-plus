@@ -108,7 +108,7 @@ test('豆包资源 ID 路由：复刻音色自动切 seed-icl-2.0，官方音色
   assert.equal(doubaoResourceIdForVoice('', ''), 'seed-tts-2.0');
   // 请求头真的用了路由结果（不只是纯函数对）
   const calls = [];
-  const ndjson = JSON.stringify({ code: 0, data: Buffer.from('Z').toString('base64') });
+  const ndjson = [JSON.stringify({ code: 0, data: Buffer.from('Z').toString('base64') }), JSON.stringify({ code: 20000000 })].join('\n');
   return synthesizeDoubao({
     cfg: { apiKey: 'k', voice: 'S_clonevoice1', resourceId: 'seed-tts-2.0' },
     text: 'x',
@@ -319,7 +319,7 @@ test('统一入口按 provider 分发（openai 走兼容端点）', async () => 
 
 test('统一入口：只写 v3 地址也会走豆包那条路（provider 可省），Key 按家取', async () => {
   const calls = [];
-  const ndjson = JSON.stringify({ code: 0, data: Buffer.from('V3').toString('base64') });
+  const ndjson = [JSON.stringify({ code: 0, data: Buffer.from('V3').toString('base64') }), JSON.stringify({ code: 20000000 })].join('\n');
   const out = await synthesizeSpeech({
     cfg: {
       baseUrl: 'https://openspeech.bytedance.com/api/v3/tts/unidirectional',
@@ -336,4 +336,72 @@ test('统一入口：只写 v3 地址也会走豆包那条路（provider 可省�
   assert.equal(calls[0].headers['X-Api-Key'], 'key-2.0');       // keys.volc 不能串用
   assert.equal(calls[0].headers['X-Api-Resource-Id'], 'seed-tts-2.0');
   assert.equal(out.buffer.toString(), 'V3');
+});
+
+test('OpenAI 兼容 TTS：HTTP 200 的错误文本不当成音频', async () => {
+  const cfg = { baseUrl: 'https://tts.invalid/v1', model: 'test' };
+  for (const [mime, body] of [
+    ['application/problem+json', '{"error":"upstream failure"}'],
+    ['text/event-stream', 'data: {}\n\n'],
+    ['text/html', '<html>unavailable</html>'],
+    ['application/octet-stream', '{"error":"mislabelled"}']
+  ]) {
+    const fetchFn = async () => new Response(body, { headers: { 'content-type': mime } });
+    await assert.rejects(synthesizeSpeech({ cfg, text: 'x', fetchFn }), /文本而不是音频/);
+  }
+  const payload = Buffer.from([0xff, 0xfb, 0x90, 0x64]);
+  const fetchFn = async () => new Response(payload, { headers: { 'content-type': 'application/octet-stream' } });
+  assert.deepEqual((await synthesizeSpeech({ cfg, text: 'x', fetchFn })).buffer, payload);
+});
+
+test('豆包 2.0：断流或者带错误的部分音频不返回给调用方', async () => {
+  const cfg = { apiKey: 'fixture', voice: 'fixture' };
+  const chunk = JSON.stringify({ code: 0, data: 'QUJD' });
+  const end = JSON.stringify({ code: 20000000 });
+  for (const [status, rows, expected] of [
+    [200, [chunk, JSON.stringify({ code: 55000000, message: 'mock' })], /资源 ID/],
+    [200, [chunk], /未收到音频流结束标记/],
+    [200, [chunk, '{"code":0', end], /损坏的记录/],
+    [200, [chunk, JSON.stringify({ code: 0, data: 'QU!JD' }), end], /Base64 音频块/],
+    [502, [chunk, end], /HTTP 502/]
+  ]) {
+    const fetchFn = async () => new Response(rows.join('\n'), { status });
+    await assert.rejects(synthesizeDoubao({ cfg, text: 'x', fetchFn }), expected);
+  }
+  const fetchFn = async () => new Response([chunk, end].join('\n'));
+  assert.equal((await synthesizeDoubao({ cfg, text: 'x', fetchFn })).buffer.toString(), 'ABC');
+});
+
+test('豆包 WAV：两段独立的完整 RIFF 合成一个，跨网络分块仍逐样本一致', async () => {
+  const { pcmToWav } = await import('../src/llm/asr-openai.js');
+  const cfg = { voice: 'v', apiKey: 'test', format: 'wav' };
+  const render = async (chunks) => synthesizeDoubao({
+    cfg, text: 'example', fetchFn: async () => new Response([
+      ...chunks.map(b => JSON.stringify({ code: 0, data: b.toString('base64') })),
+      JSON.stringify({ code: 20000000 })
+    ].join('\n'))
+  });
+  // 刻意不用默认 24 kHz / 单声道，且把 RIFF 字样藏进样本，禁止误删采样。
+  const opts = { sampleRate: 16000, channels: 2, bitsPerSample: 16 };
+  const a = Buffer.from([1, 0, 255, 127, 82, 73, 70, 70]);
+  const b = Buffer.from([0, 128, 0, 0]);
+  const original = pcmToWav(a, opts), second = pcmToWav(b, opts);
+  const { buffer, format } = await render([original.subarray(0, 5), Buffer.concat([original.subarray(5), second.subarray(0, 3)]), second.subarray(3)]);
+  assert.equal(format, 'wav');
+  assert.deepEqual(buffer, pcmToWav(Buffer.concat([a, b]), opts));
+  assert.deepEqual((await render([original])).buffer, original);
+  await assert.rejects(render([original, pcmToWav(b, { ...opts, sampleRate: 24000 })]), /WAV/);
+  await assert.rejects(render([original, second.subarray(0, -1)]), /WAV/);
+});
+test('OpenAI TTS：收到明确的 SSE MIME 后关闭 fetch，且不读取无限响应', async () => {
+  const cfg = { baseUrl: 'https://tts.invalid/v1', model: 'test' };
+  let signal;
+  await assert.rejects(synthesizeSpeech({
+    cfg, text: 'x', fetchFn: async (_url, req) => {
+      signal = req.signal;
+      return { ok: true, headers: new Headers({ 'content-type': 'text/event-stream' }),
+        get body() { throw new Error('不该读取无限响应'); } };
+    }
+  }), /文本而不是音频/);
+  assert.equal(signal.aborted, true);
 });

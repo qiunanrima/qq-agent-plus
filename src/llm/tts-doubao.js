@@ -10,6 +10,7 @@
 // 参数口径（实测）：speech_rate 与 v1 的 speed_ratio 同量纲（-50~100，即 (倍率-1)*100）；
 // loudness_ratio 是倍率（(0,10]），所以 dB 增益要按 10^(dB/20) 换算；format 支持 mp3/wav/ogg_opus。
 import crypto from 'node:crypto';
+import { pcmToWav } from './asr-openai.js';
 import { callJson } from './tts-http.js';
 
 const DEFAULT_URL = 'https://openspeech.bytedance.com/api/v3/tts/unidirectional';
@@ -63,21 +64,76 @@ export function parseTtsStream(text) {
   let headerMessage = '';
   const lines = String(text || '').split(/\r?\n/);
   let parsedLines = 0;
+  let invalid = false;
+  let completed = false;
   for (const raw of lines) {
     const line = raw.trim();
     if (!line) continue;
     let json = null;
-    try { json = JSON.parse(line); } catch { continue; }
+    try { json = JSON.parse(line); } catch { invalid = true; continue; }
+    if (!json || typeof json !== 'object' || Array.isArray(json)) { invalid = true; continue; }
     parsedLines += 1;
     const h = json.header;
-    if (h && Number(h.code)) { headerCode = Number(h.code); headerMessage = String(h.message || ''); }
-    if (json.data) {
-      try { chunks.push(Buffer.from(String(json.data), 'base64')); } catch { /* 坏块跳过 */ }
+    if (h && Number(h.code) && Number(h.code) !== SUCCESS_CODE) { headerCode = Number(h.code); headerMessage = String(h.message || ''); }
+    if (json.data !== undefined && json.data !== null && json.data !== '') {
+      const encoded = typeof json.data === 'string' ? json.data : '';
+      const bytes = Buffer.from(encoded, 'base64');
+      const canonical = bytes.toString('base64');
+      // Buffer.from does not throw for malformed base64. Allow canonical padded or unpadded forms.
+      if (completed || !bytes.length || (encoded !== canonical && encoded !== canonical.replace(/=+$/, ''))) invalid = true;
+      else chunks.push(bytes);
     }
     const c = Number(json.code || 0);
-    if (c && c !== SUCCESS_CODE) { code = c; message = String(json.message || ''); }
+    if (c === SUCCESS_CODE) completed = true;
+    else if (c) { code = c; message = String(json.message || ''); }
   }
-  return { buffer: Buffer.concat(chunks), code, message, headerCode, headerMessage, parsedLines };
+  return { buffer: Buffer.concat(chunks), code, message, headerCode, headerMessage, parsedLines, invalid, completed };
+}
+
+// 火山的流式 WAV 可能包含多个 RIFF 文件。按容器长度定位，不在采样数据中搜索 RIFF 字样。
+// 完整单文件保持原样；对多个文件只合并格式相同的 16 位 PCM，不猜测采样率、声道或编解码器。
+function joinDoubaoWav(bytes) {
+  const fail = () => { throw new Error('豆包 WAV 数据不完整或各段格式不一致，不能拼成一条语音'); };
+  const tag = (at) => bytes.toString('latin1', at, at + 4);
+  const isWave = (at) => at + 12 <= bytes.length && tag(at) === 'RIFF' && tag(at + 8) === 'WAVE';
+  if (!isWave(0)) fail();
+  const firstSize = bytes.readUInt32LE(4);
+  if (firstSize === bytes.length - 8) return bytes;
+  // 部分编码器用占位长度流式输出；无法可靠划分这种文件，保留原样，不猜采样边界。
+  if (firstSize === 0xffffffff || firstSize === 0) return bytes;
+  const parts = [];
+  let format;
+  for (let start = 0; start < bytes.length;) {
+    if (!isWave(start)) fail();
+    const end = start + 8 + bytes.readUInt32LE(start + 4);
+    if (end < start + 12 || end > bytes.length) fail();
+    let fmt, data;
+    for (let p = start + 12; p < end;) {
+      if (p + 8 > end) fail();
+      const id = tag(p), size = bytes.readUInt32LE(p + 4), from = p + 8;
+      p = from + size + (size & 1);
+      if (p > end) fail();
+      if (id === 'fmt ') {
+        if (fmt || size < 16 || bytes.readUInt16LE(from) !== 1) fail();
+        const channels = bytes.readUInt16LE(from + 2), rate = bytes.readUInt32LE(from + 4);
+        const align = bytes.readUInt16LE(from + 12), bits = bytes.readUInt16LE(from + 14);
+        if (!channels || !rate || bits !== 16 || align !== channels * 2 ||
+            bytes.readUInt32LE(from + 8) !== rate * align) fail();
+        fmt = { channels, sampleRate: rate, bitsPerSample: bits };
+      } else if (id === 'data') {
+        if (data) fail();
+        data = bytes.subarray(from, from + size);
+      }
+    }
+    if (!fmt || !data || data.length % (fmt.channels * 2) !== 0) fail();
+    if (format && (format.channels !== fmt.channels || format.sampleRate !== fmt.sampleRate)) fail();
+    format = fmt;
+    parts.push(data);
+    start = end + ((end - start) & 1);
+  }
+  const pcm = Buffer.concat(parts);
+  if (!pcm.length) fail();
+  return pcmToWav(pcm, format);
 }
 
 /**
@@ -120,20 +176,22 @@ export async function synthesizeDoubao({ cfg, text, signal = null, fetchFn = fet
       ? { 'X-Api-App-Id': appId, 'X-Api-Access-Key': key }
       : { 'X-Api-Key': key })
   };
-  const { status, text: raw } = await callJson(fetchFn, base, {
+  const { ok, status, text: raw } = await callJson(fetchFn, base, {
     headers,
     body: { user: { uid: 'qq-agent-plus' }, req_params: { text: body, speaker: voice, audio_params: audioParams } },
     timeoutMs: cfg?.timeoutMs,
     signal
   });
-  const { buffer, code, message, headerCode, headerMessage, parsedLines } = parseTtsStream(raw);
-  if (!buffer.length) {
+  const { buffer, code, message, headerCode, headerMessage, parsedLines, invalid, completed } = parseTtsStream(raw);
+  if (!ok || headerCode || code || !buffer.length) {
     const errCode = headerCode || code;
     const detail = errCode
-      ? explainVolcError(errCode, headerMessage || message)
-      : `响应里没有音频数据：${String(raw).slice(0, 200)}`;
+      ? explainVolcError(errCode, headerCode ? headerMessage : message)
+      : (!ok ? '上游返回非成功状态，未采用音频数据' : '响应里没有音频数据');
     throw new Error(`豆包语音合成失败 HTTP ${status}：${detail}`
       + (parsedLines ? '' : '（响应不像 NDJSON，检查「服务地址」是不是填成了 v1 或别家接口）'));
   }
-  return { buffer, format };
+  if (invalid) throw new Error('豆包语音合成失败：音频流包含损坏的记录或 Base64 音频块');
+  if (!completed) throw new Error('豆包语音合成失败：未收到音频流结束标记，响应可能中途断开');
+  return { buffer: format.toLowerCase() === 'wav' ? joinDoubaoWav(buffer) : buffer, format };
 }

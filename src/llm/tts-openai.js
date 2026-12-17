@@ -76,6 +76,11 @@ export async function synthesizeSpeech({
       throw new Error(`语音合成失败 HTTP ${res.status}${detail ? `：${detail}` : ''}`);
     }
     // 按块收集（含硅基流动流式音频），完整接收后才交给 QQ；4MB 上限和总超时仍覆盖下载。
+    const contentType = String(res.headers?.get?.('content-type') ?? '').split(';', 1)[0].trim().toLowerCase();
+    if (/^(?:text\/|application\/(?:json|[^/;]+\+json|x-ndjson|xml|[^/;]+\+xml)$)/.test(contentType)) {
+      controller.abort(); // 不把这条永远不用的 SSE/文字响应继续留在连接上。
+      throw new Error('语音合成返回了文本而不是音频（' + contentType + '）');
+    }
     let buffer;
     try {
       buffer = await readBytesBounded(res, 4 * 1024 * 1024);
@@ -84,6 +89,13 @@ export async function synthesizeSpeech({
       throw error;
     }
     if (!buffer.length) throw new Error('语音合成返回了空音频');
+    // Respect raw PCM; other formats must not disguise a textual gateway error as audio.
+    if (format.toLowerCase() !== 'pcm') {
+      const prefix = buffer.subarray(0, 512).toString('utf8').trimStart();
+      if (/^(?:\{\s*["}]|\[\s*[{"\]]|<!doctype\s+html\b|<html\b|(?:data|event):)/i.test(prefix)) {
+        throw new Error('语音合成返回了文本而不是音频');
+      }
+    }
     return { buffer, format };
   } finally {
     clearTimeout(timer);
