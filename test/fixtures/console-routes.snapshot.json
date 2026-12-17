@@ -72,6 +72,12 @@
     "keyEndpoint": false
   },
   {
+    "method": "POST",
+    "path": "/api/phone-bridge/notifications",
+    "auth": true,
+    "keyEndpoint": false
+  },
+  {
     "method": "GET",
     "path": "/api/agent-wechat/contacts",
     "auth": true,
@@ -810,6 +816,18 @@
     "keyEndpoint": false
   },
   {
+    "method": "POST",
+    "path": "/api/plugins/install-clawhub",
+    "auth": true,
+    "keyEndpoint": false
+  },
+  {
+    "method": "GET",
+    "path": "/api/plugins/clawhub",
+    "auth": true,
+    "keyEndpoint": false
+  },
+  {
     "method": "GET",
     "path": "/api/plugins/index",
     "auth": true,
@@ -836,6 +854,12 @@
   {
     "method": "POST",
     "path": "/api/plugins/upgrade-preview",
+    "auth": true,
+    "keyEndpoint": false
+  },
+  {
+    "method": "POST",
+    "path": "/api/plugins/install-openclaw",
     "auth": true,
     "keyEndpoint": false
   },
@@ -1316,6 +1340,12 @@
   {
     "method": "POST",
     "path": "/api/test/api",
+    "auth": true,
+    "keyEndpoint": false
+  },
+  {
+    "method": "GET",
+    "path": "/api/character-life/status",
     "auth": true,
     "keyEndpoint": false
   },

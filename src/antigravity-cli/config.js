@@ -16,11 +16,12 @@ export function normalizeAntigravityConfig(raw = {}) {
     if (typeof cfg[key] !== 'string' || /[\r\n\0]/.test(cfg[key])) throw new Error(`Invalid Antigravity ${key}`);
     cfg[key] = cfg[key].trim();
   }
-  if (!cfg.executable || !/^[a-zA-Z0-9_-]+$/.test(cfg.agent)) throw new Error('Invalid Antigravity executable or agent');
+  if (!cfg.executable || (cfg.agent && !/^[a-zA-Z0-9_-]+$/.test(cfg.agent))) throw new Error('Invalid Antigravity executable or agent');
   if (cfg.enabled && (!cfg.workspace || !path.isAbsolute(cfg.workspace))) throw new Error('Antigravity requires an absolute workspace');
   if (cfg.model.startsWith('-')) throw new Error('Invalid Antigravity model');
   if (!['low', 'medium', 'high'].includes(cfg.effort)) throw new Error('Invalid Antigravity effort');
   if (!['json', 'mcp'].includes(cfg.transport)) throw new Error('Invalid Antigravity transport');
+  if (!cfg.agent && cfg.transport !== 'mcp') throw new Error('The default Antigravity agent requires MCP transport');
   if (!Number.isInteger(cfg.maxToolCalls) || cfg.maxToolCalls < 1 || cfg.maxToolCalls > 128) throw new Error('Invalid Antigravity maxToolCalls');
   if (!Number.isSafeInteger(cfg.timeoutMs) || cfg.timeoutMs < 1000) throw new Error('Antigravity timeoutMs must be a safe integer >= 1000');
   if (!Number.isInteger(cfg.maxConcurrent) || cfg.maxConcurrent < 1 || cfg.maxConcurrent > 4) throw new Error('Antigravity maxConcurrent must be 1..4');

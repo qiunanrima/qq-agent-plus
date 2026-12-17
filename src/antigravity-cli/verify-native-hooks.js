@@ -48,7 +48,7 @@ export async function verifyNativeHooks(config, invocation, { run = runFile, hom
   const options = { cwd: invocation.workspace, shell: false, windowsHide: true, signal, timeout: 15000, maxBuffer: 256 * 1024 };
   const version = (await run(config.executable, ['--version'], options)).stdout.trim();
   if (!/^1\.(?:[5-9]|[1-9]\d+)\.\d+$/.test(version) && !/^1\.4\.(?:1[2-9]|[2-9]\d|\d{3,})$/.test(version)) throw new Error('Native approval requires CLI >= 1.4.12 (major 1)');
-  const { stdout } = await run(config.executable, ['-p', '/hooks', '--agent', config.agent, '--output-format', 'json'], options);
+  const { stdout } = await run(config.executable, ['-p', '/hooks', ...(config.agent ? ['--agent', config.agent] : []), '--output-format', 'json'], options);
   const result = JSON.parse(stdout);
   if (result.status !== 'SUCCESS' || result.num_turns !== 0 || result.command?.name !== 'hooks' || !Array.isArray(result.command?.data?.hooks)) throw new Error('Cannot verify native approval hooks');
   const enabled = result.command.data.hooks.filter(hook => hook.enabled !== false);

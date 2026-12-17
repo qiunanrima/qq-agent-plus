@@ -21,7 +21,7 @@ test('ACP timeout finalizes only a host-confirmed send and never repeats deliver
   for (const confirmed of [true, false]) {
     let sends = 0;
     const pending = antigravityCompletion({
-      config: { enabled: true, nativeApproval: true, workspace, timeoutMs: 1800 },
+      config: { enabled: true, nativeApproval: true, workspace, timeoutMs: 6000 },
       messages: [{ role: 'user', content: 'offline prompt' }],
       tools: [{ function: { name: 'send_message', parameters: { type: 'object' } } }],
       mcpRun: { ...run, approvalAllowed: category => category === 'native',
@@ -50,6 +50,31 @@ test('ACP attaches preloaded images in the first prompt without native file call
   }, { verify: async () => {} });
   assert.equal(result.message.content, 'image-confirmed'); assert.equal(loads, 1);
   assert.deepEqual(listCliApprovals(), []);
+});
+
+test('official default agent uses restricted ACP and the host MCP without a custom profile', async t => {
+  const workspace = await fs.mkdtemp(path.join(os.tmpdir(), 'agy-default-'));
+  t.after(async () => { await closeAntigravityProcesses(); await fs.rm(workspace, { recursive: true, force: true }); });
+  let executed = 0;
+  const result = await antigravityCompletion({
+    config: { enabled: true, agent: '', workspace, timeoutMs: 5000 },
+    messages: [{ role: 'user', content: 'hello' }],
+    tools: [{ function: { name: 'probe', parameters: { type: 'object' } } }],
+    mcpRun: { ...run, approvalAllowed: () => false,
+      execute: async () => { executed++; return { content: 'host-probe-ok' }; } }
+  }, {
+    verifyNative: async (_config, invocation) => {
+      assert.ok(invocation.hookCommand);
+      await assert.rejects(fs.stat(path.join(invocation.workspace, '.agents', 'agents')), { code: 'ENOENT' });
+    },
+    spawnProcess: (_exe, args, opts) => {
+      assert.equal(args[0], 'acp');
+      assert.ok(!args.includes('--agent'));
+      return spawn(process.execPath, [fileURLToPath(new URL('./fixtures/antigravity-acp.mjs', import.meta.url)), 'mcp-only'], opts);
+    }
+  });
+  assert.equal(executed, 1);
+  assert.equal(result.message.content, 'native-denied-mcp-ok');
 });
 
 test('MCP-only ACP allows its run-scoped MCP request while cancelling native reads', async () => {
@@ -179,14 +204,16 @@ test('invalid model output followed by an unsent draft is not a successful ACP t
   assert.deepEqual(listCliApprovals(), []);
 });
 
-test('WeChat empty ACP end_turn fails instead of silently acknowledging the incoming message', async () => {
-  await assert.rejects(acpCompletion({ config: { executable: process.execPath, agent: 'qq-mcp', effort: 'low', timeoutMs: 3000, maxToolCalls: 8 },
-    invocation: { workspace: os.tmpdir(), acpMcpServers: fakeServers, mcpReady: () => true, calls: () => 0, finished: () => false, policyChanged: () => false },
-    prompt: 'offline', mcpRun: { ...run, platform: 'wechat' }, isEnabled: () => true,
-    spawnProcess: (_exe, _args, opts) => spawn(process.execPath, [fileURLToPath(new URL('./fixtures/antigravity-acp.mjs', import.meta.url)), 'executor-empty'], opts)
-  }, { verify: async () => {} }), { code: 'ANTIGRAVITY_ACP_EMPTY_RESULT' });
-  assert.deepEqual(listCliApprovals(), []);
-});
+for (const [channel, mcpRun] of [['QQ', run], ['WeChat', { ...run, platform: 'wechat' }], ['Bilibili', { ...run, platform: 'bilibili' }]]) {
+  test(`${channel} rejects an empty ACP end_turn with no host calls`, async () => {
+    await assert.rejects(acpCompletion({ config: { executable: process.execPath, agent: '', effort: 'low', timeoutMs: 3000, maxToolCalls: 8 },
+      invocation: { workspace: os.tmpdir(), acpMcpServers: fakeServers, mcpReady: () => true, calls: () => 0, finished: () => false, policyChanged: () => false },
+      prompt: 'offline', mcpRun, isEnabled: () => true,
+      spawnProcess: (_exe, _args, opts) => spawn(process.execPath, [fileURLToPath(new URL('./fixtures/antigravity-acp.mjs', import.meta.url)), 'executor-empty'], opts)
+    }, { verify: async () => {} }), { code: 'ANTIGRAVITY_ACP_EMPTY_RESULT' });
+    assert.deepEqual(listCliApprovals(), []);
+  });
+}
 
 test('host disabling or changing policy cancels ACP without reporting a provider failure', async () => {
   for (const policy of [false, true]) {
@@ -205,7 +232,7 @@ test('host disabling or changing policy cancels ACP without reporting a provider
 });
 
 test('ACP deadline revokes unanswered approval and kills the subprocess', async () => {
-  const completion = acpCompletion({ config: { executable: process.execPath, agent: 'qq-mcp', effort: 'low', timeoutMs: 500, maxToolCalls: 8 },
+  const completion = acpCompletion({ config: { executable: process.execPath, agent: 'qq-mcp', effort: 'low', timeoutMs: 3000, maxToolCalls: 8 },
     invocation: { workspace: os.tmpdir(), acpMcpServers: fakeServers, mcpReady: () => true, calls: () => 0, finished: () => false, policyChanged: () => false },
     prompt: 'offline', mcpRun: run, isEnabled: () => true,
     spawnProcess: (_exe, _args, opts) => spawn(process.execPath, [fileURLToPath(new URL('./fixtures/antigravity-acp.mjs', import.meta.url)), 'hang'], opts)

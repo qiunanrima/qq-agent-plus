@@ -25,7 +25,7 @@ function renderAntigravitySection(c = {}) {
     ${field('executable', 'CLI 可执行文件路径', a.executable || 'agy')}
     ${field('workspace', '独立工作目录（绝对路径）', a.workspace || '')}
     <div class="hint">先以服务用户创建目录并完成 CLI 登录。不要使用源码、数据或凭据目录。</div>
-    ${field('agent', '自定义 Agent 名称', a.agent || 'qq-mcp')}
+    ${field('agent', 'Agent 名称（留空使用官方默认 Agent，仅 MCP）', a.agent ?? 'qq-mcp')}
     ${field('model', 'CLI 模型 ID（留空使用 CLI 默认模型）', a.model || '')}
     <div class="field"><label for="agy-model-list">从账号可用模型中选择</label><select id="agy-model-list"><option value="">请先获取模型列表</option></select></div>
     <p><button type="button" class="btn" id="agy-model-fetch">获取模型列表</button><span id="agy-model-result" role="status"></span></p>
@@ -60,7 +60,7 @@ async function loadAntigravityStatus() {
   try {
     const s = await api('/api/antigravity-cli/status');
     if ($('#agy-runtime-status') !== node) return;
-    node.textContent = `${s.enabled ? 'CLI 已启用' : 'CLI 已停用，聊天使用 API'} · ${s.driver === 'acp' ? 'ACP 原生审批' : 'Headless'} · 正在运行 ${s.active || 0} 个调用，排队 ${s.queued || 0} 个 · ${s.valid ? (s.workspaceReady ? '工作目录就绪' : '工作目录尚未就绪') : '配置无效'}。本机状态不代表账号认证或模型调用已验证。`;
+    node.textContent = `${s.enabled ? 'CLI 已启用' : 'CLI 已停用，聊天使用 API'} · ${s.driver === 'acp' ? 'ACP' : 'Headless'} · 正在运行 ${s.active || 0} 个调用，排队 ${s.queued || 0} 个 · ${s.valid ? (s.workspaceReady ? '工作目录就绪' : '工作目录尚未就绪') : '配置无效'}。本机状态不代表账号认证或模型调用已验证。`;
   } catch { if ($('#agy-runtime-status') === node) node.textContent = '状态读取失败，请确认后端已更新。'; }
 }
 

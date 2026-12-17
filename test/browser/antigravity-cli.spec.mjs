@@ -105,11 +105,14 @@ test('CLI settings save only their module; lifecycle and displayed route agree w
     await page.click('#agy-model-fetch');
     await page.selectOption('#agy-model-list', 'test-model');
     await expect(page.locator('#agy-model')).toHaveValue('test-model');
+    await page.fill('#agy-agent', '');
     await page.fill('#agy-maxToolCalls', '7');
     await page.click('#agy-save');
     await expect(page.locator('#agy-save-result')).toContainText('已保存');
     expect((await read()).enabled).toBe(false);
+    expect((await read()).agent).toBe('');
     expect((await read()).maxToolCalls).toBe(7);
+    await expect(page.locator('#agy-runtime-status')).toContainText('ACP');
     await page.click('#agy-toggle');
     await page.locator('[data-confirm-accept]').click();
     await expect.poll(async () => (await read()).enabled).toBe(true);
@@ -133,7 +136,7 @@ test('CLI settings save only their module; lifecycle and displayed route agree w
     expect(patches.every(patch => Object.keys(patch).join() === 'antigravityCli')).toBe(true);
     expect(errors).toEqual([]);
   } finally {
-    await page.request.post('/api/config', { data: { antigravityCli: { enabled: false, graduated: false } } });
+    await page.request.post('/api/config', { data: { antigravityCli: { enabled: false, graduated: false, agent: 'qq-mcp' } } });
     fs.rmSync(workspace, { recursive: true, force: true });
   }
 });

@@ -2,6 +2,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { safeFetchRequest } from '../llm/safe-fetch.js';
 import { withObscura } from './obscura.js';
 import { renderChromiumDocument } from './chromium-client.js';
+import { CHROMIUM_CLIENT_TIMEOUT_MS, OBSCURA_RENDER_TIMEOUT_MS } from './timeouts.js';
 
 const DOCUMENT_LIMIT = 512 * 1024;
 const TEXT_LIMIT = 20_000;
@@ -45,14 +46,26 @@ export async function fetchBrowserPage(url, { signal, renderSignal, binary, sock
 
   // Obscura serves a fresh context with its native public-network SSRF rules.
   // Let the browser preserve the page origin and enforce its normal CORS policy.
-  const combined = AbortSignal.any([signal, renderSignal, AbortSignal.timeout(15_000)]);
+  const combined = AbortSignal.any([
+    signal,
+    renderSignal,
+    AbortSignal.timeout(socketPath ? CHROMIUM_CLIENT_TIMEOUT_MS : OBSCURA_RENDER_TIMEOUT_MS)
+  ]);
   try {
     const text = socketPath
       ? await renderChromiumDocument(document.url, { socketPath, signal: combined })
       : await renderObscuraDocument(document.url, { binary, signal: combined });
     if (text) return { ...fallback, body: text.slice(0, TEXT_LIMIT), truncated: text.length > TEXT_LIMIT, rendered: true };
-  } catch {
+  } catch (error) {
+    // Cancellation of the caller still aborts the whole fetch; renderer-side
+    // failures intentionally preserve static content but report why no render
+    // was used so callers can distinguish fallback from success.
     signal.throwIfAborted();
+    const renderError = String(error?.message ?? error ?? 'Browser renderer failed')
+      .split('\n')[0]
+      .replace(/https?:\/\/\S+/g, '[url]')
+      .slice(0, 240);
+    return { ...fallback, rendered: false, renderError };
   }
-  return fallback;
+  return { ...fallback, rendered: false, renderError: 'Browser renderer returned no text' };
 }

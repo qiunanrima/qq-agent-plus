@@ -1,3 +1,4 @@
+import { normalizePersonaPerChat } from './persona-overrides.js';
 import { MODEL_FALLBACK_DEFAULTS } from '../model-fallback/config.js';
 import { CODEX_DEFAULTS, loadCliConfigs, validateCliConfigs } from './cli-config.js';
 // 配置管理：data/config.json，UI 可写。所有字段都有默认值。
@@ -883,7 +884,7 @@ export const DEFAULT_CONFIG = {
     // 最近聊天窗口；旧配置显式关闭时保留原口径。
     contextLayering: {
       enabled: true,
-      maxHistoryMessages: 50,
+      maxHistoryMessages: 30,
       maxHistoryChars: 8000
     },
     // ── 响应档位的作用范围 ──
@@ -1353,47 +1354,6 @@ export function migrateMetasoBaseUrl(webSearch) {
   return { ...webSearch, metaso: { ...metaso, baseUrl: DEFAULT_CONFIG.webSearch.metaso.baseUrl } };
 }
 
-const PERSONA_CHAT_KEY_RE = /^(?:group|private):\d+$/;
-const PERSONA_OVERRIDE_TEXT_CAP = 20000;
-const PERSONA_OVERRIDE_RULE_CAP = 4000;
-const PERSONA_OVERRIDE_NAME_CAP = 40;
-const PERSONA_OVERRIDE_CARD_CAP = 64;
-
-/**
- * 按群人设的 fail-closed 归一化：只认规范 chatKey 与白名单字段。
- * 不在这里填卡正文 —— 内置卡正文以 roles/*.md 为唯一来源，运行时按 templateId 解析
- *（见 personas.resolvePersona）；自定义卡由控制台把正文写进 roleText。
- */
-export function normalizePersonaPerChat(raw) {
-  if (!isPlainObject(raw)) return {};
-  const out = {};
-  // 字符串字段只认字符串：手改成对象/数组时 String() 会写出 "[object Object]" 进提示词，
-  // 与"坏值直接丢"的 fail-closed 约定相反（2026-10-19 发版前审查）。
-  const text = (value, cap) => (typeof value === 'string' ? value.trim().slice(0, cap) : '');
-  for (const [key, value] of Object.entries(raw)) {
-    if (!PERSONA_CHAT_KEY_RE.test(key) || !isPlainObject(value)) continue;
-    const entry = {};
-    const card = text(value.templateId, PERSONA_OVERRIDE_CARD_CAP);
-    if (card) entry.templateId = card;
-    const roleText = text(value.roleText, PERSONA_OVERRIDE_TEXT_CAP);
-    if (roleText) entry.roleText = roleText;
-    const botName = text(value.botName, PERSONA_OVERRIDE_NAME_CAP);
-    if (botName) entry.botName = botName;
-    const selfNickname = text(value.selfNickname, PERSONA_OVERRIDE_NAME_CAP);
-    if (selfNickname) entry.selfNickname = selfNickname;
-    if (['legacy', 'grounded', 'card'].includes(value.behaviorProfile)) entry.behaviorProfile = value.behaviorProfile;
-    if (['low', 'medium', 'high'].includes(value.participation)) entry.participation = value.participation;
-    const customRules = text(value.customRules, PERSONA_OVERRIDE_RULE_CAP);
-    if (customRules) entry.customRules = customRules;
-    // 内部字段：这张覆盖最后一次改变的时间（控制台保存时写，用于"刚换过人设"的提醒）
-    // 只接受过去的时间（客户端/手改塞一个未来值会让"刚换过人设"的提醒永远挂着）
-    const changedAt = Number(value.changedAt);
-    if (Number.isFinite(changedAt) && changedAt > 0) entry.changedAt = Math.min(Math.floor(changedAt), Date.now());
-    if (Object.keys(entry).length) out[key] = entry;
-  }
-  return out;
-}
-
 // 丢弃黑名单规则只告警一次（同一份丢弃清单不重复刷屏）：加载与每次保存都会走 migrateConfig。
 let lastBlacklistWarn = '';
 
@@ -1606,7 +1566,7 @@ function migrateConfig(parsed) {
       groupSliderPos,
       contextLayering: {
         enabled: store.contextLayering?.enabled !== false,
-        maxHistoryMessages: Math.min(100, Math.max(20, Math.round(Number(store.contextLayering?.maxHistoryMessages) || 50))),
+        maxHistoryMessages: Math.min(100, Math.max(20, Math.round(Number(store.contextLayering?.maxHistoryMessages) || 30))),
         maxHistoryChars: Math.min(100000, Math.max(1000, Number(store.contextLayering?.maxHistoryChars) || 8000))
       }
     };
@@ -2667,3 +2627,5 @@ export function scheduleConfigSave() {
     }
   }, 400));
 }
+
+export { normalizePersonaPerChat };

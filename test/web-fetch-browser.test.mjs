@@ -2,14 +2,21 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { createServer, request as httpRequest } from 'node:http';
-import { buildToolDefs } from '../src/tools/tools-core.js';
-import { getConfig, setRuntimeConfig } from '../src/core/config.js';
-import { webFetch } from '../src/llm/web-search.js';
-import { renderObscuraDocument } from '../src/web-fetch-browser/index.js';
-import { openChromiumProxy } from '../src/web-fetch-browser/chromium-proxy.js';
-import {
+import fs from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
+const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qq-browser-fetch-'));
+process.env.QQ_AGENT_DATA_DIR = dataDir;
+process.on('exit', () => fs.rmSync(dataDir, { recursive: true, force: true }));
+const { getConfig, setRuntimeConfig } = await import('../src/core/config.js');
+const { webFetch } = await import('../src/llm/web-search.js');
+const { renderObscuraDocument } = await import('../src/web-fetch-browser/index.js');
+const { openChromiumProxy } = await import('../src/web-fetch-browser/chromium-proxy.js');
+const {
   normalizeWebFetchBrowserConfig, syncWebFetchBrowser, tryStartWebFetchBrowser
-} from '../src/web-fetch-browser/config.js';
+} = await import('../src/web-fetch-browser/config.js');
+
+const { buildToolDefs } = await import('../src/tools/tools-core.js');
 
 test('browser fetch is opt-in and its slot is released separately from graduation', () => {
   assert.deepEqual(normalizeWebFetchBrowserConfig(), { enabled: false, graduated: false });
@@ -42,6 +49,10 @@ test('fetch_url advertises render only while enabled and rejects private targets
   } finally {
     setRuntimeConfig(original);
   }
+});
+
+test('browser resume without steps fails explicitly instead of silently fetching static HTML', async () => {
+  await assert.rejects(webFetch('https://example.invalid/', { resume: true }), /Browser resume requires steps/);
 });
 
 const binary = process.env.QQ_AGENT_OBSCURA_BIN;

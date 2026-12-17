@@ -99,3 +99,7 @@
 - [ROLEPLAY.md](ROLEPLAY.md)
 - [SUBAGENTS.md](SUBAGENTS.md)
 - [WEB_SEARCH.md](WEB_SEARCH.md)
+
+- [角色生命系统](CHARACTER_LIFE.md)
+- [记忆洞察](MEMORY_INSIGHTS.md)
+- [手机通知接入](PHONE_BRIDGE.md)

@@ -71,6 +71,31 @@ it('启动 stdio server，列出工具并调用', async () => {
   }
 });
 
+it('新增启动超时的服务时，已有工具持续可调用；停用后立即摘除', async () => {
+  const cfg = configWith();
+  const manager = new McpManager();
+  try {
+    await manager.start();
+    const original = manager.clients.get('fake').client;
+    cfg.mcp.servers.push({ id: 'slow', command: process.execPath, args: [hangFixture], timeoutMs: 1000 });
+    setRuntimeConfig(cfg);
+    const loading = manager.reload();
+    const tool = manager.toolDefsFor().find(def => def.name === 'mcp_fake_echo');
+    assert.ok(tool);
+    assert.equal((await tool.execute({}, { text: 'during' })).content, 'echo:during');
+    assert.equal(manager.clients.get('slow').starting, true);
+    await loading;
+    assert.equal(manager.clients.get('fake').client, original);
+    cfg.mcp.servers = [];
+    setRuntimeConfig(cfg);
+    await manager.reload();
+    assert.deepEqual(manager.toolDefsFor(), []);
+    assert.equal(original.ready, false);
+  } finally {
+    await manager.close();
+  }
+});
+
 it('inputSchema 超过上限的工具不挂载，正常工具不受影响', async () => {
   configWith({ env: { MCP_FAKE_OVERSIZED: '1' } });
   const manager = new McpManager();

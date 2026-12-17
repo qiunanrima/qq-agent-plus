@@ -80,6 +80,7 @@ async function saveConfig({ quiet = false } = {}) {
   const patch = {};
 
   if (sec === 'mcp') {
+    const savedServers = new Map((c.mcp?.servers || []).map((server) => [server.id, server]));
     const servers = $$('#mcp-servers .mcp-server').map((row) => {
       const read = (sel) => String(row.querySelector(sel)?.value ?? '').trim();
       const args = parseJsonField(read('.mcp-args'), [], '参数');
@@ -87,6 +88,7 @@ async function saveConfig({ quiet = false } = {}) {
       if (!Array.isArray(args)) throw new Error('MCP 参数必须是 JSON 数组');
       if (!env || typeof env !== 'object' || Array.isArray(env)) throw new Error('MCP 环境变量必须是 JSON 对象');
       return {
+        ...savedServers.get(row.dataset.id),
         id: read('.mcp-id'),
         enabled: row.querySelector('.mcp-enabled')?.checked !== false,
         transport: 'stdio',
@@ -1078,7 +1080,7 @@ async function saveConfig({ quiet = false } = {}) {
       pastStateMaxChars: clampInt(val('#cfg-pastchars', c.store?.pastStateMaxChars), 100, 100000, 24000),
       contextLayering: {
         enabled: chk('#cfg-history-window', c.store?.contextLayering?.enabled !== false),
-        maxHistoryMessages: clampInt(val('#cfg-history-count', c.store?.contextLayering?.maxHistoryMessages), 20, 100, 50),
+        maxHistoryMessages: clampInt(val('#cfg-history-count', c.store?.contextLayering?.maxHistoryMessages), 20, 100, 30),
         maxHistoryChars: clampInt(val('#cfg-history-chars', c.store?.contextLayering?.maxHistoryChars), 1000, 100000, 8000)
       },
       // 统一开关 + 分群滑条表（__replace__：删掉的群设置要真删，深合并做不到）
