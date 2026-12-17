@@ -7,6 +7,7 @@ test('owner can inspect a redirected session without replaying actions; stale ac
   let actions = 0, disposed = 0;
   const page = {
     url: () => currentUrl,
+    isClosed: () => false,
     locator: () => ({ ariaSnapshot: async () => '- heading "Redirected"' }),
     getByRole: () => { actions++; throw new Error('Unexpected action'); }
   };

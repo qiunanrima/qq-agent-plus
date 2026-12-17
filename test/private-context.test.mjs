@@ -126,44 +126,35 @@ test('私聊长窗口连续滚动时分块复用历史，保留最近至少四�
   } finally { store.close(); }
 });
 
-test('共享上下文给每个来源独立的 24 小时窗口和面板条数', async () => {
-  configWith(false, true);
-  const store = new ChatStore(0, { filename: 'shared-window.sqlite' });
+test('退役的共享设置不会改变私聊历史的条数或翻页范围', async () => {
+  const cfg = structuredClone(DEFAULT_CONFIG);
+  cfg.memory = { privateSharedContext: true, crossScopeSharedContext: true, unifiedEnabled: true };
+  cfg.store.contextLayering.enabled = false;
+  setRuntimeConfig(cfg);
+  const store = new ChatStore(0, { filename: 'private-window.sqlite' });
   const now = Date.now();
   const day = 24 * 60 * 60 * 1000;
   const append = (chatKey, ts, text) => store.appendIncoming(chatKey, { ts, senderId: '1', text });
-  append('private:1', now - day - 1, '旧私聊');
-  append('private:1', now - day, '窗口边界');
-  append('private:1', now - 1, '最近私聊');
-  append('group:8', now - day - 1, '不活跃群');
-  for (let i = 0; i < 32; i++) append('group:9', now - 100 + i, '繁忙群消息 ' + i);
-  for (const chatKey of store.listChats()) store.drainUnread(chatKey);
+  try {
+    append('private:1', now - day - 1, '本会话旧消息');
+    append('private:1', now - day, '本会话边界消息');
+    append('private:1', now - 1, '本会话新消息');
+    append('private:2', now - 200, '另一私聊消息');
+    append('group:8', now - day - 1, '不活跃群');
+    for (let i = 0; i < 32; i++) append('group:9', now - 100 + i, '繁忙群消息 ' + i);
+    for (const chatKey of store.listChats()) store.drainUnread(chatKey);
 
-  const history = buildPastState(store, 'private:1', { now, limit: 8 });
-  assert.equal(DEFAULT_CONFIG.store.contextLayering.maxHistoryMessages, 30);
-  assert.equal(history.count, 32);
-  assert.deepEqual(history.messages.slice(0, 2).map((m) => m.text), ['窗口边界', '最近私聊']);
-  assert.deepEqual(history.messages.slice(2).map((m) => m.text),
-    Array.from({ length: 30 }, (_, i) => '繁忙群消息 ' + (i + 2)));
-  assert.match(history.text, /^当前会话\n[\s\S]*\n\n\[群 9\]\n/);
-  assert.doesNotMatch(history.text, /不活跃群|旧私聊/);
+    const history = buildPastState(store, 'private:1', { limit: 2 });
+    assert.equal(history.count, 2);
+    assert.deepEqual(history.messages.map((m) => [m.chatKey, m.text]), [
+      ['private:1', '本会话边界消息'], ['private:1', '本会话新消息']
+    ]);
+    assert.doesNotMatch(history.text, /另一私聊消息|不活跃群|繁忙群消息/);
 
-  const cfg = structuredClone(DEFAULT_CONFIG);
-  cfg.memory.crossScopeSharedContext = true;
-  cfg.store.contextLayering.maxHistoryMessages = 20;
-  cfg.store.contextLayering.enabled = false;
-  setRuntimeConfig(cfg);
-  const shorter = buildPastState(store, 'private:1', { now });
-  assert.equal(shorter.count, 22);
-
-  const tool = buildToolDefs().find((d) => d.name === 'get_recent_messages');
-  const result = await executeTool([tool], {
-    chatKey: 'private:1', store,
-    session: { pastStateMessageKeys: history.messages.map((m) => m.chatKey + '/' + m.id) }
-  }, 'get_recent_messages', JSON.stringify({ limit: 10 }));
-  const remaining = JSON.parse(result.content).messages.map((m) => m.text);
-  assert.equal(remaining.length, 4);
-  assert.ok(remaining.includes('[群 9] 繁忙群消息 1'));
-  assert.ok(remaining.includes('旧私聊'));
-  store.close();
+    const { buildToolDefs, executeTool } = await import('../src/tools/tools-core.js');
+    const result = await executeTool(buildToolDefs(), {
+      chatKey: 'private:1', store, session: { pastStateCount: history.count }
+    }, 'get_recent_messages', JSON.stringify({ limit: 10 }));
+    assert.deepEqual(JSON.parse(result.content).messages.map((m) => m.text), ['本会话旧消息']);
+  } finally { store.close(); }
 });
