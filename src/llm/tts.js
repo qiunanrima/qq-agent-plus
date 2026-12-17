@@ -10,7 +10,7 @@ import crypto from 'node:crypto';
 import { synthesizeSpeech as openaiSpeech } from './tts-openai.js';
 import { synthesizeDoubao, explainVolcError } from './tts-doubao.js';
 import { synthesizeMimo } from './tts-mimo.js';
-import { callJson } from './tts-http.js';
+import { callJson, decodeTtsBase64 } from './tts-http.js';
 import { ttsServiceOfBaseUrl, ttsServiceOf, ttsKeyFor } from './tts-presets.js';
 
 export { ttsConfigured } from './tts-openai.js';
@@ -52,17 +52,23 @@ export async function synthesizeVolc({ cfg, text, signal = null, fetchFn = fetch
     },
     request: { reqid: crypto.randomUUID(), text: body, operation: 'query', with_frontend: 1, frontend_type: 'unitTson' }
   };
-  const { status, parsed, text: raw } = await callJson(fetchFn, base, {
+  const { ok, status, parsed } = await callJson(fetchFn, base, {
     headers: { authorization: `Bearer;${token}` },
     body: req,
     timeoutMs: cfg?.timeoutMs,
     signal
   });
-  if (!parsed || (parsed.code !== 3000 && !parsed.data)) {
-    throw new Error(`火山语音合成失败 HTTP ${status}：${explainVolcError(parsed?.code, parsed?.message || raw)}`);
+  if (!ok || (parsed?.code !== 3000 && parsed?.code !== '3000') || parsed?.error) {
+    const detail = parsed?.message || parsed?.error?.message || (!ok ? '上游返回非成功状态' : '缺少成功状态码');
+    throw new Error(`火山语音合成失败 HTTP ${status}：${explainVolcError(parsed?.code, detail)}`);
   }
-  const buffer = Buffer.from(String(parsed.data), 'base64');
-  if (!buffer.length) throw new Error('火山语音合成返回了空音频');
+  const seq = parsed.sequence;
+  if (seq !== undefined && !((typeof seq === 'number' || (typeof seq === 'string' && /^-[1-9]\d*$/.test(seq)))
+      && Number.isSafeInteger(Number(seq)) && Number(seq) < 0)) {
+    throw new Error('火山语音合成未完成，未采用部分音频');
+  }
+  const buffer = decodeTtsBase64(parsed.data);
+  if (!buffer) throw new Error('火山语音合成返回了空音频或损坏的 Base64');
   return { buffer, format: 'mp3' };
 }
 
@@ -97,18 +103,25 @@ export async function synthesizeMinimax({ cfg, text, signal = null, fetchFn = fe
     audio_setting: { sample_rate: 32000, bitrate: 128000, format: 'mp3' }
   };
   const url = `${base}/v1/t2a_v2?GroupId=${encodeURIComponent(groupId)}`;
-  const { status, parsed, text: raw } = await callJson(fetchFn, url, {
+  const { ok, status, parsed } = await callJson(fetchFn, url, {
     headers: { authorization: `Bearer ${key}` },
     body: req,
     timeoutMs: cfg?.timeoutMs,
     signal
   });
   const statusCode = parsed?.base_resp?.status_code;
-  if (!parsed || (statusCode !== undefined && statusCode !== 0) || !parsed?.data?.audio) {
-    throw new Error(`MiniMax 语音合成失败 HTTP ${status}：${String(parsed?.base_resp?.status_msg || raw).slice(0, 200)}`);
+  if (!ok || !parsed || parsed.error || (statusCode !== undefined && statusCode !== 0 && statusCode !== '0')) {
+    const detail = String(parsed?.base_resp?.status_msg || parsed?.error?.message || '上游返回失败').slice(0, 200);
+    throw new Error(`MiniMax 语音合成失败 HTTP ${status}：${detail}`);
   }
-  const buffer = Buffer.from(String(parsed.data.audio), 'hex');   // T2A v2 的音频是 hex 编码
-  if (!buffer.length) throw new Error('MiniMax 语音合成返回了空音频');
+  if (parsed.data?.status !== undefined && parsed.data.status !== 2 && parsed.data.status !== '2') {
+    throw new Error('MiniMax 语音合成未完成，未采用部分音频');
+  }
+  const hex = parsed.data?.audio;
+  if (typeof hex !== 'string' || !hex.length || hex.length % 2 || /[^0-9a-f]/i.test(hex)) {
+    throw new Error('MiniMax 语音合成返回了空音频或损坏的十六进制数据');
+  }
+  const buffer = Buffer.from(hex, 'hex');
   return { buffer, format: 'mp3' };
 }
 

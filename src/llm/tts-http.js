@@ -33,3 +33,14 @@ export async function callJson(fetchFn, url, { method = 'POST', headers = {}, bo
     if (signal) signal.removeEventListener('abort', onAbort);
   }
 }
+
+/** 解码 TTS 的 Base64 音频。Buffer.from 会跳过非法字符；回编码比对可防止坏数据被当成好音频。 */
+export function decodeTtsBase64(value) {
+  if (typeof value !== 'string') return null;
+  // 允许按行折叠的 MIME、带/不带标准填充和 URL 安全字符。其余内容必须逐字可逆。
+  const wire = value.replace(/[ \t\r\n]+/g, '').replace(/-/g, '+').replace(/_/g, '/');
+  if (!wire) return null;
+  const audio = Buffer.from(wire, 'base64');
+  const canonical = audio.toString('base64');
+  return audio.length && (wire === canonical || wire === canonical.replace(/=+$/, '')) ? audio : null;
+}

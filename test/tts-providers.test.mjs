@@ -405,3 +405,31 @@ test('OpenAI TTS：收到明确的 SSE MIME 后关闭 fetch，且不读取无限
   }), /文本而不是音频/);
   assert.equal(signal.aborted, true);
 });
+
+test('火山 v1：不接受 HTTP 或业务错误、缺失/损坏的 Base64 或未完成片段', async () => {
+  const cfg = { appId: 'app', apiKey: 'test', voice: 'voice' };
+  const run = (body, status = 200) => synthesizeVolc({ cfg, text: 'x', fetchFn: async () => Response.json(body, { status }) });
+  for (const [status, body] of [
+    [502, { code: 3000, data: 'QUJD' }],
+    [200, { code: 3003, data: 'QUJD' }],
+    [200, { code: 3000 }],
+    [200, { code: 3000, data: 'QU!JD' }],
+    [200, { code: 3000, sequence: 1, data: 'QUJD' }],
+    [200, { code: 3000, sequence: 'bad', data: 'QUJD' }],
+    [200, { code: 3000, sequence: -1.5, data: 'QUJD' }]
+  ]) await assert.rejects(run(body, status), /火山/);
+  const out = await run({ code: 3000, sequence: -1, data: '/wA=\r\n' });
+  assert.deepEqual(out.buffer, Buffer.from([255, 0]));
+  assert.deepEqual((await run({ code: 3000, sequence: '-1', data: '/wA=' })).buffer, out.buffer);
+});
+test('MiniMax 非流式：只用完整 hex 和成功完成的业务响应', async () => {
+  const cfg = { apiKey: 'test', groupId: 'g', voice: 'v' };
+  const run = (audio, status = 200, audioStatus = 2) => synthesizeMinimax({
+    cfg, text: 'x', fetchFn: async () => Response.json({ base_resp: {status_code: 0}, data: { audio, status: audioStatus } }, { status })
+  });
+  await assert.rejects(run('4142xx43'), /十六进制/);
+  await assert.rejects(run('414'), /十六进制/);
+  await assert.rejects(run('4142', 502), /HTTP 502/);
+  await assert.rejects(run('4142', 200, 1), /未完成/);
+  assert.deepEqual((await run('abCD')).buffer, Buffer.from([0xab, 0xcd]));
+});

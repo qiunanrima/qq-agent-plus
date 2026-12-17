@@ -104,3 +104,19 @@ test('统一入口：只写 provider=mimo 也会打到 token-plan（Key 按家�
   assert.equal(out.buffer.toString(), 'DISPATCHED');
   assert.equal(ttsConfigured({ tts: { enabled: true, provider: 'mimo' } }), true);
 });
+
+test('MiMo：即使附带音频也不接受错误状态，兼容有效 Base64 和音频 data URI', async () => {
+  const render = (data, status = 200, extra = {}) => synthesizeMimo({
+    cfg: { apiKey: 'test' }, text: 'x',
+    fetchFn: async () => Response.json({ choices: [{ message: { audio: { data } } }], ...extra }, { status })
+  });
+  await assert.rejects(render('QUJD', 502), /HTTP 502/);
+  await assert.rejects(render('QUJD', 200, { error: { message: 'fixture error' } }), /fixture error/);
+  for (const bad of ['QU!JD', 'QQ===', 'data:text/plain;base64,QQ==', 'data:audio/wav,QQ==', { data: 'QQ==' }]) {
+    await assert.rejects(render(bad), /Base64/);
+  }
+  for (const wire of ['/wA=', '/wA', '/w\r\nA=', 'data:audio/mpeg;base64,/wA=',
+    'data:audio/L16;rate=16000;channels=1;base64,/wA=', 'data:application/octet-stream;charset=binary;base64,/wA=', '_wA']) {
+    assert.deepEqual((await render(wire)).buffer, Buffer.from([255, 0]));
+  }
+});

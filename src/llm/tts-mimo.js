@@ -8,7 +8,7 @@
 //   · model: mimo-v2.5-tts（复刻音色用 mimo-v2.5-tts-voiceclone，voice 传 data:audio/...;base64,...）
 //   · 有导演指令时 2.1s，没有时 1.8s；同一句的停顿与语气明显不同
 // 这里只做说话，不做唱歌：唱歌要换声线/伴奏，属于另一条链路，别在这个适配器里混。
-import { callJson } from './tts-http.js';
+import { callJson, decodeTtsBase64 } from './tts-http.js';
 
 export const MIMO_DEFAULT_URL = 'https://token-plan-cn.xiaomimimo.com/v1/chat/completions';
 export const MIMO_DEFAULT_MODEL = 'mimo-v2.5-tts';
@@ -101,7 +101,7 @@ export async function synthesizeMimo({
   if (director) messages.push({ role: 'user', content: director });
   messages.push({ role: 'assistant', content: body });
 
-  const { status, parsed, text: raw } = await callJson(fetchFn, url, {
+  const { ok, status, parsed } = await callJson(fetchFn, url, {
     headers: { 'api-key': key },
     body: { model, messages, audio: { format, voice } },
     timeoutMs: cfg?.timeoutMs,
@@ -109,13 +109,16 @@ export async function synthesizeMimo({
   });
 
   const data = parsed?.choices?.[0]?.message?.audio?.data;
-  if (!data) {
-    const detail = String(parsed?.error?.message || parsed?.message || raw || '').trim().slice(0, 200);
+  if (!ok || parsed?.error || !data) {
+    const detail = String(parsed?.error?.message || parsed?.message || '').trim().slice(0, 200);
     throw new Error(`MiMo 语音合成失败 HTTP ${status}${detail ? `：${detail}` : ''}`
       + '（检查 Key、模型名、音色；token-plan 的地址应以 /v1 结尾）');
   }
-  const base64 = String(data).replace(/^data:[^,]*,/, '');
-  const buffer = Buffer.from(base64, 'base64');
-  if (!buffer.length) throw new Error('MiMo 语音合成返回了空音频');
+  // 兼容返回 data URI 的网关，但不把文字或非 Base64 URI 解码为音频。
+  const base64 = typeof data === 'string'
+    ? data.replace(/^data:(?:audio\/[\w.+-]+|application\/octet-stream)(?:;[\w!#$&^.+-]+=[^;,\s]+)*;base64,/i, '')
+    : null;
+  const buffer = decodeTtsBase64(base64);
+  if (!buffer) throw new Error('MiMo 语音合成返回了空音频或损坏的 Base64');
   return { buffer, format };
 }
