@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { once } from 'node:events';
+import { once, EventEmitter } from 'node:events';
+import http from 'node:http';
 import { createServer, request as httpRequest } from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -53,6 +54,47 @@ test('fetch_url advertises render only while enabled and rejects private targets
 
 test('browser resume without steps fails explicitly instead of silently fetching static HTML', async () => {
   await assert.rejects(webFetch('https://example.invalid/', { resume: true }), /Browser resume requires steps/);
+});
+
+test('interactive Chromium applies the 52s client deadline and keeps earlier caller cancellation', async (t) => {
+  const original = structuredClone(getConfig());
+  const oldSocket = process.env.QQ_AGENT_CHROMIUM_SOCKET;
+  t.after(() => {
+    setRuntimeConfig(original);
+    if (oldSocket === undefined) delete process.env.QQ_AGENT_CHROMIUM_SOCKET;
+    else process.env.QQ_AGENT_CHROMIUM_SOCKET = oldSocket;
+  });
+  setRuntimeConfig({ ...structuredClone(original), webFetchBrowser: { enabled: true } });
+  process.env.QQ_AGENT_CHROMIUM_SOCKET = path.join(dataDir, 'unused.sock');
+  const timers = new Map();
+  t.mock.method(AbortSignal, 'timeout', ms => {
+    const clock = new AbortController();
+    timers.set(ms, clock);
+    return clock.signal;
+  });
+  let expire, requests = 0;
+  t.mock.method(http, 'request', ({ path: requestPath, signal }) => {
+    assert.equal(requestPath, '/browse');
+    requests++;
+    const request = new EventEmitter();
+    request.end = () => {
+      signal.addEventListener('abort', () => request.emit('error', signal.reason), { once: true });
+      // A fake stalled worker, with deterministic virtual time; no network or real wait.
+      expire();
+      if (!signal.aborted) request.emit('error', new Error('missing deadline'));
+    };
+    return request;
+  });
+  for (const source of ['renderer', 'caller', 'total']) {
+    const caller = new AbortController();
+    const reason = new Error(source + ' deadline');
+    expire = () => (source === 'renderer' ? timers.get(52_000)
+      : source === 'total' ? timers.get(80_000) : caller)?.abort(reason);
+    await assert.rejects(webFetch('https://example.invalid/', { steps: [], signal: caller.signal }),
+      error => error === reason);
+    timers.clear();
+  }
+  assert.equal(requests, 3);
 });
 
 const binary = process.env.QQ_AGENT_OBSCURA_BIN;

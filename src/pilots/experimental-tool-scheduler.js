@@ -105,9 +105,17 @@ export function experimentalToolSchedulerEnabled(cfg = {}) {
   return experimentalToolSchedulerConfig(cfg).enabled;
 }
 
-export function experimentalToolEffect(name) {
+export function experimentalToolEffect(name, rawArgs) {
   const tool = canonicalToolName(name);
   if (tool === EXPERIMENTAL_TERMINAL_TOOL) return 'terminal';
+  if (tool === 'fetch_url') {
+    // The renderer has one slot and interactive steps depend on a retained page.
+    // Prestarting either of them can reject a sibling or silently degrade it to HTTP.
+    let args;
+    try { args = typeof rawArgs === 'string' ? JSON.parse(rawArgs) : rawArgs; }
+    catch { return 'ordered'; }
+    if (args?.render === true || args?.steps !== undefined || args?.resume === true) return 'ordered';
+  }
   if (EXPERIMENTAL_READ_ONLY_TOOLS.has(tool)) return 'read';
   return 'ordered';
 }
@@ -239,7 +247,8 @@ export class ExperimentalToolBatch {
     if (this.pending.has(startIndex)) return;
     const indexes = [];
     for (let i = startIndex; i < this.calls.length; i += 1) {
-      if (experimentalToolEffect(this.calls[i]?.function?.name) !== 'read') break;
+      const fn = this.calls[i]?.function;
+      if (experimentalToolEffect(fn?.name, fn?.arguments) !== 'read') break;
       indexes.push(i);
     }
     if (!indexes.length) return;
@@ -307,7 +316,7 @@ export class ExperimentalToolBatch {
       };
     }
 
-    const effect = experimentalToolEffect(name);
+    const effect = experimentalToolEffect(name, argsRaw);
     if (effect === 'read') {
       this.#startReadWave(index);
       const result = await this.pending.get(index);

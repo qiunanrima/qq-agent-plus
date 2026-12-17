@@ -57,6 +57,33 @@ test('独立上下文、硬白名单、最小工具上下文及结果截断；�
   assert.equal(f.module.pending.size, 0);
 });
 
+test('受限检索只暴露静态读取和只读渲染，不执行浏览器操作或续接', async () => {
+  for (const [requested, accepted] of [[{}, true], [{ render: true }, true],
+    [{ steps: [] }, false], [{ resume: true }, false]]) {
+    const f = fixture();
+    let rounds = 0, invocations = 0;
+    const parentTool = { name: 'fetch_url', parameters: { type: 'object', required: ['url'],
+      properties: { url: { type: 'string' }, render: { type: 'boolean' },
+        steps: { type: 'array' }, resume: { type: 'boolean' } } },
+      execute(_ctx, args) {
+        invocations++;
+        assert.deepEqual(args, { url: 'https://example.invalid/', ...requested });
+        return { content: 'mock document' };
+      } };
+    const result = await f.module.run(f.ctx, { task: 'read' }, { getTools: () => [parentTool],
+      complete: async (messages, { tools }) => {
+        assert.deepEqual(Object.keys(tools[0].function.parameters.properties).sort(), ['render', 'url']);
+        if (!rounds++) return response(null, [call('fetch_url', { url: 'https://example.invalid/', ...requested })]);
+        if (accepted) assert.equal(messages.at(-1).content, 'mock document');
+        else assert.match(messages.at(-1).content, /只读/);
+        return response('done');
+      } });
+    assert.equal(result.isError, undefined, result.content);
+    assert.equal(invocations, accepted ? 1 : 0);
+    assert.ok(parentTool.parameters.properties.steps);
+  }
+});
+
 test('伪造发送、写记忆、递归与未知工具均无法执行', async () => {
   for (const name of ['send_message', 'memory_append', 'delegate_research', 'plugin_tool']) {
     const f = fixture();

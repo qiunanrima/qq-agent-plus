@@ -134,6 +134,29 @@ test('consecutive read tools execute concurrently but are returned in host order
   });
 });
 
+test('browser tasks run serially at the host cursor; independent static fetches stay parallel', async () => {
+  const calls = [
+    call('1', 'fetch_url', { url: 'https://example.invalid/a' }),
+    call('2', 'web_fetch', { url: 'https://example.invalid/b', render: false }),
+    call('3', 'fetch_url', { url: 'https://example.invalid/c', render: true }),
+    call('4', 'web_fetch', { url: 'https://example.invalid/d', steps: [] }),
+    call('5', 'fetch_url', { url: 'https://example.invalid/d', resume: true, steps: [] }),
+    call('6', 'search_web', { query: 'next' })
+  ];
+  const started = [];
+  const batch = new ExperimentalToolBatch(calls, {
+    execute: async (_item, index) => { started.push(index); return { content: 'ok' }; }
+  });
+  const run = i => batch.next(calls[i].function.name, calls[i].function.arguments);
+  await run(0);
+  assert.deepEqual(started, [0, 1]);
+  await run(1);
+  for (let i = 2; i < calls.length; ++i) {
+    await run(i);
+    assert.deepEqual(started, calls.slice(0, i + 1).map((_, index) => index));
+  }
+});
+
 test('ordered image reads stay serial and are never prestarted as a read wave', async () => {
   const calls = [
     call('a', 'get_message_images', { messageId: 1 }),

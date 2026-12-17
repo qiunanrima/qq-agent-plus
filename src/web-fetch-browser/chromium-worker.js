@@ -10,7 +10,7 @@ import { interactWithPage, restrictBrowserRequests } from './browser-interaction
 import { validateBrowserSteps } from './browser-steps.js';
 import { CHROMIUM_REQUEST_TIMEOUT_MS } from './timeouts.js';
 
-import { closeSession, hasSession, retainSession, resumeSession } from './browser-session.js';
+import { BrowserSessionUnavailableError, closeSession, hasSession, retainSession, resumeSession } from './browser-session.js';
 
 const DOCUMENT_LIMIT = 20_001;
 
@@ -107,6 +107,7 @@ async function readRequestBody(request, signal) {
 }
 
 function summarizeWorkerError(error) {
+  if (error instanceof BrowserSessionUnavailableError) return 'session-unavailable';
   const message = String(error?.message ?? error).split('\n')[0];
   if (/target page, context or browser has been closed/i.test(message)) return 'browser-closed';
   if (/timeout|timed out/i.test(message)) return 'operation-timeout';
@@ -146,8 +147,11 @@ export function createChromiumWorkerServer({
     } catch (error) {
       const timedOut = signal.aborted && signal.reason?.name === 'TimeoutError';
       const disconnected = cancel.signal.aborted && !timedOut;
-      const statusCode = timedOut ? 504 : 502;
-      const message = timedOut ? 'Chromium request timed out' : 'Chromium request failed';
+      const sessionUnavailable = error instanceof BrowserSessionUnavailableError;
+      const statusCode = timedOut ? 504 : sessionUnavailable ? 409 : 502;
+      const message = timedOut ? 'Chromium request timed out' : sessionUnavailable
+        ? 'Browser session unavailable for this request; open a fresh snapshot with resume=false and steps=[]'
+        : 'Chromium request failed';
       const outcome = timedOut ? 'timed-out' : disconnected ? 'cancelled' : 'failed';
       const errorName = String(error?.name || 'Error').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 40);
       console.warn(`Chromium request ${outcome} status=${statusCode} stage=${progress.stage} elapsedMs=${Date.now() - startedAt} error=${errorName} summary=${summarizeWorkerError(error)}`);

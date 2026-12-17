@@ -8,7 +8,7 @@ import { safeFetch } from './safe-fetch.js';
 import { tryStartWebFetchBrowser } from '../web-fetch-browser/config.js';
 import { renderChromiumDocument } from '../web-fetch-browser/chromium-client.js';
 import { fetchBrowserPage } from '../web-fetch-browser/index.js';
-import { HTTP_FETCH_TOTAL_TIMEOUT_MS, WEB_FETCH_TOTAL_TIMEOUT_MS } from '../web-fetch-browser/timeouts.js';
+import { CHROMIUM_CLIENT_TIMEOUT_MS, HTTP_FETCH_TOTAL_TIMEOUT_MS, WEB_FETCH_TOTAL_TIMEOUT_MS } from '../web-fetch-browser/timeouts.js';
 import { withTimeWindow } from '../core/time-gate.js';
 import { readJsonBounded, readTextBounded } from '../core/http-body.js';
 
@@ -732,7 +732,8 @@ export async function webFetch(url, { signal, maxBytes, headers, steps, owner, r
   try {
     if (steps !== undefined) {
       if (!socketPath || !Array.isArray(steps) || steps.length > 8) throw new Error('Expected Chromium and at most eight steps');
-      const result = await renderChromiumDocument(url, { steps, owner, resume, socketPath, signal: AbortSignal.any([combined, slot.signal]) });
+      const result = await renderChromiumDocument(url, { steps, owner, resume, socketPath,
+        signal: AbortSignal.any([combined, slot.signal, AbortSignal.timeout(CHROMIUM_CLIENT_TIMEOUT_MS)]) });
       return { ...result, rendered: true, truncated: result.body.length > 20000 };
     }
     return await fetchBrowserPage(url, { signal: combined, renderSignal: slot.signal, binary, socketPath });

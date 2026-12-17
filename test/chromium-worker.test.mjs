@@ -3,6 +3,7 @@ import http from 'node:http';
 import { once } from 'node:events';
 import test from 'node:test';
 import { createChromiumWorkerServer } from '../src/web-fetch-browser/chromium-worker.js';
+import { closeSession, hasSession, retainSession } from '../src/web-fetch-browser/browser-session.js';
 
 async function startWorker(t, options) {
   const server = createChromiumWorkerServer(options);
@@ -93,4 +94,51 @@ test('Chromium worker returns a non-sensitive error response for internal failur
   const result = await post(url, '/render');
   assert.equal(result.statusCode, 502);
   assert.equal(result.body, 'Chromium request failed');
+});
+
+test('resume failures request a fresh snapshot without exposing or evicting another task', async t => {
+  const url = await startWorker(t, {});
+  const pageUrl = 'https://example.invalid/private-path';
+  const owner = 'local-fixture-owner';
+  const resume = (who, target = pageUrl) => post(url, '/browse', JSON.stringify({
+    url: target, owner: who, steps: [], resume: true
+  }));
+  const recovery = {
+    statusCode: 409,
+    body: 'Browser session unavailable for this request; open a fresh snapshot with resume=false and steps=[]'
+  };
+  assert.deepEqual(await resume(owner), recovery);
+  let closed = false;
+  let disposals = 0;
+  retainSession({
+    owner, browser: { isConnected: () => true },
+    page: { url: () => pageUrl, isClosed: () => closed },
+    dispose: async () => { disposals++; }
+  });
+  t.after(closeSession);
+  assert.deepEqual(await resume('another-owner'), recovery);
+  assert.deepEqual(await resume(owner, 'https://example.invalid/other-path'), recovery);
+  assert.equal(disposals, 0);
+  assert.equal(hasSession(), true);
+  closed = true;
+  assert.deepEqual(await resume(owner), recovery);
+  assert.equal(disposals, 1);
+  assert.equal(hasSession(), false);
+
+  // A tab can also disappear after the resume check while a snapshot is pending.
+  closed = false;
+  retainSession({
+    owner, browser: { isConnected: () => true },
+    page: {
+      url: () => pageUrl, isClosed: () => closed,
+      locator: () => ({ ariaSnapshot: async () => {
+        closed = true;
+        throw new Error('fixture: page closed during snapshot');
+      } })
+    },
+    dispose: async () => { disposals++; }
+  });
+  assert.deepEqual(await resume(owner), recovery);
+  assert.equal(disposals, 2);
+  assert.equal(hasSession(), false);
 });
