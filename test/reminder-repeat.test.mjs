@@ -133,6 +133,32 @@ test('cron：解析白名单与下一个匹配点', () => {
   assert.equal(zonedWallClock(step, 'Asia/Shanghai').minute, 15);
 });
 
+test('cron: weekly wall time survives DST transitions', () => {
+  const cases = [
+    ['30 2 * * 0', 'America/New_York', '2026-03-01T07:30:00Z', '2026-03-15T06:30:00Z'],
+    ['30 9 * * 0', 'America/New_York', '2026-10-25T13:30:00Z', '2026-11-01T14:30:00Z'],
+    ['30 1 * * 0', 'America/New_York', '2026-11-01T05:30:00Z', '2026-11-01T06:30:00Z'],
+    ['30 9 * * 0', 'Asia/Shanghai', '2026-10-25T01:30:00Z', '2026-11-01T01:30:00Z']
+  ];
+  for (const [cron, tz, after, expected] of cases) {
+    assert.equal(nextCronAt(cron, tz, Date.parse(after)), Date.parse(expected), tz + ' ' + after);
+  }
+});
+
+test('store: firing a weekly cron across DST keeps it scheduled on disk', () => {
+  const file = path.join(dir, 'weekly-cron-dst.json');
+  const store = new ReminderStore(file);
+  const at = Date.parse('2026-10-25T13:30:00Z');
+  store.items.push({ id: 'dst', chatKey: 'group:1', at, status: 'pending',
+    repeat: { kind: 'cron', cron: '30 9 * * 0', tz: 'America/New_York' } });
+  const result = store.markFired('dst', at);
+  assert.equal(result.status, 'pending');
+  assert.equal(result.nextAt, Date.parse('2026-11-01T14:30:00Z'));
+  const [saved] = new ReminderStore(file).items;
+  assert.equal(saved.status, 'pending');
+  assert.equal(saved.at, result.nextAt);
+});
+
 test('normalizeRepeat：字符串/对象/非法入参', () => {
   assert.deepEqual(normalizeRepeat('daily'), { kind: 'daily', hour: 9, minute: 0 });
   assert.equal(normalizeRepeat('weekly:mon').weekday, 1);
