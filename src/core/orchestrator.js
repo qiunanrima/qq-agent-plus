@@ -2947,11 +2947,20 @@ export class Orchestrator {
     // 控制台开关（设置 → 定时提醒）：关掉后不派发，已存数据保留，重新打开继续用
     if (getConfig().reminders?.enabled === false) return;
     const now = Date.now();
-    syncAgreementReminders(this.reminders);
+    let agreementSyncFailed = false;
+    try {
+      syncAgreementReminders(this.reminders);
+    } catch {
+      agreementSyncFailed = true;
+      log.warn('[reminder] 同步约定失败，本轮只暂缓尚未投递的约定提醒');
+    }
+    // 未核实的约定可能已经改期或取消；普通提醒不依赖约定数据库。
+    const waitingForAgreement = (item) => agreementSyncFailed && item.goalId && !item.repeat && !item.occurrenceId;
     // 离线太久（迟到 >12 小时）的直接作废：不补发一串"迟到的提醒"。
     // 周期项例外：作废整条会让"每天 9 点吃药"永久消失，改为跳过这一期、re-arm 到下一次
     //（2026-10-31 盲审 P2；暂停/held 超过 12 小时也会走到这里）。
     for (const item of this.reminders.expired(now)) {
+      if (waitingForAgreement(item)) continue;
       if (item.repeat && typeof item.repeat === 'object') {
         this.reminders.skipOccurrence(item.id, now);
         log.info(`[reminder] 周期提醒错过一期，已跳到下一次：${item.chatKey} ${String(item.text).slice(0, 30)}`);
@@ -2964,6 +2973,7 @@ export class Orchestrator {
     // 逐条排会互相覆盖：先排的被顶掉，却已经标记 fired，内容就永久丢了（2026-09-28 审查 P2）。
     const byChat = new Map();
     for (const item of this.reminders.due(now)) {
+      if (waitingForAgreement(item)) continue;
       if (this.aborted) continue;
       if (this.#remindersInFlight.has(item.id)) continue;
       if (!canRun(item.chatKey)) {

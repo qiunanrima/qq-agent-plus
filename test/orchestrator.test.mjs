@@ -2463,6 +2463,52 @@ it('换卡后 24 小时内，历史与交接口径会说明"旧口癖不作数"'
     assert.equal(runner.reminders.items[0].status, 'pending', '租约还在时不能标记已触发（否则提醒永久丢失）');
   });
 
+  it('定时提醒：约定同步失败只暂缓未派发的约定提醒，普通提醒仍处理', async (t) => {
+    const { runner, store, cfg } = fixture(t, { reminders: new ReminderStore(path.join(root, 'reminders-agreement-isolation.json')) });
+    setRuntimeConfig({ ...cfg, characterLife: { ...cfg.characterLife, enabled: true } });
+    const { openDatabase } = await import('../src/core/sqlite.js');
+    const dbFile = path.join(root, 'character-life.sqlite');
+    const db = openDatabase(dbFile);
+    t.after(() => {
+      db.close();
+      for (const suffix of ['', '-wal', '-shm']) fs.rmSync(dbFile + suffix, { force: true });
+    });
+    // 刻意缺 motives/events，模拟约定库异常，但提醒 JSON 仍可用。
+    db.exec('CREATE TABLE motive_changes (event TEXT, source TEXT, previous_due INTEGER, due INTEGER)');
+    const chatKey = 'group:1';
+    const at = Date.now() - 1000;
+    const staleAt = at - 13 * 3600_000;
+    const ordinary = { id: 'ordinary', chatKey, text: '普通提醒', at, status: 'pending' };
+    const ordinaryExpired = { id: 'ordinary-expired', chatKey, text: '过期普通提醒', at: staleAt, status: 'pending' };
+    const linked = { id: 'linked', goalId: 'goal-test', chatKey, text: '约定提醒', at, status: 'pending' };
+    const linkedExpired = { id: 'linked-expired', goalId: 'goal-late', chatKey, text: '过期约定提醒', at: staleAt, status: 'pending' };
+    runner.reminders.items.push(ordinary, ordinaryExpired, linked, linkedExpired);
+    const notes = [];
+    runner.wake = async (key, { wakeNote }) => {
+      notes.push(wakeNote);
+      store.appendSelf(key, { mid: 'self-isolation-' + notes.length, ts: Date.now(), text: '提醒' });
+      return { sent: [{ text: '提醒' }] };
+    };
+
+    runner.fireDueReminders();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    assert.equal(notes.length, 1);
+    assert.match(notes[0], /普通提醒/);
+    assert.doesNotMatch(notes[0], /约定提醒/);
+    assert.deepEqual([ordinary.status, ordinaryExpired.status, linked.status, linkedExpired.status],
+      ['fired', 'expired', 'pending', 'pending']);
+    assert.equal(linked.occurrenceId, undefined);
+
+    // 同一个 tick 入口再次运行；库回到可用状态后先应用取消，再走普通的过期和派发。
+    db.exec("CREATE TABLE motives (event TEXT, closed TEXT); CREATE TABLE events (id TEXT, chat TEXT, at INTEGER)");
+    db.prepare('INSERT INTO motives VALUES (?,?)').run(linked.goalId, 'canceled-event');
+    db.prepare('INSERT INTO events VALUES (?,?,?)').run(linked.goalId, chatKey, at);
+    runner.fireDueReminders();
+    assert.equal(linked.status, 'canceled');
+    assert.equal(linkedExpired.status, 'expired');
+    assert.equal(notes.length, 1, '被取消的约定不应按旧时间补发');
+  });
+
   it('周期提醒迟到超过 12 小时：跳过这一期而不是永久作废整条', async (t) => {
     const { runner } = fixture(t, { reminders: new ReminderStore(path.join(root, 'reminders-repeat-expired.json')) });
     runner.reminders.items.push({
