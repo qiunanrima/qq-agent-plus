@@ -4,7 +4,7 @@
 
 以下能力已经退出实验 feature flag 生命周期，随 QQ Agent 服务恒定启动：
 
-- 人物统一印象（`IdentityPilotManager` / `IdentityStore`，类名暂保留以避免一次性重命名扩散）
+- 人物资料（`IdentityPilotManager` / `IdentityStore`，类名暂保留以避免一次性重命名扩散）
 - 好友管理（入站好友请求与管理员审批；**主动候选已于 2026-09-25 整体退役**，见 docs/KNOWN-ISSUES.md）
 - 异常处理基础设施（`IncidentPilotManager`，类名暂保留用于存储/API 兼容）
 
@@ -84,7 +84,7 @@
 
 ## UI 固化方式
 
-正式能力拥有独立页面：人物印象、好友管理、异常处理。
+正式能力拥有独立页面：人物资料、好友管理、异常处理。
 
 `ui/stable-features.js` 现在在现有渲染函数边界执行规范化：
 

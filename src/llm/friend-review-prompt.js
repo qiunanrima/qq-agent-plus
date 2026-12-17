@@ -125,12 +125,6 @@ export function buildFriendReviewUserPrompt({
         stability: '互动是否跨时间保持稳定，而非一次性热闹'
       }
     },
-    currentContextMemories: (person?.currentContextMemories || []).slice(0, 6)
-      .map((item) => ({
-        content: clean(item.content, 160),
-        observedAt: Number(item.observedAt) || 0,
-        reliability: '可修正印象，不是确定事实'
-      })),
     history: {
       truncated: Boolean(history.truncated),
       messages: history.messages

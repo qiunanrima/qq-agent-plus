@@ -5,14 +5,19 @@
 // OneBotActionError 上才有；裸 undici 失败（ECONNREFUSED 等）永远落进 unknown ——
 // 一次"连接被拒"会被记成 critical 未知写入挂在"待处理"，回复静默丢失且不可重试。
 import assert from 'node:assert/strict';
-import { it } from 'node:test';
+import { after, it } from 'node:test';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qq-send-outcome-'));
 process.env.QQ_AGENT_DATA_DIR = dir;
-process.on('exit', () => fs.rmSync(dir, { recursive: true, force: true }));
+after(async () => {
+  // 各用例的 after 已等待发送链并关闭 SQLite；Windows 仍可能短暂拒绝删除。
+  // 有界重试只处理清理，耗尽后照常抛错，不能把句柄泄漏吞成通过。
+  await fs.promises.rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  assert.equal(fs.existsSync(dir), false, '临时目录必须确实删除');
+});
 
 const { ChatStore } = await import('../src/core/store.js');
 const { SendQueue, classifyTransportFailure } = await import('../src/onebot/sender.js');
@@ -24,6 +29,22 @@ cfg.allow.groups = ['1'];
 setRuntimeConfig(cfg);
 
 const fetchFailure = (code) => Object.assign(new TypeError('fetch failed'), { cause: { code } });
+
+function fixture(t, onebot) {
+  const store = new ChatStore(0, { dataDir: dir });
+  const sender = new SendQueue({ store, onebot });
+  t.after(async () => {
+    // SendQueue 没有 close；向每条串行链追加屏障，确保关闭库前已有任务均已结束。
+    await Promise.all([
+      ...Array.from(sender.chains.values(), (enqueue) => enqueue(() => {})),
+      ...sender.mentionDirectoryPending.values()
+    ]);
+    store.close();
+    assert.equal(store.db.isOpen, false, '清理目录前 SQLite 句柄必须已关闭');
+    assert.equal(sender.mentionDirectoryPending.size, 0, '成员查询必须已结束');
+  });
+  return { store, sender };
+}
 
 it('classifyTransportFailure：连不上=确定没送达，超时/重置/5xx=结果未知', () => {
   const refused = classifyTransportFailure(fetchFailure('ECONNREFUSED'));
@@ -53,37 +74,31 @@ const outboxState = (store, chatKey) => store.db
   .prepare("SELECT state FROM outbox WHERE chat_key=? ORDER BY rowid DESC LIMIT 1")
   .get(chatKey)?.state;
 
-it('确认未送达的裸 fetch 失败记成 failed（可重试），不占"待核对"', async () => {
-  const store = new ChatStore(0, { dataDir: dir });
-  const sender = new SendQueue({ store, onebot: { sendText: async () => { throw fetchFailure('ECONNREFUSED'); } } });
+it('确认未送达的裸 fetch 失败记成 failed（可重试），不占"待核对"', async (t) => {
+  const { store, sender } = fixture(t, { sendText: async () => { throw fetchFailure('ECONNREFUSED'); } });
   await assert.rejects(() => sender.sendTextBatch('group:1', ['hi']));
   assert.equal(store.getChatMeta('group:1').held, 0, '确定没送达的不该记成未知写入');
   assert.equal(outboxState(store, 'group:1'), 'failed', '要记成 failed，人工「重试失败批次」才捞得回来');
-  store.close();
 });
 
-it('重试等待中暂停/停止：保留第一次"确定未送达"的定性，不升级成 unknown', async () => {
-  const store = new ChatStore(0, { dataDir: dir });
+it('重试等待中暂停/停止：保留第一次"确定未送达"的定性，不升级成 unknown', async (t) => {
   let calls = 0;
-  const sender = new SendQueue({
-    store,
-    onebot: { sendText: async () => { calls += 1; throw fetchFailure('ECONNREFUSED'); } }
+  const { store, sender } = fixture(t, {
+    sendText: async () => { calls += 1; throw fetchFailure('ECONNREFUSED'); }
   });
   const controller = new AbortController();
-  setTimeout(() => controller.abort(), 100);
+  const timer = setTimeout(() => controller.abort(), 100);
+  t.after(() => clearTimeout(timer));
   await assert.rejects(() => sender.sendTextBatch('group:1', ['hi'], { signal: controller.signal }));
   assert.equal(calls, 1, '中止后不能再发第二次');
   assert.equal(store.getChatMeta('group:1').held, 0, '确定没送达不能变成待核对');
   assert.equal(outboxState(store, 'group:1'), 'failed');
-  store.close();
 });
 
-it('结果未知的失败仍记成 unknown（持有待人工核对）', async () => {
-  const store = new ChatStore(0, { dataDir: dir });
-  const sender = new SendQueue({ store, onebot: { sendText: async () => { throw fetchFailure('ECONNRESET'); } } });
+it('结果未知的失败仍记成 unknown（持有待人工核对）', async (t) => {
+  const { store, sender } = fixture(t, { sendText: async () => { throw fetchFailure('ECONNRESET'); } });
   await assert.rejects(() => sender.sendTextBatch('group:1', ['hi']));
   assert.equal(store.getChatMeta('group:1').held, 1, '可能已投递的要持有，等人工核对');
   assert.equal(outboxState(store, 'group:1'), 'unknown');
   assert.equal(store.listUnknownOperations('group:1').length, 1, '未知写入要出现在待核对清单里');
-  store.close();
 });

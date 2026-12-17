@@ -79,9 +79,19 @@ async function hackerNews(limit) {
   const list = Array.isArray(ids.data) ? ids.data.slice(0, limit) : [];
   if (!list.length) return { error: 'Hacker News 这会儿没有返回头条（可能是接口临时空了）' };
 
-  // 头条接口只给 id，还要逐条取详情。并行取，串行会让 5 条就等好几秒。
-  // 单条失败（超时 / 网络错误）不能让整个 Promise.all reject —— 否则一份榜单因为一条详情挂掉
-  const details = await Promise.all(list.map((id) => getJson(`${base}/item/${id}.json`).catch(() => ({ error: '单条详情请求失败' }))));
+  // 宿主默认只有 4 个能力并发位；分批取详情，保持原榜单排序且每条至多请求一次。
+  const details = [];
+  for (let offset = 0; offset < list.length; offset += 4) {
+    const batch = await Promise.all(list.slice(offset, offset + 4).map(async (id) => {
+      try { return await getJson(`${base}/item/${id}.json`); }
+      catch (error) {
+        // 宿主拒绝或取消不能伪装成上游缺条，也不能继续发下一批或自动重试。
+        if (error?.name === 'AbortError' || ['E_BUSY', 'E_RATE_LIMIT', 'E_CANCELLED', 'E_ABORTED', 'ABORT_ERR', 'RUN_CANCELLED'].includes(error?.code)) throw error;
+        return { error: '单条详情请求失败' };
+      }
+    }));
+    details.push(...batch);
+  }
   const items = [];
   for (const [index, detail] of details.entries()) {
     const item = detail?.data;
@@ -101,6 +111,7 @@ async function hackerNews(limit) {
     source: 'hn',
     items,
     note: '数据来自 Hacker News 官方 firebase 接口（不需要 Key）。'
+      + (items.length < list.length ? `有 ${list.length - items.length} 条详情获取失败，已跳过。` : '')
   };
 }
 
@@ -121,8 +132,9 @@ const tools = {
 };
 
 let buffer = '';
+process.stdin.setEncoding('utf8');
 process.stdin.on('data', (chunk) => {
-  buffer += chunk.toString('utf8');
+  buffer += chunk;
   let index = buffer.indexOf('\n');
   while (index !== -1) {
     const line = buffer.slice(0, index).trim();

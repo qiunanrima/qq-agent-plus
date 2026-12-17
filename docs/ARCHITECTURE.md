@@ -19,7 +19,7 @@ QQ client
 ```
 
 The same process serves the authenticated management console and SSE updates.
-Background managers handle memory consolidation, optional proactive runs, daily
+Background managers handle optional proactive runs, daily
 Qzone moments, Qzone interactions and optional identity indexing.
 
 Plugins are the one exception to the single-process model: every enabled plugin
@@ -51,10 +51,10 @@ stays on HTTP/1.1 so a request that already reached the peer is never replayed.
 | Outbound network | `src/llm/safe-fetch.js` | HTTP/2-first HTTPS GET/media with HTTP/1.1 fallback, DNS pinning, SSRF checks, per-hop redirects, credential stripping and body/timeout caps |
 | Model access | `src/llm/llm.js`, `src/core/providers.js`, `src/core/provider-presets.js` | Chat Completions, retries, provider credentials, usage and per-channel thinking presets |
 | Sticker system | `src/onebot/sticker-manager.js`, `src/onebot/stickers.js` | QQ favourites sync, notes, tiered lookup, auto-collect and local asset storage |
-| Memory | `src/memory/`, `src/identity/` | Member impressions, handoff state, cross-chat identity index and SQLite FTS5/bigram retrieval with capacity and retention limits |
+| Identity | `src/identity/` | Contact identities, group aliases and friend approval |
 | Skills | `src/skills/` | Read-only Markdown workflows, manifest validation, per-chat enablement and tool-allowlist narrowing (`skill_list` / `skill_use`) |
 | Plugins | `src/plugins/` | Manifest validation (v1/v2), one child process per plugin (NDJSON protocol), host-side capabilities, AES-256-GCM secrets, settings schema, object-bound write approvals, quotas and write audit, index fetching, sha256-anchored install/replace/rollback, revocation |
-| MCP resources | `src/mcp/resource-server.js` | Read-only stdio MCP server exposing people memory, memes and pending reminders (sanitised, no config/credentials) |
+| MCP resources | `src/mcp/resource-server.js` | Read-only stdio MCP server exposing memes and pending reminders (sanitised, no config/credentials) |
 | Pilots (observability) | `src/pilots/` | Incident panel, relationship shadow evaluation, slang assets, multimodal-context pilot |
 | Scheduled social work | `src/features/daily-moments.js`, `src/core/reminders.js`, `src/features/qzone-interactions.js` | Qzone source/draft decisions, recurring reminders (daily/weekly/cron, IANA zones) and their external effects |
 | Runtime guards | `src/core/token-saver.js`, `src/core/time-gate.js`, `src/core/redact.js` | Token ceilings, active-hour gating, log redaction |
@@ -114,7 +114,6 @@ The deployment data directory contains:
 - `config.json`: runtime configuration and credentials, mode `0600`.
 - `messages.sqlite`: messages, leases, outbox, threads and checkpoints.
 - `sessions/`: per-run audit records.
-- `memory/`: member impressions and handoff state.
 - Optional feature-specific SQLite databases, such as the identity index.
 - Qzone task state and managed sticker metadata.
 

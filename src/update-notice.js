@@ -30,6 +30,8 @@ const COMPARE_BODY_LIMIT = 4 * 1024 * 1024;
 const REVISION_LENGTH = 64;
 const BODY_LIMIT = 8000;
 const API_BASE_DEFAULT = 'https://api.github.com';
+// 每个数据目录记住当前仓库的这一轮身份；A → B → A 也不能复用旧 A 的在途写入权。
+const noticeRepositories = new Map();
 
 function cleanText(value, max = 500) {
   return String(value ?? '').replace(/\0/g, '').trim().slice(0, max);
@@ -143,6 +145,13 @@ export function parseGithubRepo(repository) {
   return { owner: match[1], repo: match[2].replace(/\.git$/i, '') };
 }
 
+function repositoryIdentity(repository) {
+  const slug = parseGithubRepo(repository);
+  return slug
+    ? `github:${slug.owner.toLowerCase()}/${slug.repo.toLowerCase()}`
+    : `other:${String(repository || '').trim()}`;
+}
+
 function apiUrl(slug, suffix) {
   return `${githubApiBase()}/repos/${slug.owner}/${slug.repo}${suffix}`;
 }
@@ -227,7 +236,7 @@ export async function fetchComparison(repository, base, head, options = {}) {
 }
 
 /**
- * 检查是否有新的已发布版本。成功结果缓存 30 分钟；部署基线变化（例如刚更新完）立即失效；
+ * 检查是否有新的已发布版本。成功结果缓存 30 分钟；仓库或部署基线变化立即失效；
  * 连不上 GitHub 或无法判定方向时不写缓存，下次打开控制台会重试。
  *
  * 判定顺序：版本号（主）→ compare（仅在版本号解析不了时兜底）。
@@ -241,6 +250,13 @@ export async function checkForUpdate(
   const settings = config.autoUpdate || {};
   const repository = String(settings.repository || '').trim();
   const branch = String(settings.branch || 'main').trim() || 'main';
+  const repositoryKey = repositoryIdentity(repository);
+  const directoryKey = path.resolve(dataDir);
+  let repositoryScope = noticeRepositories.get(directoryKey);
+  if (!repositoryScope || repositoryScope.key !== repositoryKey) {
+    repositoryScope = { key: repositoryKey };
+    noticeRepositories.set(directoryKey, repositoryScope);
+  }
   const state = readAutoUpdateState(dataDir);
   const previous = state.updateNotice && typeof state.updateNotice === 'object' ? state.updateNotice : null;
   const deployedNow = deployedRevisionAt(dataDir, state);
@@ -256,8 +272,9 @@ export async function checkForUpdate(
   // 或只写了 "-dirty" 被剥掉）时若命中旧结论，会把"已是最新"的树回退成 Release tag。
   // 旧版本写的 notice 没有 localVersion 字段，这里也会自然失效、重算一次。
   const localUnchanged = previous && String(previous.localVersion || '') === local;
-  if (!force && fresh && baselineUnchanged && localUnchanged) {
-    return { ...previous, localVersion: local, cached: true };
+  const repositoryUnchanged = previous && repositoryIdentity(previous.repository) === repositoryKey;
+  if (!force && fresh && baselineUnchanged && localUnchanged && repositoryUnchanged) {
+    return { ...previous, repository, branch, localVersion: local, cached: true };
   }
 
   const base = {
@@ -276,7 +293,10 @@ export async function checkForUpdate(
     error: ''
   };
   const store = (notice) => {
-    writeAutoUpdateState(dataDir, { updateNotice: notice });
+    // 切仓库后，旧请求仍返回给原调用方，但不能污染新仓库的 Release 或错误状态。
+    if (noticeRepositories.get(directoryKey) === repositoryScope) {
+      writeAutoUpdateState(dataDir, { updateNotice: notice });
+    }
     return notice;
   };
 

@@ -100,8 +100,8 @@ test('resume failures request a fresh snapshot without exposing or evicting anot
   const url = await startWorker(t, {});
   const pageUrl = 'https://example.invalid/private-path';
   const owner = 'local-fixture-owner';
-  const resume = (who, target = pageUrl) => post(url, '/browse', JSON.stringify({
-    url: target, owner: who, steps: [], resume: true
+  const resume = (who, target = pageUrl, steps = []) => post(url, '/browse', JSON.stringify({
+    url: target, owner: who, steps, resume: true
   }));
   const recovery = {
     statusCode: 409,
@@ -112,12 +112,17 @@ test('resume failures request a fresh snapshot without exposing or evicting anot
   let disposals = 0;
   retainSession({
     owner, browser: { isConnected: () => true },
-    page: { url: () => pageUrl, isClosed: () => closed },
+    page: { url: () => pageUrl, isClosed: () => closed,
+      locator: () => ({ ariaSnapshot: async () => 'redirected snapshot' }) },
     dispose: async () => { disposals++; }
   });
   t.after(closeSession);
   assert.deepEqual(await resume('another-owner'), recovery);
-  assert.deepEqual(await resume(owner, 'https://example.invalid/other-path'), recovery);
+  const otherUrl = 'https://example.invalid/other-path';
+  const snapshot = await resume(owner, otherUrl);
+  assert.equal(snapshot.statusCode, 200, 'a read-only snapshot can discover the current URL after a redirect');
+  assert.equal(JSON.parse(snapshot.body).url, pageUrl);
+  assert.deepEqual(await resume(owner, otherUrl, [{ role: 'button', name: 'unused', action: 'click' }]), recovery);
   assert.equal(disposals, 0);
   assert.equal(hasSession(), true);
   closed = true;

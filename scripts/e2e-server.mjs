@@ -134,8 +134,6 @@ function buildConfig() {
   cfg.reminders = { ...cfg.reminders, enabled: false };
   cfg.mcp = { enabled: false, servers: [] };
   cfg.skills = { enabled: true, enabledIds: ['chat-summary'], perChat: {} };
-  // 长期记忆页默认藏在实验功能后面；e2e 显式转正，顺带覆盖这个新页签。
-  cfg.livingMemory = { ...cfg.livingMemory, enabled: true, graduated: true, mode: 'shadow' };
   cfg.plugins = {
     ...cfg.plugins,
     enabled: true,
@@ -168,11 +166,17 @@ requestPendingApproval(dataDir, {
 
 const { createApp } = await import('../src/console/app.js');
 const app = createApp({ log: (...args) => { if (process.env.E2E_VERBOSE) console.log(...args); } });
+// 浏览器验证只使用合成数据，不连接开发机上可能正在运行的 QQ 协议服务。
+app.onebot.connect = async () => {};
+app.onebot.reconnect = async () => {};
+app.onebot.call = async action => {
+  if (['get_friend_list', 'get_group_list'].includes(action)) return [];
+  throw new Error('Synthetic console fixture blocks QQ actions');
+};
 const { installManualFriendReviewRoute } = await import('../src/console/manual-friend-review-route.js');
 installManualFriendReviewRoute(app);
 const port = await app.start();
-app.memory.append(`group:${E2E_GROUP}`, 'memberImpression', '昨天中午去新开的面馆排队半小时，汤有点咸', { userId: '2001', target: '演示群友' });
-// 聊天页、长期记忆页都按真实会话列表渲染；没有消息时这两页只剩空态，浏览器冒烟也就测不到管理区。
+// 留一条真实消息供聊天页浏览器烟测。
 app.store.appendIncoming(`group:${E2E_GROUP}`, {
   mid: 'e2e-message-1',
   senderId: '2001',
@@ -185,27 +189,6 @@ app.store.recordChatDecision(e2eScope, { at: Date.now() - 2000, outcome: 'skippe
 app.store.recordChatDecision(e2eScope, { at: Date.now() - 1000, outcome: 'replied', reason: '被艾特', messageCount: 1, sentCount: 1 });
 const e2eSession = app.sessions.create({ chatKey: e2eScope, trigger: [], triggerSummary: '测试会话决策' });
 app.sessions.finish(e2eSession.id, 'done');
-await app.livingMemory.create({
-  scopeKey: e2eScope,
-  type: 'project',
-  summary: 'NAS 迁移计划',
-  content: '准备把家庭照片从旧群晖迁到新 NAS，周末先做一次增量备份，确认校验通过后再删旧盘。',
-  importance: 6.5,
-  confidence: 0.9,
-  tags: ['NAS', '项目', '备份'],
-  entities: ['NAS', '群晖'],
-  relations: [{ source: 'NAS 迁移计划', predicate: '涉及', target: '群晖' }]
-});
-await app.livingMemory.create({
-  scopeKey: e2eScope,
-  type: 'commitment',
-  summary: '周五晚上八点群内开黑',
-  content: '群里约好周五 20:00 一起开黑，提前十分钟在群里集合；临时有事要在群里说一声。',
-  importance: 5,
-  confidence: 0.85,
-  tags: ['约定', '游戏'],
-  entities: ['周五']
-});
 console.log(`E2E_READY http://127.0.0.1:${port} data=${dataDir}`);
 
 let stopping = false;

@@ -102,22 +102,67 @@ if (['start', 'stop', 'restart', 'status'].includes(command)) {
   }
   console.log(await api(`/api/chats/${key.replace(':', '_')}/${command}`, { confirm: true }));
 } else if (command === 'backup') {
-  const target = process.argv[3];
-  if (!target || fs.existsSync(target)) throw new Error('Provide a new backup directory');
-  fs.mkdirSync(target, { recursive: true, mode: 0o700 });
+  if (!process.argv[3]) throw new Error('Provide a new backup directory');
+  const source = fs.realpathSync(deploy.data);
+  // existsSync 会把悬空链接当成“不存在”。先找最近的现存祖先（包括链接），再解析
+  // 真实路径，才能识别经目录链接进入 data 的目标；检查期间不能创建任何目录。
+  let ancestor = path.resolve(process.argv[3]);
+  const missing = [];
+  while (true) {
+    try {
+      fs.lstatSync(ancestor);
+      break;
+    } catch (error) {
+      if (error?.code !== 'ENOENT') throw error;
+      missing.unshift(path.basename(ancestor));
+      ancestor = path.dirname(ancestor);
+    }
+  }
+  if (!missing.length) throw new Error('Provide a new backup directory (target already exists)');
+  const realAncestor = fs.realpathSync(ancestor);
+  if (!fs.statSync(realAncestor).isDirectory()) throw new Error('Backup parent must be a directory');
+  const target = path.join(realAncestor, ...missing);
+  const relative = path.relative(source, target);
+  if (!relative || (!path.isAbsolute(relative) && relative !== '..' && !relative.startsWith(`..${path.sep}`))) {
+    throw new Error('Backup directory must be outside the data directory');
+  }
   // 复制数据目录下的全部条目，只跳过可重建的临时物。写死清单会随功能增加而漏掉东西
   // （身份/关系/事故台账、daily-moments、群动态与主动发言状态都曾经在清单之外）。
-  const skip = new Set(['deploy-backups', 'update-work', 'update-repository.git', '.server.lock']);
+  // 运维目录/锁只属于 data 根目录；插件自己的同名持久数据仍要保留。
+  const skip = new Set(['deploy-backups', 'update-work', 'update-repository.git',
+    '.server.lock', '.auto-update.lock', '.auto-update.lock.takeover',
+    '.deploy.lock', '.deploy.lock.takeover', '.deploy-in-progress']);
+  const skipEntry = (srcDir, entry) => (srcDir === source && skip.has(entry.name))
+    || (entry.isFile() && (/\.tmp$/.test(entry.name) || /\.tmp-\d+(?:-\d+)?$/.test(entry.name)))
+    || /\.sqlite-(wal|shm)$/.test(entry.name);
+  const checkedEntries = (srcDir) => fs.readdirSync(srcDir, { withFileTypes: true })
+    .filter((entry) => !skipEntry(srcDir, entry))
+    .map((entry) => {
+      const src = path.join(srcDir, entry.name);
+      const stat = fs.lstatSync(src);
+      // 不跟随文件/目录链接：否则可能复制 data 以外的文件，或漏掉链接目录内的数据。
+      if (stat.isSymbolicLink() || (!stat.isFile() && !stat.isDirectory())) {
+        throw new Error(`Backup source contains an unsupported link or special file: ${src}`);
+      }
+      return { name: entry.name, stat };
+    });
+  const validateTree = (srcDir) => {
+    for (const { name, stat } of checkedEntries(srcDir)) {
+      if (stat.isDirectory()) validateTree(path.join(srcDir, name));
+    }
+  };
+  validateTree(source);
+  fs.mkdirSync(path.dirname(target), { recursive: true, mode: 0o700 });
+  // 目标本身必须独占创建，不能把“检查后被创建”的用户目录合并/覆盖。
+  fs.mkdirSync(target, { mode: 0o700 });
   const copyTree = async (srcDir, dstDir) => {
-    fs.mkdirSync(dstDir, { recursive: true, mode: 0o700 });
-    for (const entry of fs.readdirSync(srcDir, { withFileTypes: true })) {
-      const { name } = entry;
-      if (skip.has(name) || name.startsWith('.') || name.endsWith('.lock')) continue;
+    for (const { name, stat } of checkedEntries(srcDir)) {
       const src = path.join(srcDir, name);
       const dst = path.join(dstDir, name);
       // 所有 SQLite 库都走在线 backup API：identity/relationship/incident 以及嵌套的
       // living-memory/memory 库也可能开 WAL，直接 cpSync 会把 .sqlite/-wal/-shm 拆在不同时点。
-      if (name.endsWith('.sqlite') && entry.isFile() && isSqliteFile(src)) {
+      if (name.endsWith('.sqlite') && stat.isFile() && isSqliteFile(src)) {
+        fs.closeSync(fs.openSync(dst, 'wx', 0o600));
         const db = openDatabase(src, { readOnly: true });
         try {
           await backup(db, dst);
@@ -125,13 +170,14 @@ if (['start', 'stop', 'restart', 'status'].includes(command)) {
         } finally { db.close(); }
         continue;
       }
-      // 对应库的 WAL/SHM 由 backup API 合并进快照，不再单独复制。
-      if (/\.sqlite-(wal|shm)$/.test(name)) continue;
-      if (entry.isDirectory()) await copyTree(src, dst);
-      else fs.copyFileSync(src, dst);
+      // 对应库的 WAL/SHM 已排除，由 backup API 合并进快照。
+      if (stat.isDirectory()) {
+        fs.mkdirSync(dst, { mode: 0o700 });
+        await copyTree(src, dst);
+      } else fs.copyFileSync(src, dst, fs.constants.COPYFILE_EXCL);
     }
   };
-  await copyTree(deploy.data, target);
+  await copyTree(source, target);
   console.log(`Backup saved to ${target}`);
 } else {
   throw new Error('Commands: status start stop restart logs health token observe activate update-status update-now update-resume update-pause retry-failed resolve-held backup');

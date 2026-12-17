@@ -107,8 +107,8 @@ test('JS 里引用的 CSS 变量必须存在（无 fallback 的坏名 = 静默�
   // 不跟主题）。这条锚点把"无 fallback 的引用必须在 style.css / index.html / JS 的 setProperty
   // 写入里出现过"钉住（主题波纹的 --vt-* 就是运行时写入的，所以 JS 写入要算定义源）。
   const jsFiles = [
-    'ui/app.js', 'ui/global-memory.js', 'ui/multimodal-context-pilot.js',
-    'ui/relationship-pilot.js', 'ui/session-memory-view.js',
+    'ui/app.js',
+
     ...fs.readdirSync(new URL('../ui/pages', import.meta.url)).map((f) => `ui/pages/${f}`),
     ...fs.readdirSync(new URL('../ui/core', import.meta.url)).map((f) => `ui/core/${f}`)
   ].filter((f) => f.endsWith('.js'));

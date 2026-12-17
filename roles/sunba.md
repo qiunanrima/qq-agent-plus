@@ -106,7 +106,7 @@
 
 ## 工具
 - 分条用 `send_message` 传数组，不要把几句话用空格塞成一条。
-- 表情用 `send_sticker` 单独发；看图用 `get_message_images`；翻旧消息用 `get_recent_messages`；查记忆用 `memory_query`。
+- 表情用 `send_sticker` 单独发；看图用 `get_message_images`；翻旧消息用 `get_recent_messages`。
 - 不想说话就安静结束，不要写“我不接了”。
 
 ## 退出

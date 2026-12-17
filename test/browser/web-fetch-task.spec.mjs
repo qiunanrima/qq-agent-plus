@@ -52,14 +52,15 @@ test('same task continues from a newly revealed control', async ({ page, browser
   retainSession({ owner: 'chat-a/task-a', page, browser, dispose: () => page.close() });
   try {
     await expect(resumeSession('chat-b/task-b', [], signal)).rejects.toThrow('unavailable');
-    await expect(resumeSession('chat-a/task-a', [], signal, undefined, 'https://wrong.example/')).rejects.toThrow(/URL does not match/);
+    await expect(resumeSession('chat-a/task-a', [{ role: 'textbox', name: 'Keyword', action: 'fill', value: 'wrong' }], signal, undefined, 'https://wrong.example/')).rejects.toThrow(/URL does not match/);
     expect(hasSession()).toBe(true);
     const second = await resumeSession('chat-a/task-a', [{ role: 'textbox', name: 'Keyword', action: 'fill', value: 'example' }], signal);
     expect(second.body).toContain('example');
     await expect(resumeSession('chat-a/task-a', [{ role: 'button', name: 'Missing', action: 'click' }], signal)).rejects.toThrow(/Timeout/);
     expect(hasSession()).toBe(true);
-    const afterFailedStep = await resumeSession('chat-a/task-a', [], signal);
+    const afterFailedStep = await resumeSession('chat-a/task-a', [], signal, undefined, 'https://previous.example/');
     expect(afterFailedStep.body).toContain('example');
+    expect(afterFailedStep.url).toBe(page.url());
   } finally {
     await closeSession();
   }

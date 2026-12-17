@@ -34,7 +34,9 @@ export async function resumeSession(owner, steps, signal, setStage = () => {}, e
     await closeSession();
     throw new BrowserSessionUnavailableError('Browser session unavailable');
   }
-  if (expectedUrl !== undefined && new URL(expectedUrl).href !== current.page.url()) {
+  // A read-only snapshot lets the owner discover a redirect or asynchronous
+  // navigation after a failed step. Actions still require the expected page.
+  if (steps.length > 0 && expectedUrl !== undefined && new URL(expectedUrl).href !== current.page.url()) {
     throw new BrowserSessionUnavailableError('Browser session URL does not match the supplied URL');
   }
   clearTimeout(sessionTimer);

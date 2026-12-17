@@ -12,15 +12,9 @@ import { sanitizeDeep } from '../tools/tools-core.js';
 
 const MAX_RESOURCE_BYTES = 256 * 1024;
 
-function iso(ms) {
-  const n = Number(ms) || 0;
-  return n ? new Date(n).toISOString() : undefined;
-}
-
 /** 资源清单（静态注册； uri → 读函数）。read 返回 { text, mimeType }。 */
-export function createResourceRegistry({ memory = null, getMemes = null, getReminders = null } = {}) {
+export function createResourceRegistry({ getMemes = null, getReminders = null } = {}) {
   // 注入点先落本地 const（ops scan --strict 只认 const/let 声明；同 capabilities.js 的约定）
-  const memoryOf = memory;
   const memesOf = getMemes;
   const remindersOf = getReminders;
   const resources = [];
@@ -30,25 +24,6 @@ export function createResourceRegistry({ memory = null, getMemes = null, getRemi
     resources.push({ uri, name, description, mimeType });
     readOf.set(uri, read);
   };
-
-  if (memoryOf && typeof memoryOf.members === 'function') {
-    register('qq-agent://memory/people', '全局人物记忆',
-      '机器人对所有群友的长期印象（全局共享、只读摘要；不含会话交接原文）', 'application/json',
-      () => {
-        const people = (memoryOf.members('') || []).slice(0, 200).map((p) => ({
-          userId: p.userId,
-          name: p.name || '',
-          note: p.note || '',
-          interactions: p.interactions || 0,
-          lastInteractionAt: iso(p.lastInteractionAt),
-          impressions: (p.impressions || []).slice(0, 20).map((x) => ({
-            content: x.content || '', origin: x.origin || '', at: iso(x.at)
-          })),
-          updatedAt: iso(p.updatedAt)
-        }));
-        return { people, count: people.length };
-      });
-  }
 
   if (memesOf && typeof memesOf === 'function') {
     register('qq-agent://memes', '群梗库',
@@ -134,7 +109,6 @@ export function startResourceServer({ registry, input = process.stdin, output = 
 const isMain = Boolean(process.argv[1])
   && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url;
 if (isMain) {
-  const { MemoryStore } = await import('../memory/memory-global.js');
   const { listMemes } = await import('../memes/store.js');
   const fsMod = await import('node:fs');
   const remindersFile = path.join(DATA_DIR, 'reminders.json');
@@ -146,10 +120,8 @@ if (isMain) {
         .map((x) => ({ id: x.id, chatKey: x.chatKey, at: x.at, text: x.text, repeat: x.repeat?.kind || null }));
     } catch { return []; }
   };
-  const MemoryStoreCtor = MemoryStore;
   const listMemesFn = listMemes;
   const registry = createResourceRegistry({
-    memory: new MemoryStoreCtor(),
     getMemes: () => listMemesFn(''),
     getReminders: readReminders
   });

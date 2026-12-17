@@ -32,7 +32,6 @@ base.allow.private = ['2'];
 base.api.model = 'test';
 base.api.baseUrl = 'https://model.invalid';
 base.sticker.enabled = false;
-base.memory.consolidateEnabled = false;
 setRuntimeConfig(base);
 
 /**

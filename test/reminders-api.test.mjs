@@ -41,7 +41,7 @@ async function boot(t) {
   const app = createApp({ log: () => {} });
   t.after(async () => {
     await app.stop();
-    fs.rmSync(root, { recursive: true, force: true });
+    fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   });
   await app.start();
   return { port };

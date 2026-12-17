@@ -2,9 +2,16 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
-import { Window } from 'happy-dom';
 import { toClassicScript } from './helpers/ui-module-source.mjs';
-test('fallback UI persists isolated toggle, order and graduation changes', async () => {
+let Window;
+try {
+  ({ Window } = await import('happy-dom'));
+} catch (error) {
+  if (error.code !== 'ERR_MODULE_NOT_FOUND' || !error.message.startsWith("Cannot find package 'happy-dom'")) throw error;
+}
+test('fallback UI persists isolated toggle, order and graduation changes', {
+  skip: Window ? false : 'happy-dom 未安装（--omit=dev 环境按约定跳过）'
+}, async () => {
   const window = new Window(), document = window.document;
   const state = { config: { modelFallback: { enabled: false, graduated: false, order: ['agy', 'codex', 'api'] } } };
   const writes = [], alerts = [];

@@ -1,8 +1,9 @@
 /* global document, innerWidth */
 import fs from 'node:fs';
-import path from 'node:path';
 import { test, expect } from '@playwright/test';
 import { login, switchTo, collectPageErrors } from './helpers.mjs';
+import { makeCodexWorkspace } from '../helpers/codex-workspace.mjs';
+import { removeTestDir } from '../helpers/remove-test-dir.mjs';
 
 test('Codex ACP settings have independent lifecycle, persistence and responsive layout', async ({ page }) => {
   const errors = collectPageErrors(page);
@@ -11,18 +12,18 @@ test('Codex ACP settings have independent lifecycle, persistence and responsive 
   expect((await page.request.get('/api/codex-cli/quota')).status()).toBe(401);
   expect((await page.request.post('/api/codex-cli/quota')).status()).toBe(401);
   await login(page);
-  const workspace = fs.mkdtempSync(path.resolve('.codex/codex-browser-'));
-  fs.mkdirSync(path.join(workspace, 'codex-home'));
+  const workspace = makeCodexWorkspace('codex-browser-');
   const patch = async data => expect((await page.request.post('/api/config', { data })).ok()).toBe(true);
   try {
-    await patch({ antigravityCli: { enabled: false }, codexCli: { enabled: false, graduated: false, workspace } });
+    await patch({ antigravityCli: { enabled: false }, codexCli: { enabled: false, graduated: false, workspace, model: '' } });
     let quotaQueries = 0;
     await page.route('**/api/codex-cli/quota', route => {
       if (route.request().method() === 'GET') return route.fulfill({ json: { available: false } });
       quotaQueries++;
       return route.fulfill({ json: { available: true, windows: [{ name: '5h limit', remainingPercent: 73, reset: '(resets 18:30)' }], credits: 0, plan: 'pro', checkedAt: '2026-11-13T08:00:00Z' } });
     });
-    await page.goto('/'); await switchTo(page, 'overview');
+    // 首屏已加载总览；再次点总览会并发重建卡片，干扰紧随其后的额度查询。
+    await page.goto('/');
     await expect(page.locator('#antigravity-quota-card')).toBeVisible();
     await expect(page.locator('#codex-quota-card')).toBeVisible();
     expect(quotaQueries).toBe(0);
@@ -90,9 +91,6 @@ test('Codex ACP settings have independent lifecycle, persistence and responsive 
     expect(errors).toEqual([]);
   } finally {
     await patch({ codexCli: { enabled: false, graduated: false } });
-    const target = path.resolve(workspace);
-    if (path.dirname(target) !== path.resolve('.codex') || !path.basename(target).startsWith('codex-browser-')) throw new Error('Invalid cleanup');
-    fs.rmSync(target, { recursive: true, force: true });
+    await removeTestDir(workspace);
   }
 });
-

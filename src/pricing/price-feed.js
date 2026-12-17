@@ -66,8 +66,17 @@ const status = {
 };
 
 let timer = null;
-/** 正在跑的刷新：{ key, promise }。同一组地址的重复调用复用同一次请求。 */
+/** 配置代次独立于地址：关闭再启用相同地址也不能接受关闭前的回包。 */
+let generation = 0;
+let activeKey = null;
+/** 正在跑的刷新：{ key, generation, promise }。同代同地址复用请求。 */
 let inFlight = null;
+
+function selectTargets(configured) {
+  const key = priceFeedTargets(configured).join(',');
+  if (key !== activeKey) { activeKey = key; generation++; }
+  return key;
+}
 
 /**
  * 取一个价格数字：只接受"真的写了非负数字"（数字或数字串）。
@@ -223,14 +232,22 @@ function writeDiskCache(tag, url, prices, aliases = null) {
  * @returns {Promise<object>} 最新状态
  */
 export function refreshPriceFeed(configured, options = {}) {
-  const key = priceFeedTargets(configured).join(',');
-  if (inFlight && inFlight.key === key) return inFlight.promise;
+  const key = selectTargets(configured);
+  const requestGeneration = generation;
+  if (!key) {
+    initPriceFeed(configured);
+    return Promise.resolve(priceFeedStatus());
+  }
+  if (inFlight && inFlight.key === key && inFlight.generation === requestGeneration) return inFlight.promise;
+  status.url = String(configured ?? '').trim();
+  status.tag = key;
+  status.enabled = true;
   // 没有人在飞时**同步启动**（跟以前一样，"调用即发请求"，不额外拖一个微任务）；
   // 地址换了才排队等前一次结束 —— 不然新地址的结果会被旧地址盖回去。
   const promise = inFlight
-    ? inFlight.promise.catch(() => {}).then(() => refreshOnce(configured, options))
-    : refreshOnce(configured, options);
-  inFlight = { key, promise };
+    ? inFlight.promise.catch(() => {}).then(() => refreshOnce(configured, options, requestGeneration))
+    : refreshOnce(configured, options, requestGeneration);
+  inFlight = { key, generation: requestGeneration, promise };
   // 结束（无论成败）都要把坑位让出来；这里同时充当 rejection 处理器，避免未捕获的 rejection
   promise.then(
     () => { if (inFlight?.promise === promise) inFlight = null; },
@@ -239,7 +256,9 @@ export function refreshPriceFeed(configured, options = {}) {
   return promise;
 }
 
-async function refreshOnce(configured, options = {}) {
+async function refreshOnce(configured, options, requestGeneration) {
+  const isCurrent = () => requestGeneration === generation;
+  if (!isCurrent()) return priceFeedStatus();
   // 生产路径走 safe-fetch（SSRF 防线）；fetchImpl 只给测试注入本地假实现。
   const fetchImpl = options.fetchImpl || null;
   const timeoutMs = Number(options.timeoutMs) || FETCH_TIMEOUT_MS;
@@ -263,6 +282,7 @@ async function refreshOnce(configured, options = {}) {
         data = await fetchJsonSafe(url, { timeoutMs, allowPrivate });
       } else {
         const res = await fetchImpl(url, { signal: AbortSignal.timeout(timeoutMs) });
+        if (!isCurrent()) return priceFeedStatus();
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         // 有界读（2MB）：超限与非法 JSON 分开报（2026-10-09 审查）
         try {
@@ -271,6 +291,7 @@ async function refreshOnce(configured, options = {}) {
           throw new Error(error?.code === 'BODY_TOO_LARGE' ? '价格文件过大（超过 2MB）' : '返回的不是合法 JSON');
         }
       }
+      if (!isCurrent()) return priceFeedStatus();
       const norm = normalizePriceFeed(data);
       if (!norm) throw new Error('JSON 里没有可用的价格条目');
       applyPrices(norm.prices, 'remote', norm.aliases);
@@ -281,6 +302,7 @@ async function refreshOnce(configured, options = {}) {
       writeDiskCache(targets.join(','), url, norm.prices, norm.aliases);
       return priceFeedStatus();
     } catch (error) {
+      if (!isCurrent()) return priceFeedStatus();
       failures.push(`${url}：${String(error?.cause?.message ?? error?.message ?? error)}`);
     }
   }
@@ -301,6 +323,7 @@ async function refreshOnce(configured, options = {}) {
  */
 export function initPriceFeed(configured) {
   const targets = priceFeedTargets(configured);
+  selectTargets(configured);
   const key = targets.join(',') || 'disabled';
   status.url = String(configured ?? '').trim();
   if (!targets.length) {
@@ -315,6 +338,9 @@ export function initPriceFeed(configured) {
     status.error = '';
     status.fetchedAt = 0;
     status.tag = '';
+    status.count = 0;
+    status.aliasCount = 0;
+    status.dropped = 0;
     setRemotePrices({});
     return;
   }

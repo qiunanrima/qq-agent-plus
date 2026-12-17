@@ -6,7 +6,7 @@
 // 同一个人在不同地方名字不一样，模型也就"有时喊群名片、有时喊备注"（2026-10-10 用户反馈）。
 //
 // 写入口两处：控制台「人物记忆页 → 备注」（/api/config 的 __replace__）与模型工具
-// set_member_note（经 memory-global.setMemberNote）。
+// 备注来自现有管理配置。
 import { getConfig } from './config.js';
 import { sanitizeUserText } from './util.js';
 

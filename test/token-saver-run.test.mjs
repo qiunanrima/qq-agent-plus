@@ -27,7 +27,6 @@ function makeRunner({ mode, atCount = 300, allCount = 300, maxRounds = 12, maxRu
   cfg.store = { ...cfg.store, atCount, allCount, randomPercent: 100 };
   cfg.tokenSaver = { mode };
   cfg.sticker.enabled = false;
-  cfg.memory.consolidateEnabled = false;
   setRuntimeConfig(cfg);
   const store = new ChatStore(0, { dataDir: dir });
   const sessions = new SessionRegistry();

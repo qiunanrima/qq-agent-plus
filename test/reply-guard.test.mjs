@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
+import { makeCodexWorkspace } from './helpers/codex-workspace.mjs';
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'qq-reply-guard-'));
 process.env.QQ_AGENT_DATA_DIR = root;
@@ -22,21 +23,20 @@ const replyText = '现在没开空间动态，暂时发不了。';
 
 test('Codex MCP 已确认 finish 后的内部文字不触发纠正或兜底发送', async t => {
   const f = fixture(t, { group: true });
-  const workspace = fs.mkdtempSync(path.resolve('.codex/codex-guard-'));
-  fs.mkdirSync(path.join(workspace, 'codex-home'));
+  const workspace = makeCodexWorkspace('codex-guard-');
   const adapterScript = path.join(workspace, 'adapter.mjs');
   const adapter = new URL('./fixtures/codex-acp.mjs', import.meta.url).href;
   fs.writeFileSync(adapterScript, `process.argv[2] = 'finish-draft'; await import(${JSON.stringify(adapter)});`);
   const cfg = structuredClone(getConfig());
   cfg.codexCli = { ...cfg.codexCli, enabled: true, executable: process.execPath, adapterScript, workspace, timeoutMs: 5000 };
   setRuntimeConfig(cfg);
-  t.after(() => fs.rmSync(workspace, { recursive: true, force: true }));
+  t.after(() => fs.promises.rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
   f.append('codex-close', '@bot 也可以让 AI 看一下服务器', { mentionsSelf: true });
   await f.wake();
   const session = f.lastSession();
   assert.equal(session.cliMcpCompleted, true);
   assert.ok(session.messages.some(m => m.toolCall?.name === 'finish' && !m.toolCall.isError));
-  assert.ok(session.messages.some(m => m.content === '我先看一下当前对话状态'));
+  // finish 后宿主可立即关闭 ACP；之后的内部草稿无论是否收到，都不能触发外发或纠正。
   assert.deepEqual(f.sent, []);
   assert.equal(f.bodies.length, 0, '不得额外调用辅助模型');
   assert.equal(session.replyCorrection, 'skipped');
@@ -54,7 +54,6 @@ function fixture(t, { group = false, maxRounds = 3, guard = true, stickers = fal
   cfg.sticker.enabled = stickers;
   // 动作策略（表情冷却）只在 humanize 开启时生效
   cfg.humanize.enabled = stickers;
-  cfg.memory.consolidateEnabled = false;
   cfg.conversation.replyGuardEnabled = guard;
   cfg.wakeDelayMs = 30;
   cfg.wakeDelayMinMs = 30;

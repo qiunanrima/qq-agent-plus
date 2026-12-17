@@ -40,7 +40,7 @@ test('配置冲突 API：默认 409 不写盘，force 才写，reload 读回磁�
   const app = createApp({ log: () => {} });
   t.after(async () => {
     await app.stop();
-    fs.rmSync(root, { recursive: true, force: true });
+    await fs.promises.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   });
   await app.start();
   const request = async (route, { method = 'GET', body } = {}) => {

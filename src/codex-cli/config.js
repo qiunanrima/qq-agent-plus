@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { selectCompletionBackend } from '../llm/backend-selection.js';
 export const CODEX_DEFAULTS = Object.freeze({ enabled: false, graduated: false, executable: 'codex-acp', adapterScript: '', workspace: '', model: '', effort: 'low', timeoutMs: 60000, maxConcurrent: 1, maxToolCalls: 16 });
 export function normalizeCodexConfig(raw = {}) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('Codex config must be an object');
@@ -17,4 +18,4 @@ export function normalizeCodexConfig(raw = {}) {
   }
   return cfg;
 }
-export function usesCodex(config, args = {}) { return config?.codexCli?.enabled === true && args.purpose === 'chat' && !args.overrides; }
+export function usesCodex(config, args = {}) { return selectCompletionBackend(config, args) === 'codex'; }

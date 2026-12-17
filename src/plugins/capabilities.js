@@ -261,8 +261,41 @@ export function createCapabilities({
       const sender = senderOf();
       if (!sender?.sendTextBatch) throw fail('E_NO_SENDER', '宿主没有可用的发送队列（插件暂时发不了言）');
       takeSendSlot();
-      await sender.sendTextBatch(target, [body], {});
-      stats.sends += 1;
+      let result;
+      try {
+        result = await sender.sendTextBatch(target, [body], {});
+      } catch (error) {
+        // 抛错也可能是超时后的未知写入，不能提示插件全文重发。
+        result = { sent: [], failed: [{
+          index: null, text: body, error: String(error?.message ?? error),
+          ...(error?.code ? { code: error.code } : {}),
+          outcome: error?.outcome === 'failed' ? 'failed' : 'unknown'
+        }] };
+      }
+      // 兼容旧的 void sender；有批次回执时，只统计明确已送达的段。
+      const sent = result == null ? [{ text: body }]
+        : Array.isArray(result.sent) ? result.sent : [];
+      const failed = Array.isArray(result?.failed) ? result.failed.map((part) => ({
+        ...part, outcome: part?.outcome === 'failed' ? 'failed' : 'unknown'
+      })) : [];
+      if (result != null && (!Array.isArray(result.sent) || !Array.isArray(result.failed)
+        || (!sent.length && !failed.length))) {
+        failed.push({ index: null, error: '发送队列没有返回完整投递回执', outcome: 'unknown' });
+      }
+      stats.sends += sent.length;
+      if (failed.length) {
+        const unknown = failed.filter((part) => part.outcome === 'unknown').length;
+        const outcome = unknown ? 'unknown' : sent.length ? 'partial' : 'failed';
+        const note = '禁止全文重试，已送达的段不要重发。'
+          + (unknown ? '结果 unknown 的段可能已送达，须先人工核对，不得自动重试。' : '仅可单独处理明确失败的段。');
+        log(`[plugin:${pluginId}] 以机器人身份在 ${target} 发送文字：已送达 ${sent.length} 段，明确失败 ${failed.length - unknown} 段，unknown ${unknown} 段。${note}`);
+        return {
+          ok: false, chatKey: target,
+          chars: sent.reduce((total, part) => total + (typeof part?.text === 'string' ? part.text.length : 0), 0),
+          outcome, partialFailure: sent.length > 0, sent, failed, unknown,
+          retryable: false, note
+        };
+      }
       log(`[plugin:${pluginId}] 以机器人身份在 ${target} 说了一句：${body.slice(0, 60)}`);
       return { ok: true, chatKey: target, chars: body.length };
     },

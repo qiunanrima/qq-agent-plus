@@ -55,6 +55,18 @@ function num(value) {
   return Number.isFinite(n) && n > 0 ? n : 0;
 }
 
+// 倍率允许显式为 0；缺失或坏值返回 null，不能混成免费或默认倍率。
+function ratioNumber(value) {
+  if (typeof value !== 'number' && (typeof value !== 'string' || value.trim() === '')) return null;
+  const n = Number(value);
+  return Number.isFinite(n) && n >= 0 ? n : null;
+}
+
+function modelRatioOf(item) {
+  // 兼容 ratio 别名，但显式写坏的 model_ratio 不能被别名掩盖。
+  return ratioNumber(Object.hasOwn(item ?? {}, 'model_ratio') ? item.model_ratio : item?.ratio);
+}
+
 /**
  * 从 /api/status 或 /api/pricing 里找站点汇率（美元 → 人民币）。
  * 也接受直接给一个数字/数字串（调用方显式指定汇率，如 probeChannelPrices 的 usdRate）。
@@ -79,8 +91,8 @@ export function pickUsdRate(...payloads) {
 export function pickGroupRatio(groupRatio) {
   if (!groupRatio || typeof groupRatio !== 'object') return { group: '', ratio: 1 };
   const entries = Object.entries(groupRatio)
-    .map(([group, ratio]) => [group, num(ratio)])
-    .filter(([, ratio]) => ratio > 0);
+    .map(([group, ratio]) => [group, ratioNumber(ratio)])
+    .filter(([, ratio]) => ratio !== null);
   if (!entries.length) return { group: '', ratio: 1 };
   const preferred = entries.find(([group]) => group.toLowerCase() === 'default') || entries[0];
   return { group: preferred[0], ratio: preferred[1] };
@@ -98,11 +110,11 @@ export function oneApiPricesToTable(payload, usdRate) {
   let skipped = 0;
   for (const item of data) {
     const model = String(item?.model_name ?? item?.model ?? '').trim();
-    const modelRatio = num(item?.model_ratio ?? item?.ratio);
+    const modelRatio = modelRatioOf(item);
+    const completionRatio = Object.hasOwn(item ?? {}, 'completion_ratio') ? ratioNumber(item.completion_ratio) : 1;
     // quota_type !== 0 是"按次计费"（不是按 token），我们算不了，跳过并计数
     const byTokens = item?.quota_type == null || Number(item.quota_type) === 0;
-    if (!model || !modelRatio || !byTokens) { skipped += 1; continue; }
-    const completionRatio = num(item?.completion_ratio) || 1;
+    if (!model || modelRatio === null || completionRatio === null || !byTokens) { skipped += 1; continue; }
     const inPrice = modelRatio * 2 * groupRatio * rate;
     const outPrice = inPrice * completionRatio;
     prices[model] = {
@@ -186,7 +198,7 @@ export async function probeChannelPrices(options = {}) {
 
     // ② one-api / new-api 的倍率表
     const list = Array.isArray(payload?.data) ? payload.data : (Array.isArray(payload) ? payload : []);
-    const hasRatios = list.some((item) => num(item?.model_ratio ?? item?.ratio));
+    const hasRatios = list.some((item) => modelRatioOf(item) !== null);
     if (hasRatios) {
       // 汇率可能在同一个载荷里，也可能在 /api/status 里
       let rate = pickUsdRate(payload, options.usdRate);

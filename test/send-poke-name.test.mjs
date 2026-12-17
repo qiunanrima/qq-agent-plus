@@ -15,7 +15,14 @@ process.on('exit', () => rmDirBestEffort(dir));
 const { ChatStore } = await import('../src/core/store.js');
 const { buildToolDefs } = await import('../src/tools/tools-core.js');
 const { resolvePokeTarget } = await import('../src/tools/poke-target.js');
-const { setMemberNote } = await import('../src/memory/memory-global.js');
+const { getConfig, updateConfig } = await import('../src/core/config.js');
+
+function setMemberNote(userId, value) {
+  const notes = { ...getConfig().memberNotes };
+  if (value) notes[userId] = value;
+  else delete notes[userId];
+  updateConfig({ memberNotes: { __replace__: notes } });
+}
 
 const poke = buildToolDefs().find((d) => d.name === 'send_poke');
 let nextMid = 0;

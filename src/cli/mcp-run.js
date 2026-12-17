@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { toMcpContent } from './mcp-content.js';
 import { scheduleLongTimeout } from '../core/long-timeout.js';
 import { normalizeToolArgumentAliases } from '../tools/argument-aliases.js';
+import { blocksToolFinish } from '../tools/tool-outcome.js';
 
 const LIMIT = 8 * 1024 * 1024;
 
@@ -59,10 +60,11 @@ export function contextWithToolSignal(ctx, signal) {
 /** Adapt the host's existing audited executor; never replay MCP calls as text. */
 export function createMcpHostRun({ chatKey, runId, signal, allowed, execute, transcript }) {
   const { messages, auditMessages, toolResults, imageUserMessages } = transcript;
-  let finished = false;
+  let finished = false, unhandledFailure = false;
   return {
     chatKey, runId, allowed,
     isFinished: () => finished,
+    hasUnhandledFailure: () => unhandledFailure,
     execute: async (name, args, callSignal) => {
       args = normalizeHostToolArguments(name, args);
       const scopedSignal = AbortSignal.any([signal, callSignal]);
@@ -72,10 +74,16 @@ export function createMcpHostRun({ chatKey, runId, signal, allowed, execute, tra
       messages.push(assistant);
       auditMessages.push(structuredClone(assistant));
       const imageStart = imageUserMessages.length;
-      const result = await execute(call, scopedSignal);
+      let result;
+      try { result = await execute(call, scopedSignal); }
+      catch (error) { unhandledFailure = true; throw error; }
+      unhandledFailure ||= blocksToolFinish(result);
       const { role, tool_call_id, content } = toolResults.at(-1);
       messages.push({ role, tool_call_id, name, content }, ...imageUserMessages.slice(imageStart));
-      if (name === 'finish' && result && !result.isError) finished = true;
+      if (name === 'finish' && result && !result.isError && !result.partialFailure) {
+        finished = true;
+        unhandledFailure = false;
+      }
       return result;
     }
   };

@@ -367,7 +367,7 @@ test('incident：undici 外层 "fetch failed" 的真因（cause 链）要落进�
   manager.start();   // active 的前提是 db 已建（capture 在未 start 时返回 null）
   t.after(async () => {
     await manager.stop();
-    fs.rmSync(dataDir, { recursive: true, force: true });
+    await fs.promises.rm(dataDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   });
 
   const undiciStyle = new TypeError('fetch failed', {

@@ -1078,21 +1078,34 @@ export class PluginRegistry {
     }
   }
 
+  /** 工具表与启动等待都可能跨越停用/撤回/重载：只能调用当前仍获授权的那一代 host。 */
+  #pluginCallDenied(host, tool, ctx) {
+    const cfgNow = this.#config();
+    if (this.stopped || this.hosts.get(host.id) !== host
+      || !this.#shouldRun(host.id, cfgNow, host.manifest.version)) {
+      return { content: JSON.stringify({ error: `插件 ${host.id} 当前未启用（或被撤回/重载）` }), isError: true, noEffect: true };
+    }
+    if (!pluginChatToolAllowed(host.id, tool.name, cfgNow.settings[host.id], ctx?.chatKey || '', readOwnerUin(this.getConfig()))) {
+      return { content: JSON.stringify({ error: '该插件工具未开启聊天访问或不适用于当前会话' }), isError: true, noEffect: true };
+    }
+    return null;
+  }
+
   /**
    * 调用一个插件工具（direct 挂载与 meta 工具共用这一条路）：授权兜底 → 懒启动 → 出口过洗与截断。
    * 出口**必须截断**：协议单行上限 1MB，一个透传大响应的插件能一次塞进上下文几十万 token。
    */
   async #callPlugin(host, tool, args, ctx = null) {
-    // 兜底再判一次授权：工具表每轮重建，但"停用"与"撤回"随时可能发生在一轮之内
-    const cfgNow = this.#config();
-    if (!cfgNow.enabled || !this.#shouldRun(host.id, cfgNow, host.manifest.version)) {
-      return { content: JSON.stringify({ error: `插件 ${host.id} 当前未启用（或被撤回）` }), isError: true };
-    }
-    if (!pluginChatToolAllowed(host.id, tool.name, cfgNow.settings[host.id], ctx?.chatKey || '', readOwnerUin(this.getConfig()))) {
-      return { content: JSON.stringify({ error: '该插件工具未开启聊天访问或不适用于当前会话' }), isError: true, noEffect: true };
-    }
+    ctx?.signal?.throwIfAborted();
+    const denied = this.#pluginCallDenied(host, tool, ctx);
+    if (denied) return denied;
     // 懒启动：进程没起就先起（失败按"未在运行"如实报错，不假装成功）
     const ready = host.state === 'running' ? host : await this.#ensureRunning(host.id);
+    // 外层 executeTool 的取消 race 不会停止本方法。启动 promise 可被其他调用共享，
+    // 这里只取消本次调用，不能让启动完成后继续写，也不能取消别人的启动等待。
+    ctx?.signal?.throwIfAborted();
+    const deniedAfterStart = this.#pluginCallDenied(host, tool, ctx);
+    if (deniedAfterStart) return deniedAfterStart;
     if (!ready || ready.state !== 'running') {
       return { content: JSON.stringify({ error: `插件 ${host.id} 未在运行（${ready?.lastError || '按需启动失败'}）` }), isError: true };
     }
@@ -1107,14 +1120,9 @@ export class PluginRegistry {
         isError: true
       };
     }
-    // 写操作三层门（开关在工具表生成时已挡掉"关"的情况，这里再判一次是纵深）：
-    // 60s 间隔 → 对象级批准（未批则登记待批并通知管理员）→ 当天配额。全部宿主侧强制。
     let gate = null;
-    if (tool.action) {
-      gate = this.#gateWrite(host, tool, args ?? {}, ctx);
-      if (gate && gate.proceed !== true) return gate.result;
-    }
     let settled = false;
+    let dispatched = false;
     try {
       // 每次真正调用都刷新"最近使用"：只在冷启动时记的话，一个持续在用的插件会在
       // "冷启动 + idle 分钟"那一刻被当成空闲停掉（日志还写着"空闲 N 分钟"，其实不是）
@@ -1133,12 +1141,21 @@ export class PluginRegistry {
           context.explicitHealthRead = explicitHealthRead(last.text);
         }
       }
+      // 写门紧贴实际调用：构造上下文期间取消也不能消费批准或生成可自动重放的待批。
+      ctx?.signal?.throwIfAborted();
+      if (tool.action) {
+        gate = this.#gateWrite(host, tool, args ?? {}, ctx);
+        if (gate && gate.proceed !== true) return gate.result;
+      }
       // approved：写操作已过宿主三层门，插件不必（也不应）再走自己的 cap.approval.check
       if (gate?.proceed === true) context.approved = { action: gate.action, target: gate.target };
       // 工具级超时优先（manifest.timeoutMs，v2）：媒体类工具默认 20s 必超时，作者按需声明更长的
+      ctx?.signal?.throwIfAborted();
+      dispatched = true;
       const result = await ready.callTool(tool.name, args ?? {}, {
         timeoutMs: Number(tool.timeoutMs) > 0 ? Number(tool.timeoutMs) : PLUGIN_TOOL_TIMEOUT_MS,
-        context
+        context,
+        signal: ctx?.signal
       });
       const payload = result && typeof result === 'object' ? result : { value: result ?? null };
       if (gate?.proceed === true) {
@@ -1161,7 +1178,10 @@ export class PluginRegistry {
       const message = String(error?.message ?? error);
       // 超时 / 插件进程掉了 / 连接被重置：请求可能已经到达对方 → 结果未知，不退批准与配额，
       // 并明确让模型别重试（评论、弹幕没有幂等键，重试就是重复写入）。
-      const uncertain = ['E_TIMEOUT', 'E_PLUGIN_DOWN', 'E_PIPE', 'E_CLOSED', 'E_WRITE_UNKNOWN'].includes(code);
+      const cancelled = ctx?.signal?.aborted === true || error?.name === 'AbortError'
+        || ['ABORT_ERR', 'E_CANCELLED', 'E_ABORTED'].includes(code);
+      const uncertain = ['E_TIMEOUT', 'E_PLUGIN_DOWN', 'E_PIPE', 'E_CLOSED', 'E_WRITE_UNKNOWN'].includes(code)
+        || (dispatched && cancelled);
       if (gate?.proceed === true && !settled) {
         settled = true;
         try { this.#settleWrite(host, tool, gate, { ok: false, note: message }, { unknown: uncertain }); } catch { /* 审计失败不遮挡原错误 */ }
@@ -1179,6 +1199,8 @@ export class PluginRegistry {
           };
         }
       }
+      // 发出前取消确定无外部副作用；上面如已扣额度则先退回，再把取消传回调用方。
+      if (cancelled && !dispatched) throw error;
       return {
         content: JSON.stringify({ error: sanitizeUserText(`${message}（插件 ${host.id} 工具 ${tool.name}，code=${code}）`) }),
         isError: true

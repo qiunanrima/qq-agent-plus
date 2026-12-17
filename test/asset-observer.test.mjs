@@ -11,20 +11,17 @@ process.on('exit', () => fs.rmSync(root, { recursive: true, force: true }));
 
 const {
   AssetObserver,
-  invalidateAssetCaches,
   buildSlangContextForChat,
-  readMemoryAssetSummary,
   readSlangAssets
 } = await import('../src/console/asset-observer.js');
 const { IdentityStore } = await import('../src/identity/identity-store.js');
-const { MemoryStore } = await import('../src/memory/memory.js');
 const { StickerManager } = await import('../src/onebot/sticker-manager.js');
 
 function digest(file) {
   return crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
 }
 
-test('builds an inventory for stickers, slang, memory, and identities without mutating on read', async (t) => {
+test('builds an inventory for stickers, slang, and identities without mutating on read', async (t) => {
   const dir = fs.mkdtempSync(path.join(root, 'inventory-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
 
@@ -102,10 +99,6 @@ test('builds an inventory for stickers, slang, memory, and identities without mu
   assert.equal(overview.slang.total, 2);
   assert.equal(overview.slang.counts.confirmed, 1);
   assert.equal(overview.slang.active, false);
-  assert.equal(overview.memory.chats, 1);
-  assert.equal(overview.memory.people, 1);
-  assert.equal(overview.memory.impressions, 1);
-  assert.equal(overview.memory.handoffs, 1);
   assert.equal(overview.identity.people, 1);
   assert.equal(overview.identity.databaseExists, true);
   const identities = observer.identitySnapshot();
@@ -123,7 +116,6 @@ test('builds an inventory for stickers, slang, memory, and identities without mu
   assert.equal(slang.matched, 1);
   assert.equal(slang.entries[0].content, '开香槟');
   assert.equal(readSlangAssets(dir).counts.candidate, 1);
-  assert.equal(readMemoryAssetSummary(dir).impressions, 1);
   assert.equal(digest(slangFile), beforeSlang);
   assert.equal(digest(memberFile), beforeMember);
 });
@@ -188,14 +180,12 @@ test('creates, updates, and deletes managed AI assets', async (t) => {
     fs.rmSync(path.join(root, 'stickers.json'), { force: true });
     fs.rmSync(path.join(root, 'sticker-assets'), { recursive: true, force: true });
     fs.rmSync(path.join(root, 'slang.json'), { force: true });
-    fs.rmSync(path.join(root, 'memory'), { recursive: true, force: true });
     fs.rmSync(path.join(root, 'identity-pilot.sqlite'), { force: true });
     fs.rmSync(path.join(root, 'identity-pilot.sqlite-shm'), { force: true });
     fs.rmSync(path.join(root, 'identity-pilot.sqlite-wal'), { force: true });
   });
   const stickers = new StickerManager({ call: async () => [] });
-  const memory = new MemoryStore();
-  const observer = new AssetObserver({ dataDir: root, stickers, memory });
+  const observer = new AssetObserver({ dataDir: root, stickers });
 
   const sticker = observer.addSticker({
     imageBuffer: Buffer.from('89504e470d0a1a0a00000000', 'hex'),
@@ -287,85 +277,4 @@ test('creates, updates, and deletes managed AI assets', async (t) => {
   assert.equal(observer.identitySnapshot().entries.some((entry) =>
     entry.userId === '123456'), false, '手动删除的人物不会被重建立即恢复');
 
-  observer.addMemory({
-    chatKey: 'group:100',
-    userId: '123456',
-    name: '测试人物',
-    content: '喜欢结构化记录'
-  });
-  let memories = observer.memorySummary();
-  assert.equal(memories.entries[0].impressions[0].content, '喜欢结构化记录');
-  observer.updateMemory({
-    chatKey: 'group:100',
-    userId: '123456',
-    name: '测试人物',
-    impressions: ['更新后的记忆']
-  });
-  memories = observer.memorySummary();
-  assert.equal(memories.entries[0].impressions[0].content, '更新后的记忆');
-  assert.equal(observer.deleteMemory({
-    chatKey: 'group:100',
-    userId: '123456'
-  }), true);
-  assert.equal(observer.memorySummary().entries.length, 0);
-});
-
-// 2026-09-23 全面审查发现：人物印象改成按人存（memory/people/<QQ>.json）之后，
-// 这份统计还在读旧的按会话目录，人数与印象数在真实实例上永远是 0。
-test('人物记忆统计读全局布局（memory/people/<QQ>.json），不重复计算旧布局残留', (t) => {
-  const dir = fs.mkdtempSync(path.join(root, 'global-people-'));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  const memoryDir = path.join(dir, 'memory');
-  const peopleDir = path.join(memoryDir, 'people');
-  fs.mkdirSync(peopleDir, { recursive: true });
-  fs.writeFileSync(path.join(peopleDir, '111.json'), JSON.stringify({
-    version: 2, userId: '111', name: '甲', updatedAt: 3000,
-    sourceChatKeys: ['group:100', 'private:111'],
-    impressions: [
-      { content: '印象一', createdAt: 1, sourceChatKeys: ['group:100'] },
-      { content: '印象二', createdAt: 2, sourceChatKeys: ['private:111'] }
-    ]
-  }));
-  fs.writeFileSync(path.join(peopleDir, '222.json'), JSON.stringify({
-    version: 2, userId: '222', name: '乙', updatedAt: 2000,
-    sourceChatKeys: ['group:100'],
-    impressions: [{ content: '印象三', createdAt: 3, sourceChatKeys: ['group:100'] }]
-  }));
-  const chatDir = path.join(memoryDir, 'group_100');
-  fs.mkdirSync(chatDir, { recursive: true });
-  fs.writeFileSync(path.join(chatDir, '_handoff.json'), JSON.stringify({ topic: '测试' }));
-  // 迁移前的按会话文件（已归档的机器上可能还有残留）：有全局文件时不该被重复计算
-  fs.writeFileSync(path.join(chatDir, '111.json'), JSON.stringify({
-    userId: '111', impressions: [{ content: '旧布局里的同一条' }]
-  }));
-
-  const summary = readMemoryAssetSummary(dir);
-  assert.equal(summary.people, 2, '两个人都要算上');
-  assert.equal(summary.impressions, 3, '按全局文件里的印象数算');
-  assert.equal(summary.handoffs, 1);
-  assert.equal(summary.chats, 2, '两个会话：群100（有交接）与私聊111');
-  const group = summary.items.find((x) => x.chatKey === 'group:100');
-  assert.equal(group.people, 2, '两个人都出现在群100');
-  assert.equal(group.impressions, 2, '群100 只算它自己的两条');
-  const priv = summary.items.find((x) => x.chatKey === 'private:111');
-  assert.equal(priv.people, 1);
-  assert.equal(priv.impressions, 1);
-});
-
-
-test('asset summary cache reuses scans and invalidation exposes fresh disk state', (t) => {
-  const dir = fs.mkdtempSync(path.join(root, 'cache-'));
-  t.after(() => { invalidateAssetCaches(); fs.rmSync(dir, { recursive: true, force: true }); });
-  const first = readMemoryAssetSummary(dir);
-  const memberDir = path.join(dir, 'memory', 'group_123');
-  fs.mkdirSync(memberDir, { recursive: true });
-  fs.writeFileSync(path.join(memberDir, '123456.json'), JSON.stringify({
-    userId: '123456', impressions: [{ content: 'cache test', createdAt: 1 }]
-  }));
-  assert.strictEqual(readMemoryAssetSummary(dir), first);
-  invalidateAssetCaches();
-  const fresh = readMemoryAssetSummary(dir);
-  assert.notStrictEqual(fresh, first);
-  assert.equal(fresh.people, 1);
-  assert.equal(fresh.impressions, 1);
 });

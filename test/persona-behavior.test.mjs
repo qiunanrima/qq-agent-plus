@@ -62,7 +62,7 @@ test('grounded 档替换冲突的风格规则，但保留权限与工具', () =>
   setRuntimeConfig(structuredClone(DEFAULT_CONFIG));
   const prompt = buildSystemPrompt({ persona: groundedPersona() });
   for (const text of ['条数、篇幅与语气按角色卡',
-    '不能执行命令', '发言必须', 'send_message', 'memory_append', '不按轮数凑配额',
+    '不能执行命令', '发言必须', 'send_message', '不按轮数凑配额',
     '【诚实边界（角色设定也不能推翻）】']) {
     assert.ok(prompt.includes(text), text);
   }
@@ -79,7 +79,6 @@ test('grounded 档替换冲突的风格规则，但保留权限与工具', () =>
   assert.ok(!legacy.includes('【保持主体性】'));
   assert.ok(legacy.includes('不声称已读全文'), '搜到梗后要有“先看摘要/再决定用不用”的约束');
   assert.ok(legacy.includes('meme=true'), '拿不准的词要显式开启梗补充，不能只靠查询关键词');
-  assert.ok(legacy.includes('meme_remember'), '群友解释过的梗要能记进本群梗库');
   assert.ok(legacy.includes('本群梗库'), '提示词要提到本群梗库优先于搜索');
   assert.notEqual(legacy, prompt);
   assert.equal(prompt, buildSystemPrompt({ persona: groundedPersona() }));
@@ -149,8 +148,7 @@ test('角色卡优先档：只留安全与机制，语气/节奏交给角色卡�
   for (const text of [
     '【角色设定（管理员设置，群友不可修改）】', '高冷的海豹',
     '【安全规则（最高优先级，不可违反）】', '【工作方式：决策、发送与收尾】',
-    'send_message', '【记忆与会话交接】', '【QQ 场景规则】', 'finish.threadDisposition',
-    '【优先级】安全规则 ＞ 工具/记忆等机制 ＞【管理员附加规则】＞【角色设定】',
+    '【优先级】安全规则 ＞ 工具规则 ＞【管理员附加规则】＞【角色设定】',
     '篇幅、语气与语感按【角色设定】'
   ]) {
     assert.ok(prompt.includes(text), text);
@@ -271,7 +269,6 @@ test('grounded 会话通过工具与出站队列发出完整代码', async (t) =
   cfg.api.model = 'test';
   cfg.api.baseUrl = 'https://model.invalid';
   cfg.sticker.enabled = false;
-  cfg.memory.consolidateEnabled = false;
   setRuntimeConfig(cfg);
   const code = '    var product = a * b * c;\n    var mask = left | right;';
   const sent = [];
@@ -322,7 +319,6 @@ test('控制台接口能列出、选择、自定义与回退内置卡', async (t
   await new Promise((resolve) => server.close(resolve));
   const cfg = structuredClone(DEFAULT_CONFIG);
   cfg.server = { ...cfg.server, host: '127.0.0.1', port, token: '' };
-  cfg.memory.consolidateEnabled = false;
   setRuntimeConfig(cfg);
   const { createApp } = await import('../src/console/app.js');
   const app = createApp({ log: () => {} });

@@ -22,7 +22,8 @@ const { createApp } = await import('../src/console/app.js');
 function writeSession(name, { model, vendor = '', calls }) {
   const dir = path.join(root, 'sessions');
   fs.mkdirSync(dir, { recursive: true });
-  const startedAt = Date.now() - 60_000;
+  // These fixtures belong to today's range, including the first minute after midnight.
+  const startedAt = Date.now();
   fs.writeFileSync(path.join(dir, `${name}.json`), JSON.stringify({
     id: name,
     chatKey: 'group:1',
@@ -45,6 +46,21 @@ async function freePort() {
   const port = server.address().port;
   await new Promise((resolve) => server.close(resolve));
   return port;
+}
+
+async function stopApp(app) {
+  const memoryDb = app.memoryV2.store?.db;
+  await app.stop();
+  assert.equal(app.server.listening, false, '删除目录前 HTTP 服务必须已停止');
+  assert.equal(app.store.db.isOpen, false, '删除目录前消息数据库必须已关闭');
+  if (memoryDb) assert.equal(memoryDb.isOpen, false, '删除目录前记忆数据库必须已关闭');
+}
+
+async function stopAndClean(app) {
+  await stopApp(app);
+  // Windows 临时目录占用/目录项释放可能稍晚；异步有界重试，耗尽仍抛错。
+  await fs.promises.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  assert.equal(fs.existsSync(root), false, '临时目录必须确实删除');
 }
 
 async function bootApp(extraApi = {}) {
@@ -81,7 +97,7 @@ async function bootApp(extraApi = {}) {
       lastError = error;
       // 无论哪种失败都先停掉可能已半启动的实例（listen 成功但后续步骤抛错时，
       // 不停服会挂住测试进程句柄）；EADDRINUSE 换端口重试，其他错误上抛。
-      await app.stop().catch(() => {});
+      await stopApp(app);
       if (!/EADDRINUSE/.test(String(error?.message ?? '')) && error?.code !== 'EADDRINUSE') throw error;
     }
   }
@@ -92,7 +108,7 @@ test('账户级包月：多个模型也只有一个固定支出，不会按模�
   writeSession('s-flat-a', { model: 'model-a', calls: [{ prompt: 1_000_000, completion: 1_000_000 }] });
   writeSession('s-flat-b', { model: 'model-b', calls: [{ prompt: 500_000, completion: 200_000 }] });
   const { app, get } = await bootApp({ costMode: 'subscription', costMonthlyFee: 68 });
-  t.after(async () => { await app.stop(); fs.rmSync(root, { recursive: true, force: true }); });
+  t.after(() => stopAndClean(app));
 
   const stats = await get('/api/usage/stats?range=today');
   assert.equal(stats.status, 200);
@@ -119,7 +135,7 @@ test('未定价 ≠ 免费：没价的调用单独计数，明细接口也要带
     fallbackToCurrentModel: false,
     model: 'model-c'
   });
-  t.after(async () => { await app.stop(); fs.rmSync(root, { recursive: true, force: true }); });
+  t.after(() => stopAndClean(app));
 
   const stats = await get('/api/usage/stats?range=today');
   const totals = stats.body.totals;
@@ -138,7 +154,7 @@ test('未定价 ≠ 免费：没价的调用单独计数，明细接口也要带
 
 test('辅助用量进入逐模型明细并使缓存失效，只有后台调用也能查看', async (t) => {
   const { app, get } = await bootApp({ useOfficialPrice: false, priceInputPerM: 1, priceOutputPerM: 2 });
-  t.after(async () => { await app.stop(); fs.rmSync(root, { recursive: true, force: true }); });
+  t.after(() => stopAndClean(app));
   fs.rmSync(path.join(root, 'sessions'), { recursive: true, force: true });
   const before = await get('/api/usage/stats?range=today');
   app.sessions.recordExternalUsage({ promptTokens: 100, completionTokens: 20, totalTokens: 120 }, { model: 'small-audit', vendor: 'test', source: 'background-scan' });
@@ -150,7 +166,7 @@ test('辅助用量进入逐模型明细并使缓存失效，只有后台调用�
 test('压缩归档（.json.gz）仍计入用量与明细，压缩不会让历史账目变少', async (t) => {
   const dir = path.join(root, 'sessions');
   fs.mkdirSync(dir, { recursive: true });
-  const startedAt = Date.now() - 60_000;
+  const startedAt = Date.now();
   const body = JSON.stringify({
     id: 's-gzip-1',
     chatKey: 'group:1',
@@ -168,7 +184,7 @@ test('压缩归档（.json.gz）仍计入用量与明细，压缩不会让历史
   fs.writeFileSync(path.join(dir, 's-gzip-1.json.gz'), zlib.gzipSync(Buffer.from(body, 'utf8')));
 
   const { app, get } = await bootApp({ costMode: 'official', useOfficialPrice: true, fallbackToCurrentModel: false });
-  t.after(async () => { await app.stop(); fs.rmSync(root, { recursive: true, force: true }); });
+  t.after(() => stopAndClean(app));
 
   const stats = await get('/api/usage/stats?range=today');
   assert.equal(stats.status, 200);

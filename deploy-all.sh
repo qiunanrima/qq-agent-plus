@@ -919,7 +919,7 @@ step "Downloading SnowLuma image $IMAGE"
 PULLED=false
 if docker_call image inspect "$IMAGE" >/dev/null 2>&1; then
   # 离线/内网按文档 docker load 过的镜像：本地已有就不要强制访问 registry。
-  info "Using locally loaded image: $IMAGE"
+  step "Using locally loaded image: $IMAGE"
   PULLED=true
 elif pull_with_retry "$IMAGE"; then
   PULLED=true
@@ -945,7 +945,7 @@ else
     [[ "$candidate" == "$IMAGE" ]] && continue
     # 本地已有镜像站前缀的同一镜像时别访问那个可能已下线的站
     if docker_call image inspect "$candidate" >/dev/null 2>&1; then
-      info "Using locally loaded image: $candidate"
+      step "Using locally loaded image: $candidate"
       IMAGE="$candidate"
       update_env_image || true
       PULLED=true

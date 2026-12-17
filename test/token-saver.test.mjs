@@ -15,7 +15,6 @@ const {
 } = await import('../src/core/token-saver.js');
 const { resolveContextTier } = await import('../src/llm/prompt.js');
 const { DEFAULT_CONFIG, setRuntimeConfig, getConfig, updateConfig } = await import('../src/core/config.js');
-const { MemoryStore } = await import('../src/memory/memory.js');
 
 function useConfig(patch = {}) {
   const cfg = structuredClone(DEFAULT_CONFIG);
@@ -118,40 +117,6 @@ test('配置层：默认 off、老配置迁移补 off、写回时归一化', () 
   assert.equal(at.effective, 80);
   assert.equal(at.clamped, true);
   assert.equal(on.rows.find((r) => r.key === 'maxRunTokens').effective, 80000);
-});
-
-test('记忆：交接与印象注入的字符上限跟着模式走', () => {
-  useConfig({ tokenSaver: { mode: 'off' } });
-  const memory = new MemoryStore();
-  // 印象块每人只注入最近 3 条，得靠"多个人"才撑得起来
-  const longImpression = '内容'.repeat(120);
-  for (const uid of ['90001', '90002', '90003', '90004', '90005', '90006']) {
-    for (let k = 0; k < 3; k += 1) {
-      memory.append('group:1', 'memberImpression', `第 ${k} 条：${longImpression}`, { userId: uid, target: `某人${uid.slice(-2)}` });
-    }
-  }
-  const offBlock = memory.formatForPrompt('group:1');
-  assert.ok(offBlock.length > 3000, `关闭模式下印象块能顶到 6000（实际 ${offBlock.length}）`);
-  assert.ok(offBlock.length <= 6000);
-
-  // 交接要多个字段一起填才够长（单字段有各自的字符上限）
-  const longField = '很长的交接内容'.repeat(40);
-  const offHandoff = memory.setHandoff('group:1', {
-    summary: longField,
-    evidence: Array.from({ length: 8 }, (_, i) => `${longField}#证据${i}`),
-    facts: Array.from({ length: 3 }, (_, i) => `${longField}#事实${i}`)
-  });
-  const offHandoffText = memory.formatHandoffForPrompt('group:1');
-  assert.ok(offHandoff && offHandoffText.length <= 4000, '关闭模式用用户设置 4000');
-  assert.ok(offHandoffText.length > 2000, `关闭模式能给到 2000 以上（实际 ${offHandoffText.length}）`);
-
-  // 换成"省"：两个上限都收一档
-  updateConfig({ tokenSaver: { mode: 'balanced' } });
-  const cappedBlock = memory.formatForPrompt('group:1');
-  assert.ok(cappedBlock.length <= 3000, `省模式印象块 ≤3000（实际 ${cappedBlock.length}）`);
-  assert.ok(cappedBlock.length > 0, '截断后仍要有内容');
-  const cappedHandoff = memory.formatHandoffForPrompt('group:1');
-  assert.ok(cappedHandoff.length <= 2000, `省模式交接 ≤2000（实际 ${cappedHandoff.length}）`);
 });
 
 test('分层上下文并入每个条数行的实际生效值，且不会被 0 值抬成 1', () => {

@@ -53,7 +53,7 @@ export async function handleWechatAdminCommand(event, { getConfig, updateConfig,
       if (!recorded) throw new Error('审计未写入');
       await runtime.stop(); updateConfig({ agentWechat: { __replace__: next } }); await runtime.sync();
       note = binding ? `已绑定 ${id} → ${binding[2]}。白名单独立设置，管理权限不会继承。`
-        : unbind ? `已解除 ${id} 的 QQ 绑定，原记忆保留；后续按 wxid 处理。`
+        : unbind ? `已解除 ${id} 的 QQ 绑定；后续按 wxid 处理。`
           : `已${allow[1]}微信白名单：${id}。`;
     }
   } catch { note = '微信设置未完成，请在控制台检查配置和审计；不会自动重试。'; }

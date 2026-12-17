@@ -1,6 +1,7 @@
 import { runModelFallback } from '../model-fallback/index.js';
-import { usesCodex } from '../codex-cli/config.js';
 import { codexCompletion } from '../codex-cli/index.js';
+import { selectCompletionBackend, completionDescriptor } from './backend-selection.js';
+import { cliTextCompletion } from './cli-text-completion.js';
 // OpenAI 兼容 Chat Completions 客户端（非流式）。
 // 支持工具调用、usage 统计和可选模型。
 import { getConfig } from '../core/config.js';
@@ -11,7 +12,6 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { assertTimeAllowed, watchTimeWindow } from '../core/time-gate.js';
 import { readJsonBounded, readTextBounded } from '../core/http-body.js';
 import { createLogger } from '../core/logger.js';
-import { usesAntigravity } from '../antigravity-cli/config.js';
 import { antigravityCompletion } from '../antigravity-cli/index.js';
 
 const log = createLogger('llm');
@@ -21,6 +21,9 @@ const log = createLogger('llm');
 const CHAT_RESPONSE_MAX_BYTES = 8 * 1024 * 1024;
 // /models 只是一串模型 id，2 MiB 绰绰有余。
 const MODELS_JSON_MAX_BYTES = 2 * 1024 * 1024;
+const LOCAL_COMPLETION_DENIALS = new Set([
+  'BUDGET_EXHAUSTED', 'ACCOUNTING_UNAVAILABLE', 'INVALID_WORKLOAD'
+]);
 
 /**
  * 进程内 LLM 计数（低基数，不按会话/用户打标签）。
@@ -38,6 +41,14 @@ export const llmRuntimeStats = {
 };
 
 let untrackedUsageRecorder = null;
+let resourceAccountant = null;
+// The composed host owns admission/accounting. Standalone callers and a
+// never-enabled memory runtime retain their existing behavior.
+export function setResourceAccountant(accountant) {
+  const previous = resourceAccountant;
+  resourceAccountant = accountant;
+  return () => { if (resourceAccountant === accountant) resourceAccountant = previous; };
+}
 export function setUntrackedUsageRecorder(recorder) {
   const previous = untrackedUsageRecorder;
   untrackedUsageRecorder = recorder;
@@ -117,6 +128,7 @@ function effectiveApi() {
  *   - 主动中止（abort）
  */
 export function isRetryableError(error) {
+  if (LOCAL_COMPLETION_DENIALS.has(error?.code)) return false;
   if (error?.code === 'CODEX_NO_RETRY') return false;
   if (error?.code === 'ANTIGRAVITY_NO_RETRY') return false;
   if (error?.code === 'TIME_CONTROL_INACTIVE') return false;
@@ -292,7 +304,7 @@ async function runCompletionWithRetries(args, retries) {
       if (args.signal?.aborted || attempt >= retries || !isRetryableError(error)) throw error;
       const wait = 1000 * Math.pow(2, attempt);   // 1s, 2s
       llmRuntimeStats.retries += 1;
-      log.warn(`[llm] 请求失败（第 ${attempt + 1} 次尝试，purpose=${String(args.purpose || 'unspecified').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64)}），${wait}ms 后重试：${error?.message ?? error}`);
+      log.warn(`[llm] 请求失败（第 ${attempt + 1} 次尝试，purpose=${String(args.purpose || 'unspecified').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64)}），${wait}ms 后重试：${args.privateContext ? 'PRIVATE_CONTEXT_ERROR' : error?.message ?? error}`);
       await delay(wait, undefined, { signal: args.signal });
     }
   }
@@ -301,6 +313,7 @@ async function runCompletionWithRetries(args, retries) {
 
 /** 主模型不可用时，是否值得换兜底模型再试：可重试类故障，外加认证/欠费/权限类（换服务商可能就能用）。 */
 function isFallbackWorthy(error) {
+  if (LOCAL_COMPLETION_DENIALS.has(error?.code)) return false;
   if (isRetryableError(error)) return true;
   const msg = String(error?.message ?? error ?? '');
   if (/HTTP\s*(401|402|403)/i.test(msg)) return true;
@@ -347,7 +360,7 @@ function pickFallback(args) {
  * 自动改用 config.api.fallback 里配置的备用模型再试一次（只切一次，不递归）。
  */
 export async function chatCompletionWithRetry(args, retries = 2) {
-  if (getConfig().modelFallback?.enabled && args.purpose === 'chat' && !args.overrides && !args.completionBackend) {
+  if (getConfig().modelFallback?.enabled && args.purpose === 'chat' && !args.overrides && !args.completionBackend && args.mcpRun) {
     llmRuntimeStats.requests += 1;
     try {
       return await runModelFallback(args, { getConfig,
@@ -357,7 +370,10 @@ export async function chatCompletionWithRetry(args, retries = 2) {
           const message = String(error?.message || '');
           const acpFailure = /\bACP (initialize|session\/(?:new|set_mode|set_config_option|prompt)) failed \((-?\d{1,10})\)/.exec(message);
           const agyPhase = /phase=(initialization|session\/new|MCP discovery|session configuration|image preparation|session\/prompt); hostCalls=(\d+); pendingPermissions=(\d+)/.exec(message);
-          const reason = /quota|capacity|容量|额度|429|rate.limit/i.test(message) ? '额度或限流'
+          const reason = error?.code === 'BUDGET_EXHAUSTED' ? '本地预算不足'
+            : error?.code === 'ACCOUNTING_UNAVAILABLE' ? '本地记账不可用'
+            : error?.code === 'INVALID_WORKLOAD' ? '本地工作负载无效'
+            : /quota|capacity|容量|额度|429|rate.limit/i.test(message) ? '额度或限流'
             : /timeout|timed.out|超时/i.test(message) ? '请求超时'
             : /401|403|auth|登录/i.test(message) ? '认证失败'
             : acpFailure ? `ACP ${acpFailure[1]} 失败，错误码 ${acpFailure[2]}`
@@ -370,8 +386,9 @@ export async function chatCompletionWithRetry(args, retries = 2) {
     } catch (error) { if (!args.fallbackAttempt) llmRuntimeStats.failures += 1; throw error; }
   }
   if (!args.fallbackAttempt) llmRuntimeStats.requests += 1;
-  // CLI outcomes are never replayed or sent to an HTTP fallback.
-  if (args.completionBackend ? args.completionBackend !== 'api' : (usesAntigravity(getConfig(), args) || usesCodex(getConfig(), args))) {
+  // Only the explicit modelFallback policy above may switch CLI backends.
+  // A selected CLI never inherits the legacy api.fallback setting.
+  if (selectCompletionBackend(getConfig(), args) !== 'api') {
     try { return await chatCompletion(args); }
     catch (error) { if (!args.fallbackAttempt) llmRuntimeStats.failures += 1; throw error; }
   }
@@ -401,7 +418,7 @@ export async function chatCompletionWithRetry(args, retries = 2) {
 
   if (response && args.usageTracked) recordUntracked(response, 'moderation-fallback');
   const why = primaryError
-    ? `失败（${String(primaryError?.message ?? primaryError).slice(0, 90)}）`
+    ? `失败（${args.privateContext ? 'PRIVATE_CONTEXT_ERROR' : String(primaryError?.message ?? primaryError).slice(0, 90)}）`
     : '两轮都被审核拦截';
   log.warn(`[llm] 主模型${why}，改用兜底模型 ${fb.model}`);
   llmRuntimeStats.fallbackUses += 1;
@@ -449,11 +466,18 @@ export async function chatCompletion({
   thinkingIntent = null,
   mcpRun = null,
   onBackendAttempt = null,
-  completionBackend = null
+  completionBackend = null,
+  privateContext = false,
+  resourceTier = 'chat',
+  resourceAccounting = true,
+  retryThinkingParams = true
 }) {
   assertTimeAllowed();
-  const codex = completionBackend ? completionBackend === 'codex' : usesCodex(getConfig(), { purpose, overrides });
-  if (codex || (completionBackend ? completionBackend === 'agy' : usesAntigravity(getConfig(), { purpose, overrides }))) {
+  const account = (request, complete) => resourceAccounting && resourceAccountant
+    ? resourceAccountant({ ...request, tier: resourceTier }, complete) : complete();
+  const selectedBackend = selectCompletionBackend(getConfig(), { completionBackend });
+  const codex = selectedBackend === 'codex';
+  if (selectedBackend !== 'api') {
     llmRuntimeStats.attempts += 1;
     const controller = new AbortController();
     const abort = () => controller.abort(signal.reason);
@@ -464,8 +488,11 @@ export async function chatCompletion({
       const backend = codex ? 'codexCli' : 'antigravityCli';
       onBackendAttempt?.({ backend: codex ? 'codex' : 'agy', model: getConfig()[backend]?.model || '',
         vendor: codex ? 'Codex CLI' : 'Antigravity CLI' });
-      const result = await (codex ? codexCompletion : antigravityCompletion)({ config: getConfig()[backend], messages, tools, toolChoice,
-        signal: controller.signal, isEnabled: () => getConfig()[backend]?.enabled === true && (mcpRun?.channelEnabled?.() ?? true), mcpRun });
+      const request = { config: getConfig()[backend], messages, tools, toolChoice,
+        signal: controller.signal, isEnabled: () => getConfig()[backend]?.enabled === true && (mcpRun?.channelEnabled?.() ?? true) };
+      const result = await account({ ...completionDescriptor(getConfig(), { completionBackend: selectedBackend }), messages, tools, maxTokens },
+        () => mcpRun ? (codex ? codexCompletion : antigravityCompletion)({ ...request, mcpRun })
+          : cliTextCompletion({ ...request, backend: selectedBackend }));
       if (!usageTracked) recordUntracked(result, purpose);
       return result;
     } finally { release(); signal?.removeEventListener('abort', abort); }
@@ -515,7 +542,7 @@ export async function chatCompletion({
   }
   // OpenAI/Azure 可用显式 key 提高相同前缀的路由稳定性。兼容网关不盲传，
   // 避免它们因未知字段返回 400；DeepSeek 使用自动前缀缓存，无需该字段。
-  if (cacheKey && /(^|\.)openai\.com$|\.openai\.azure\.com$|\.services\.ai\.azure\.com$/i.test((() => {
+  if (!privateContext && cacheKey && /(^|\.)openai\.com$|\.openai\.azure\.com$|\.services\.ai\.azure\.com$/i.test((() => {
     try { return new URL(api.baseUrl).hostname; } catch { return ''; }
   })())) {
     body.prompt_cache_key = String(cacheKey).slice(0, 64);
@@ -534,6 +561,10 @@ export async function chatCompletion({
   const extraBody = extraRaw && typeof extraRaw === 'object' && !Array.isArray(extraRaw)
     ? extraRaw : null;
   if (extraBody) Object.assign(body, extraBody);
+  if (privateContext) {
+    for (const key of ['prompt_cache_key', 'prompt_cache_retention', 'cache_control', 'cached_content']) delete body[key];
+    body.store = false;
+  }
   if (body.stream === true) {
     // 响应解析固定走非流式（res.json()），stream:true 只会得到解析失败、还被当成可重试错误
     // 连打三次（表现为"已读不回"）——强制回 false 并提示一次（审查 2026-09-28）。
@@ -557,18 +588,26 @@ export async function chatCompletion({
   try {
     controller.signal.throwIfAborted();
     assertTimeAllowed();
-    const send = (payload) => {
+    const send = payload => account({ baseUrl: api.baseUrl, model: payload.model, messages: payload.messages,
+      tools: payload.tools, maxTokens: payload.max_completion_tokens ?? payload.max_tokens ?? maxTokens }, async () => {
+      controller.signal.throwIfAborted();
+      assertTimeAllowed();
       llmRuntimeStats.attempts += 1;
-      return fetch(joinUrl(api.baseUrl, '/chat/completions'), {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', ...authHeaders(api.apiKey, api.baseUrl, api.model) },
-      body: JSON.stringify(payload),
-      signal: controller.signal
+      const res = await fetch(joinUrl(api.baseUrl, '/chat/completions'), {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', ...authHeaders(api.apiKey, api.baseUrl, api.model) },
+        body: JSON.stringify(payload),
+        signal: controller.signal
       });
-    };
-    let res = await send(body);
+      if (!res.ok) return { res, errorText: await readTextBounded(res, CHAT_RESPONSE_MAX_BYTES) };
+      const data = await readJsonBounded(res, CHAT_RESPONSE_MAX_BYTES);
+      return { res, data, usage: data?.usage ?? null, raw: data,
+        model: data?.model ?? payload.model, originBaseUrl: String(api.baseUrl || '') };
+    });
+    let attempt = await send(body);
+    let { res } = attempt;
     if (!res.ok) {
-      let text = await readTextBounded(res, CHAT_RESPONSE_MAX_BYTES);
+      let text = attempt.errorText;
       // 模型级差异：个别模型/网关不认识思考参数会整次 400 —— 一个可选参数不该让消息发不出去。
       // 去掉"我们自己加的"思考参数重试一次（extraBody 是用户显式填的，不动）。
       const patchKeys = thinking.patch ? Object.keys(thinking.patch) : [];
@@ -576,7 +615,7 @@ export async function chatCompletion({
       // reasoning_effort、enable_thinking 三个族，结构化错误的 error.param 值也在响应体里）。
       // 别用 invalid/unknown/unexpected 这类泛词：上下文超长等无关 400 的错误体几乎都带
       // "invalid_request_error"，会误判成参数被拒——白重试一次还打误导日志（审查 2026-09-28）。
-      const paramRejected = res.status === 400 && patchKeys.length
+      const paramRejected = retryThinkingParams && res.status === 400 && patchKeys.length
         && /thinking|reasoning/i.test(text);
       if (paramRejected) {
         llmRuntimeStats.retries += 1;
@@ -584,14 +623,15 @@ export async function chatCompletion({
         for (const k of patchKeys) delete retryBody[k];
         if (!thinkingParamRejectedWarned.has(api.model)) {
           thinkingParamRejectedWarned.add(api.model);
-          log.warn('[llm] 模型拒绝思考参数，已去掉后重试（每个模型提示一次）：', api.model, '|', text.slice(0, 160));
+          log.warn('[llm] 模型拒绝思考参数，已去掉后重试（每个模型提示一次）：', api.model, '|', privateContext ? 'PRIVATE_CONTEXT_ERROR' : text.slice(0, 160));
         }
-        res = await send(retryBody);
-        if (!res.ok) text = await readTextBounded(res, CHAT_RESPONSE_MAX_BYTES);
+        attempt = await send(retryBody);
+        res = attempt.res;
+        if (!res.ok) text = attempt.errorText;
       }
-      if (!res.ok) throw new Error(`模型 API HTTP ${res.status}：${text.slice(0, 500)}`);
+      if (!res.ok) throw new Error(`模型 API HTTP ${res.status}：${privateContext ? 'PRIVATE_CONTEXT_ERROR' : text.slice(0, 500)}`);
     }
-    const data = await readJsonBounded(res, CHAT_RESPONSE_MAX_BYTES);
+    const data = attempt.data;
     const choice = data?.choices?.[0];
     if (!choice) {
       recordUntracked({ usage: data.usage, model: data.model || api.model, originBaseUrl: api.baseUrl }, 'invalid-response');
@@ -606,11 +646,12 @@ export async function chatCompletion({
     if (!usageTracked) recordUntracked(result, purpose || 'untracked-model');
     return result;
   } catch (error) {
+    if (LOCAL_COMPLETION_DENIALS.has(error?.code)) throw error;
     if (controller.signal.reason?.code === 'TIME_CONTROL_INACTIVE') throw controller.signal.reason;
     if (signal?.aborted) throw signal.reason ?? new Error('Run cancelled');
     if (controller.signal.aborted) throw new Error(`模型请求超时（${timeoutMs}ms）`);
     if (/模型 API HTTP/.test(String(error.message))) throw error;
-    throw new Error(`模型请求失败：${error?.cause?.message ?? error?.message ?? error}`);
+    throw new Error(`模型请求失败：${privateContext ? 'PRIVATE_CONTEXT_ERROR' : error?.cause?.message ?? error?.message ?? error}`);
   } finally {
     releaseTimeGuard();
     clearTimeout(timer);

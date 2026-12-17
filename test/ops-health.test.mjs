@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
+import { removeTestDir } from './helpers/remove-test-dir.mjs';
 
 const { runHealthCheck } = await import('../src/core/health-check.js');
 const { openDatabase } = await import('../src/core/sqlite.js');
@@ -20,17 +21,19 @@ const { todayKey } = await import('../src/core/util.js');
 const dockerSockDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qq-health-sock-'));
 const dockerSock = path.join(dockerSockDir, 'docker.sock');
 fs.writeFileSync(dockerSock, '');
+const originalDockerHost = process.env.DOCKER_HOST;
 process.env.DOCKER_HOST = `unix://${dockerSock}`;
-after(() => fs.rmSync(dockerSockDir, { recursive: true, force: true }));
 
 // 每个用例的数据目录都记下来，整文件跑完统一清：在此之前这些目录是**只建不删**的，
 // 单跑这个文件多跑几次就会在系统临时目录里堆一地 qq-health-*（本仓的测试套件只在整轮结束时
 // 兜底扫一遍，单跑没有那道网；2026-10-16 连续单跑时数出 87 个）
 const madeDataDirs = [];
-after(() => {
-  for (const dir of madeDataDirs) {
-    try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* 句柄占用就算了 */ }
-  }
+after(async () => {
+  if (originalDockerHost === undefined) delete process.env.DOCKER_HOST;
+  else process.env.DOCKER_HOST = originalDockerHost;
+  const results = await Promise.allSettled([dockerSockDir, ...madeDataDirs].map(removeTestDir));
+  const errors = results.filter(result => result.status === 'rejected').map(result => result.reason);
+  if (errors.length) throw new AggregateError(errors, 'Health fixture cleanup failed');
 });
 
 function makeDataDir({ withDb = true, withUpdaterState = false, withMarker = false, outboundAgoMs = 0, inboundAgoMs = 0, inboundState = 'pending', inboundAvailableInMs = null, runtimePaused = false, budgetDegraded = false, budgetPolicy = 'degrade', extraInbound = null } = {}) {
@@ -47,32 +50,33 @@ function makeDataDir({ withDb = true, withUpdaterState = false, withMarker = fal
   }
   if (withDb) {
     const db = openDatabase(path.join(dir, 'messages.sqlite'));
-    db.exec(`CREATE TABLE IF NOT EXISTS messages (
-      chat_key TEXT NOT NULL, id INTEGER NOT NULL, mid TEXT, ts INTEGER NOT NULL,
-      sender_id TEXT, sender_name TEXT, text TEXT NOT NULL, self INTEGER NOT NULL DEFAULT 0,
-      reply TEXT, media TEXT NOT NULL DEFAULT '[]', mentions_self INTEGER NOT NULL DEFAULT 0,
-      target_user_id TEXT NOT NULL DEFAULT '', event_kind TEXT NOT NULL DEFAULT 'message',
-      state TEXT NOT NULL DEFAULT 'pending', lease_id TEXT, attempts INTEGER NOT NULL DEFAULT 0,
-      available_at INTEGER NOT NULL DEFAULT 0, error TEXT
-    )`);
-    const now = Date.now();
-    // outboundAgoMs = null 表示"库里从来没有出站记录"（模型未配/从未成功发出的部署）
-    if (outboundAgoMs !== null) {
-      db.prepare('INSERT INTO messages (chat_key, id, ts, text, self) VALUES (?, ?, ?, ?, 1)').run('group:1', 1, now - outboundAgoMs, 'hi');
-    }
-    // inboundAgoMs = null 表示"库里从来没有入站记录"；
-    // inboundAvailableInMs = null 表示 available_at=0（真实入库的默认值：立即到期）
-    if (inboundAgoMs !== null) {
-      const availableAt = inboundAvailableInMs === null ? 0 : now + inboundAvailableInMs;
-      db.prepare('INSERT INTO messages (chat_key, id, ts, text, self, state, available_at) VALUES (?, ?, ?, ?, 0, ?, ?)')
-        .run('group:1', 2, now - inboundAgoMs, '有人吗', inboundState, availableAt);
-    }
-    // 额外的历史入站行（例如"窗口外的旧 failed 不追打"用例）
-    if (extraInbound) {
-      db.prepare('INSERT INTO messages (chat_key, id, ts, text, self, state, available_at) VALUES (?, ?, ?, ?, 0, ?, ?)')
-        .run('group:1', 3, now - extraInbound.agoMs, '旧消息', extraInbound.state, 0);
-    }
-    db.close();
+    try {
+      db.exec(`CREATE TABLE IF NOT EXISTS messages (
+        chat_key TEXT NOT NULL, id INTEGER NOT NULL, mid TEXT, ts INTEGER NOT NULL,
+        sender_id TEXT, sender_name TEXT, text TEXT NOT NULL, self INTEGER NOT NULL DEFAULT 0,
+        reply TEXT, media TEXT NOT NULL DEFAULT '[]', mentions_self INTEGER NOT NULL DEFAULT 0,
+        target_user_id TEXT NOT NULL DEFAULT '', event_kind TEXT NOT NULL DEFAULT 'message',
+        state TEXT NOT NULL DEFAULT 'pending', lease_id TEXT, attempts INTEGER NOT NULL DEFAULT 0,
+        available_at INTEGER NOT NULL DEFAULT 0, error TEXT
+      )`);
+      const now = Date.now();
+      // outboundAgoMs = null 表示"库里从来没有出站记录"（模型未配/从未成功发出的部署）
+      if (outboundAgoMs !== null) {
+        db.prepare('INSERT INTO messages (chat_key, id, ts, text, self) VALUES (?, ?, ?, ?, 1)').run('group:1', 1, now - outboundAgoMs, 'hi');
+      }
+      // inboundAgoMs = null 表示"库里从来没有入站记录"；
+      // inboundAvailableInMs = null 表示 available_at=0（真实入库的默认值：立即到期）
+      if (inboundAgoMs !== null) {
+        const availableAt = inboundAvailableInMs === null ? 0 : now + inboundAvailableInMs;
+        db.prepare('INSERT INTO messages (chat_key, id, ts, text, self, state, available_at) VALUES (?, ?, ?, ?, 0, ?, ?)')
+          .run('group:1', 2, now - inboundAgoMs, '有人吗', inboundState, availableAt);
+      }
+      // 额外的历史入站行（例如"窗口外的旧 failed 不追打"用例）
+      if (extraInbound) {
+        db.prepare('INSERT INTO messages (chat_key, id, ts, text, self, state, available_at) VALUES (?, ?, ?, ?, 0, ?, ?)')
+          .run('group:1', 3, now - extraInbound.agoMs, '旧消息', extraInbound.state, 0);
+      }
+    } finally { db.close(); }
   }
   if (withUpdaterState) {
     fs.writeFileSync(path.join(dir, 'auto-update.json'), JSON.stringify({ status: 'failed', error: 'boom' }));
@@ -109,7 +113,6 @@ test('docker-socket：主进程被 NNP 加固时报红并指向修法，不再�
   } finally {
     if (prevHost === undefined) delete process.env.DOCKER_HOST;
     else process.env.DOCKER_HOST = prevHost;
-    fs.rmSync(dir, { recursive: true, force: true });
   }
 });
 
@@ -128,16 +131,12 @@ test('docker-socket：主进程未加固且 sudo -n docker 可用 → 报"走回
       fs.writeFileSync(sock, '');
       fs.chmodSync(sock, 0o000);
       process.env.DOCKER_HOST = `unix://${sock}`;
-      try {
-        const r = await runHealthCheck({
-          dataDir: dir, fetchImpl: okFetch, statfs: okStatfs, notify: null,
-          service: 'qq-agent-linux.service', noNewPrivsStatus: false,
-          sudoDockerProbe: () => sudoOk
-        });
-        return r.checks.find((c) => c.name === 'docker-socket');
-      } finally {
-        fs.rmSync(dir, { recursive: true, force: true });
-      }
+      const r = await runHealthCheck({
+        dataDir: dir, fetchImpl: okFetch, statfs: okStatfs, notify: null,
+        service: 'qq-agent-linux.service', noNewPrivsStatus: false,
+        sudoDockerProbe: () => sudoOk
+      });
+      return r.checks.find((c) => c.name === 'docker-socket');
     };
     const fallback = await run(true);
     assert.equal(fallback.ok, true, '有可用的 sudo 回退就不能报红（否则是永不过期的误报）');
@@ -499,7 +498,6 @@ test('巡检：探测带超时，挂死的服务拖不住整轮', async () => {
   assert.ok(elapsed < 5000, `整轮巡检不该被挂死服务拖住，实测 ${elapsed}ms`);
   assert.equal(r.healthy, false);
   assert.equal(r.code, 1);
-  fs.rmSync(dir, { recursive: true, force: true });
 });
 
 test('预算策略 block 时同样豁免"到期未处理"（保留未读是设计使然，不该误报停滞）', async () => {
@@ -610,8 +608,8 @@ test('巡检：明确移出 allow 清单的会话，pending 堆积不算收发�
   const dir = makeDataDir({ withDb: true });
   const old = Date.now() - 2 * 60 * 60 * 1000;
   const db = openDatabase(path.join(dir, 'messages.sqlite'));
-  db.prepare("UPDATE messages SET ts=?, available_at=0 WHERE self=0").run(old);
-  db.close();
+  try { db.prepare("UPDATE messages SET ts=?, available_at=0 WHERE self=0").run(old); }
+  finally { db.close(); }
   fs.writeFileSync(path.join(dir, 'config.json'), JSON.stringify({
     allow: { groups: ['999'], private: [] }
   }));

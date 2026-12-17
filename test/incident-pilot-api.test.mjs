@@ -32,7 +32,7 @@ test('incident infrastructure stays active and versions chat controls', async (t
   const app = createApp({ log: () => {} });
   t.after(async () => {
     await app.stop();
-    fs.rmSync(root, { recursive: true, force: true });
+    await fs.promises.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   });
   await app.start();
   const request = async (route, { method = 'GET', body } = {}) => {

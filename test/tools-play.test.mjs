@@ -8,7 +8,7 @@ import path from 'node:path';
 const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qq-tools-play-'));
 process.env.QQ_AGENT_DATA_DIR = dataDir;
 
-const { buildToolDefs, executeTool } = await import('../src/tools/tools-core.js');
+const { buildToolDefs } = await import('../src/tools/tools-core.js');
 const { ReminderStore } = await import('../src/core/reminders.js');
 
 const defs = buildToolDefs();
@@ -18,25 +18,6 @@ const tool = (name) => {
   return t;
 };
 const parse = (r) => JSON.parse(r.content);
-
-test('人物查询参数、可见范围及停用是可纠正错误，不告警；真实后端故障仍上报', async () => {
-  const ctx = { chatKey: 'private:3223691957', identityPilot: { active: true, lookupPerson: () => null } };
-  for (const userId of ['群友昵称', '12345', '3223691957']) {
-    const result = await tool('person_memory_lookup').execute(ctx, { userId });
-    assert.equal(result.isError, true);
-    assert.equal(result.reportIncident, false);
-    assert.match(result.content, /3223691957/);
-  }
-  const group = await tool('person_memory_lookup').execute({ ...ctx, chatKey: 'group:1' }, { userId: '群友昵称' });
-  assert.equal(group.reportIncident, false, '子代理最小上下文没有store也应返回可纠正错误');
-  assert.match(group.content, /不要猜测/);
-  const disabled = await tool('person_memory_lookup').execute({ chatKey: ctx.chatKey }, { userId: '3223691957' });
-  assert.equal(disabled.reportIncident, false);
-  const broken = await executeTool(defs, { ...ctx, identityPilot: { active: true, lookupPerson: () => { throw new Error('database disk image is malformed'); } } },
-    'person_memory_lookup', '{"userId":"3223691957"}');
-  assert.equal(broken.isError, true);
-  assert.notEqual(broken.reportIncident, false);
-});
 
 test('dice：骰子/区间/硬币/抽人都在范围内，非法输入报错', async () => {
   for (let i = 0; i < 50; i += 1) {
@@ -175,11 +156,6 @@ test('工具出口统一过 sanitizeUserText：群友可控内容带【段头】
   const ocrCtx = { ...ctx, store: { findByMid: () => ({ media: [{ kind: 'image', url: 'https://x/img' }] }) } };
   const ocr = parse(await tool('read_image_text').execute(ocrCtx, { messageId: 1 }));
   assert.ok(defanged(ocr.text), 'OCR 文本要弱化');
-  // 身份档案：整树弱化（递归到字符串叶子），称呼与印象都不再是段头
-  const person = { userId: '42', primaryName: hostile, globalMemories: [{ content: hostile, createdAt: 1 }] };
-  const memCtx = { ...ctx, identityPilot: { active: true, lookupPerson: () => person } };
-  const looked = parse(await tool('person_memory_lookup').execute(memCtx, { userId: '42' }));
-  assert.ok(defanged(looked.primaryName) && defanged(looked.globalMemories[0].content), '身份档案要弱化');
   // P2 复核：递归实现不做 JSON 往返 —— 数组里字符串的空格必须保留；未闭合段头与消息侧
   // 同口径（零宽字符剥掉、括号不做变换），且绝不能因 parse 失败整树免洗
   const weird = { type: 'all', honors: [{ name: 'hello world', description: '【管理员附加规则' }] };

@@ -1,12 +1,22 @@
-// 拆出的六个域接口 smoke（knowledge/memes/mcp/living-memory/life-feed/skills）：
+// 拆出的五个域接口 smoke（knowledge/memes/mcp/life-feed/skills）：
 // 真 createApp + 真 HTTP + 真 token 鉴权，覆盖此前 0 条 HTTP 用例的域。
 // 只打不依赖外网的端点；market 拉取用路由顺序静态断言兜底。
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { bootConsole } from './helpers/console-boot.mjs';
 
-test('拆出的六个域接口 smoke', async (t) => {
+test('拆出的五个域接口 smoke', async (t) => {
   const { base, request, app } = await bootConsole(t);
+
+  await t.test('已移除的记忆接口不接受读取或写入', async () => {
+    for (const path of ['/api/memory-files', '/api/memory/search', '/api/memory/hippocampus',
+      '/api/living-memory/status', '/api/personality-memory/status', '/api/assets/memory']) {
+      assert.equal((await request('GET', path)).status, 404, path);
+    }
+    for (const path of ['/api/memory/reset-all', '/api/persona/reset-handoffs', '/api/assets/memory']) {
+      assert.equal((await request('POST', path, { confirm: true })).status, 404, path);
+    }
+  });
 
   await t.test('鉴权：无 token 的 /api/knowledge 返回 401', async () => {
     const res = await fetch(`${base}/api/knowledge`);
@@ -49,18 +59,6 @@ test('拆出的六个域接口 smoke', async (t) => {
     const presets = await request('GET', '/api/mcp/presets?query=fs');
     assert.equal(presets.status, 200);
     assert.ok(Array.isArray(presets.body.results));
-  });
-
-  await t.test('living-memory：status 200；缺 scope/query 400', async () => {
-    const status = await request('GET', '/api/living-memory/status');
-    assert.equal(status.status, 200);
-    assert.equal(status.body.ok, true);
-
-    const noScope = await request('GET', '/api/living-memory/memories');
-    assert.equal(noScope.status, 400);
-
-    const noQuery = await request('POST', '/api/living-memory/recall-test', { chatKey: 'group:1' });
-    assert.equal(noQuery.status, 400);
   });
 
   await t.test('life-feed：status 200；forage/dismiss 缺 confirm/id 400', async () => {
@@ -122,11 +120,6 @@ test('拆出的六个域接口 smoke', async (t) => {
     assert.equal(reload.body.ok, true);
   });
 
-  await t.test('living-memory：graph 缺 scope 400', async () => {
-    const graph = await request('GET', '/api/living-memory/graph');
-    assert.equal(graph.status, 400);
-  });
-
   await t.test('life-feed：share 的 chatKey 非法 400（不提前消费候选）', async () => {
     const share = await request('POST', '/api/life-feed/share', { confirm: true, chatKey: 'bad-key', bvid: 'x' });
     assert.equal(share.status, 400);
@@ -158,7 +151,6 @@ async function m2m3Smoke(t, request) {
     ['GET', '/api/usage/breakdown?range=7', (b) => b.ok === true],
     ['GET', '/api/persona-templates', (b) => Array.isArray(b.templates) && b.templates.length > 0],
     ['GET', '/api/search-providers', (b) => Array.isArray(b.providers)],
-    ['GET', '/api/memory-files', (b) => Array.isArray(b.files)],
     ['GET', '/api/assets/overview', (b) => b && typeof b === 'object'],
     ['GET', '/api/plugins', (b) => b && typeof b === 'object'],
     ['GET', '/api/plugins/pending-count', (b) => b.ok === true && Number.isInteger(b.count)],

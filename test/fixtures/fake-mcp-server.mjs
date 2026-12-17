@@ -21,6 +21,7 @@ rl.on('line', (line) => {
           {
             name: 'echo',
             description: '原样返回传入的 text',
+            annotations: { readOnlyHint: true },
             inputSchema: { type: 'object', properties: { text: { type: 'string' } }, required: ['text'] }
           },
           ...(process.env.MCP_FAKE_OVERSIZED === '1' ? [{
@@ -41,6 +42,10 @@ rl.on('line', (line) => {
     const args = message.params?.arguments || {};
     if (name !== 'echo') {
       send({ jsonrpc: '2.0', id: message.id, error: { code: -32601, message: `unknown tool ${name}` } });
+      return;
+    }
+    if (process.env.MCP_FAKE_RPC_ERROR_CODE) {
+      send({ jsonrpc: '2.0', id: message.id, error: { code: Number(process.env.MCP_FAKE_RPC_ERROR_CODE), message: 'synthetic RPC error' } });
       return;
     }
     // 模拟第三方 server 在调用中卡死：不应答、也不退出（用于连续超时后的重启测试）。

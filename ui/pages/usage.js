@@ -15,9 +15,8 @@ import {
 } from '../core/format.js';
 import { state } from '../core/state.js';
 import { openPriceDialog } from './settings.js';
-const FEATURE_LABELS = { chat: '聊天', hippocampus: '海马消化', 'personality-extract': '人格提取',
-  'personality-review': '人格核验', 'living-memory': '长期记忆提炼', 'memory-consolidation': '记忆整理',
-  'group-digest': '群日报', 'admin-briefing': '管理员早报', perception: '感知唤醒', subagent: '子代理',
+const FEATURE_LABELS = { chat: '聊天',
+  'group-digest': '群日报', 'admin-briefing': '管理员早报', subagent: '子代理',
   external: '其他后台', unattributed: '历史未分类' };
 /** 设置页「远程价格表」状态行：来源（在线/缓存/内置）、时间、条目数、错误。 */
 /**
@@ -650,6 +649,10 @@ function renderUsagePage(stats, st, prices) {
           指定价格后本页会自动重算：<b>设置 → 模型价格</b>（开关关掉后可按模型/渠道手填，或配远程价格表）。</div>
       </div>
 
+      ${stats.cacheGroups?.length ? `<section><h3 class="usage-h3">聊天调用缓存</h3>
+        <table class="usage-table"><thead><tr><th>后端 / 模型 / 会话模式</th><th>已报告 / 调用</th><th>命中率</th><th>未缓存输入 Token（已报告）</th></tr></thead>
+        <tbody>${stats.cacheGroups.map(g => `<tr><td>${esc([g.backend, g.model, g.mode].join(' / '))}</td><td>${fmtTok(g.reported)} / ${fmtTok(g.calls)}</td><td>${g.input ? (100 * g.cached / g.input).toFixed(1) + '%' : '—'}</td><td>${g.reported ? fmtTok(g.input - g.cached) : '未报告'}</td></tr>`).join('')}</tbody></table>
+      </section>` : ''}
       <div data-block="days">
         <h3 class="usage-h3">按天</h3>
         <table class="usage-table clickable" data-table="days">

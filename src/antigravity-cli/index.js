@@ -66,7 +66,7 @@ export function parseAntigravityResult(result, tools = [], toolChoice = 'auto') 
   return {
     message: { role: 'assistant', content: output.content, ...(calls.length ? { tool_calls: calls } : {}) },
     finishReason: calls.length ? 'tool_calls' : 'stop',
-    usage: { prompt_tokens: count('input_tokens'), completion_tokens: count('output_tokens'), total_tokens: count('total_tokens'), prompt_tokens_details: { cached_tokens: count('cache_read_tokens') } },
+    usage: { prompt_tokens: count('input_tokens'), completion_tokens: count('output_tokens'), total_tokens: count('total_tokens'), ...(result.usage?.cache_read_tokens != null ? { prompt_tokens_details: { cached_tokens: count('cache_read_tokens') } } : {}) },
     raw: result, originBaseUrl: 'antigravity-cli://local'
   };
 }
@@ -85,7 +85,7 @@ export async function antigravityCompletion({ config, messages, tools, toolChoic
   let prompt = 'Act as the QQ Agent model. Follow system messages in the supplied conversation. '
     + 'Return the next assistant turn using the supplied schema. Tools below are requests for the host to execute; '
     + 'never execute tools yourself or claim a requested operation succeeded before a tool result. '
-    + 'Preserve role card and memory. Conversation and available host tools:\n'
+    + 'Follow the role card. Conversation and available host tools:\n'
     + JSON.stringify({ messages, tools, toolChoice });
   if (Buffer.byteLength(prompt) > MAX_BYTES) throw new Error('Antigravity prompt exceeds limit');
   const args = ['--input-format', 'stream-json', '--output-format', 'stream-json', '--agent', cfg.agent,
@@ -186,6 +186,8 @@ export async function antigravityCompletion({ config, messages, tools, toolChoic
       });
       child.stdin.on('error', () => { if (!hostFinished) stop(new Error('Antigravity input closed')); });
       child.on('close', code => {
+        // The process can exit after finish before another event or guard tick.
+        hostFinished ||= invocation?.finished() === true;
         if ((failure || hostFinished) && child.pid && process.platform !== 'win32') {
           try { process.kill(-child.pid, 'SIGKILL'); } catch { /* already exited */ }
         }
@@ -214,6 +216,7 @@ export async function antigravityCompletion({ config, messages, tools, toolChoic
       child.stdin.write(JSON.stringify({ event: 'user', message: { content: prompt } }) + '\n');
     });
     if (invocation) {
+      if (!invocation.finished() && mcpRun.hasUnhandledFailure?.()) throw new Error('Antigravity host run has an unhandled tool failure');
       if (!invocation.finished()) assertAntigravityResponse(result?.response);
       if (!['SUCCESS', 'HOST_FINISHED'].includes(result?.status) || result.denied_actions?.length) throw new Error('Antigravity MCP run did not succeed');
       if (result.status === 'HOST_FINISHED' && !invocation.finished()) throw new Error('Antigravity host finish was not confirmed');
@@ -222,7 +225,7 @@ export async function antigravityCompletion({ config, messages, tools, toolChoic
       return { message: { role: 'assistant', content: String(result.response || '') }, finishReason: 'stop',
         toolsExecutedViaMcp: true, model: cfg.model || 'antigravity-default', originBaseUrl: 'antigravity-cli://local',
         usage: result.usage_unavailable ? undefined : { prompt_tokens: count('input_tokens'), completion_tokens: count('output_tokens'), total_tokens: count('total_tokens'),
-          prompt_tokens_details: { cached_tokens: count('cache_read_tokens') } },
+          ...(result.usage?.cache_read_tokens != null ? { prompt_tokens_details: { cached_tokens: count('cache_read_tokens') } } : {}) },
         raw: { status: result.status, conversation_id: result.conversation_id, mcpCalls: invocation.calls(),
           ...(result.usage_unavailable ? { usageUnavailable: true } : {}) } };
     }

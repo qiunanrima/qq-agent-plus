@@ -27,7 +27,6 @@ function makeInstance(t, { onExceed, spentYuan = 99 }) {
     budget: { enabled: true, dailyYuan: 0.01, onExceed }
   };
   cfg.allow.groups = ['1'];
-  cfg.memory.consolidateEnabled = false;
   cfg.sticker.enabled = false;
   cfg.pacing = { ...(cfg.pacing || {}), enabled: true, scope: 'group', minWakeMinutes: 5, defaultWakeMinutes: 5 };
   setRuntimeConfig(cfg);
@@ -126,7 +125,6 @@ test('P2-8（行为）：缺 id 的原生 tool_calls 会被补齐，下一轮 as
   cfg.runtime = { ...cfg.runtime, mode: 'active' };
   cfg.api = { ...cfg.api, model: 'test-model', baseUrl: 'https://api.example/v1', apiKey: 'k' };
   cfg.allow.groups = ['1'];
-  cfg.memory.consolidateEnabled = false;
   cfg.sticker.enabled = false;
   setRuntimeConfig(cfg);
   const store = new ChatStore(0, {

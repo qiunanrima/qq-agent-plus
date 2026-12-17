@@ -483,7 +483,7 @@ for (const [chatKey, enabled] of [['private:2', true], ['private:2', false], ['g
     cfg.allow.groups = ['1'];
     cfg.platform.privateFileSend = enabled;
     cfg.api.model = 'test'; cfg.api.baseUrl = 'https://model.invalid';
-    cfg.sticker.enabled = false; cfg.memory.consolidateEnabled = false;
+    cfg.sticker.enabled = false;
     setRuntimeConfig(cfg);
     const sessions = new SessionRegistry();
     let textSends = 0;

@@ -26,7 +26,7 @@ const fmtYuan = (n) => {
 };
 
 // 统一按 **Asia/Shanghai** 显示：服务端业务时间（说说排期、日报、提醒）一律按上海时间解释，
-// 另外三处显示（impressionMetaLabel / moments 定时提醒 / status 时间控制）也都钉死了时区，
+// 其他时间显示（moments 定时提醒 / status 时间控制）也都钉死了时区，
 // 只有覆盖面最广的这个用浏览器本地时区 —— 管理员从非 UTC+8 的机器打开控制台时，
 // 同一屏会出现两套时间线（2026-10-03 全量审查）。格式化器缓存一次，别每次调用重建。
 const TIME_FMT = new Intl.DateTimeFormat('zh-CN', {
@@ -36,7 +36,6 @@ const TIME_FMT = new Intl.DateTimeFormat('zh-CN', {
 
 function fmtTime(ts) {
   // 坏值（负数/纳秒级/非数字）会让 toLocaleString 抛 RangeError，整页挂掉 → 兜底成 '-'
-  // （与 impressionMetaLabel 的 ?? 兜底同一口径，那个坑本仓已经踩过一次）
   const n = Number(ts);
   if (!Number.isFinite(n) || n <= 0 || n > 8.64e15) return '-';
   const p = (x) => String(x).padStart(2, '0');
@@ -659,19 +658,6 @@ function clampInt(raw, min, max, fallback) {
   return Math.min(max, Math.max(min, Math.round(n)));
 }
 
-/**
- * 记忆"发现新人"门槛的取值口径（与「每小时最多转写」一致）：
- * 清空 / 非法输入保持原值；0 或负数回默认；其余按 [1, max] 收口 ——
- * 手输 9999 会存进配置并让"发现新人"事实上永久失效，右端必须夹住。
- */
-function memThreshold(rawValue, current, max, fallback) {
-  const raw = String(rawValue ?? '').trim();
-  if (raw === '') return Number(current) || fallback;
-  const n = Number(raw);
-  if (!Number.isFinite(n) || n <= 0) return fallback;
-  return Math.min(max, Math.round(n));
-}
-
 /*
  * 滑条换算（前端显示用）。
  *
@@ -804,7 +790,7 @@ export {
   asrHostOf, asrServiceOf, asrServiceOptions, asrSlotOf, chatNameOf, clampInt, effectivePriceFor, fmtClock, fmtRate,
   fmtRemainingMs, fmtTime, fmtTok, fmtTokens, fmtWaitRemain, fmtYuan, formatChatTitle, formatElapsed,
   formatMinimalMarkdown, formatReleaseNotes, formatRevision, groupSliderPosForUi, hasOwnPrice, hostOfUrl, initialServiceNote,
-  legacyServiceDeployed, matchPriceTable, memThreshold, mulOf, normalizeAsrMax, normalizeImageGenMax, normalizeStickerMax,
+  legacyServiceDeployed, matchPriceTable, mulOf, normalizeAsrMax, normalizeImageGenMax, normalizeStickerMax,
   normalizeStickerCollectMax,
   onebotIssueText, onebotStatusLineHtml, paramActiveForProbability, parseList, priceTxt, segOfProbability,
   serviceTileState, serviceUrl, sliderDesc, sliderToTierUI, sliderToTierUI_tierToSlider,

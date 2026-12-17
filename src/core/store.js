@@ -1,4 +1,4 @@
-import { initializeSchema, normalizeSynchronous } from './store-schema.js';
+import { normalizeSynchronous } from './store-schema.js';
 import { entry, threadEntry } from './store-rows.js';
 import { searchPersonHistory } from './person-history.js';
 import { isExternalChat } from '../channels/registry.js';
@@ -20,6 +20,7 @@ function normalizeMid(value) {
   return String(value ?? '').trim().replace(/^(?:#+|collected_)+/, '').trim();
 }
 
+
 export class ChatStore {
   constructor(maxPerChat = 0, { dataDir = DATA_DIR, filename, synchronous = 'FULL' } = {}) {
     this.maxPerChat = Math.max(0, Number(maxPerChat) || 0);
@@ -35,7 +36,107 @@ export class ChatStore {
     );
     // journal_mode/synchronous 是本库既有持久化口径（WAL 会产生 -wal/-shm，manage.sh backup
     // 对本库走一致性快照）；busy_timeout/foreign_keys 由 core/sqlite.js 统一设置
-    initializeSchema(this.db, synchronous);
+    this.db.exec(`
+      PRAGMA journal_mode=WAL;
+      PRAGMA synchronous=${normalizeSynchronous(synchronous)};
+      CREATE TABLE IF NOT EXISTS chats (chat_key TEXT PRIMARY KEY, next_id INTEGER NOT NULL DEFAULT 1);
+      CREATE TABLE IF NOT EXISTS messages (
+        chat_key TEXT NOT NULL, id INTEGER NOT NULL, mid TEXT, ts INTEGER NOT NULL,
+        sender_id TEXT, sender_name TEXT, text TEXT NOT NULL, self INTEGER NOT NULL DEFAULT 0,
+        reply TEXT, media TEXT NOT NULL DEFAULT '[]',
+        mentions_self INTEGER NOT NULL DEFAULT 0,
+        target_user_id TEXT NOT NULL DEFAULT '',
+        event_kind TEXT NOT NULL DEFAULT 'message',
+        state TEXT NOT NULL DEFAULT 'pending', lease_id TEXT, attempts INTEGER NOT NULL DEFAULT 0,
+        available_at INTEGER NOT NULL DEFAULT 0, error TEXT,
+        deferred_at INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (chat_key, id), UNIQUE (chat_key, mid)
+      );
+      CREATE INDEX IF NOT EXISTS messages_pending ON messages(chat_key, state, available_at, id);
+      -- getChatMeta 在每条入站消息和 5 秒 tick 上都会跑；failed/held 用更窄的 partial
+      -- 索引，避免每次计数都扫整段会话历史。
+      CREATE INDEX IF NOT EXISTS messages_failed ON messages(chat_key) WHERE state='failed';
+      CREATE INDEX IF NOT EXISTS messages_held ON messages(chat_key) WHERE state='held';
+      -- getChatMeta 取"最新一条"按 ts 排序（历史导入的 ts 可能乱序）；没有这个索引
+      -- 时 SQLite 要对整个会话做临时排序。
+      CREATE INDEX IF NOT EXISTS messages_chat_ts ON messages(chat_key, ts DESC, id DESC);
+      -- 成员表/@昵称解析按 sender 取最新一条；没有它会在会话历史里反复求 MAX(id)。
+      CREATE INDEX IF NOT EXISTS messages_member_latest ON messages(chat_key, sender_id, id DESC) WHERE self=0;
+      -- 群聊/私聊共用上下文按 ts 跨会话取最新 N 条；不加这条会每次唤醒全表扫描 + 排序
+      -- （messages_chat_ts 以 chat_key 开头，跨会话的 ORDER BY ts 用不上）。
+      CREATE INDEX IF NOT EXISTS messages_ts ON messages(ts DESC, id DESC);
+      CREATE TABLE IF NOT EXISTS runs (
+        id TEXT PRIMARY KEY, chat_key TEXT NOT NULL, state TEXT NOT NULL,
+        expires_at INTEGER NOT NULL, error TEXT
+      );
+      CREATE UNIQUE INDEX IF NOT EXISTS one_lease_per_chat ON runs(chat_key) WHERE state='leased';
+      -- 5 秒一次的 recoverExpired 全表扫（state='leased' AND expires_at<=?）：没有这个索引
+      -- 时随 runs 行数线性变慢，而 runs 是全仓唯一没有回收纪律的账本（2026-10-07 复审）。
+      CREATE INDEX IF NOT EXISTS runs_leased_expiry ON runs(state, expires_at);
+      CREATE TABLE IF NOT EXISTS outbox (
+        id TEXT PRIMARY KEY, run_id TEXT, chat_key TEXT NOT NULL,
+        state TEXT NOT NULL, payload TEXT NOT NULL, message_id TEXT, error TEXT,
+        created_at INTEGER NOT NULL DEFAULT 0
+      );
+      -- getChatMeta 每 5 秒扫 outbox(chat_key,state)；没有索引会随历史行线性变慢。
+      CREATE INDEX IF NOT EXISTS outbox_chat_state ON outbox(chat_key, state);
+      -- Content-free receipts survive normal outbox cleanup, so a protocol
+      -- echo cannot put a private tool result back into ordinary chat history.
+      CREATE TABLE IF NOT EXISTS private_message_receipts (
+        chat_key TEXT NOT NULL, message_id TEXT NOT NULL,
+        PRIMARY KEY(chat_key,message_id)
+      );
+      -- held 自动释放按 run_id 查这批外发是否已终结；没有它每个 held 批次都扫全表。
+      CREATE INDEX IF NOT EXISTS outbox_run_state ON outbox(run_id, state);
+      -- 全局 state 统计/年龄查询用；outbox_chat_state 以 chat_key 开头用不上。
+      CREATE INDEX IF NOT EXISTS outbox_state_created ON outbox(state, created_at);
+      CREATE TABLE IF NOT EXISTS conversation_threads (
+        chat_key TEXT PRIMARY KEY, thread_id TEXT NOT NULL,
+        mode TEXT NOT NULL DEFAULT 'threaded', state TEXT NOT NULL,
+        disposition TEXT NOT NULL DEFAULT 'active',
+        topic TEXT NOT NULL DEFAULT '', participant_ids TEXT NOT NULL DEFAULT '[]',
+        opened_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+        last_human_at INTEGER NOT NULL DEFAULT 0, last_agent_at INTEGER NOT NULL DEFAULT 0,
+        engaged_until INTEGER NOT NULL DEFAULT 0, idle_deadline INTEGER NOT NULL DEFAULT 0,
+        hard_deadline INTEGER NOT NULL DEFAULT 0, resume_armed_until INTEGER NOT NULL DEFAULT 0,
+        expires_at INTEGER NOT NULL DEFAULT 0,
+        last_message_id INTEGER NOT NULL DEFAULT 0, version INTEGER NOT NULL DEFAULT 1,
+        prompt_hash TEXT NOT NULL DEFAULT '', transcript_chars INTEGER NOT NULL DEFAULT 0,
+        prompt_tokens INTEGER NOT NULL DEFAULT 0,
+        close_reason TEXT
+      );
+      CREATE INDEX IF NOT EXISTS conversation_threads_expiry
+        ON conversation_threads(state, expires_at);
+      CREATE TABLE IF NOT EXISTS thread_turns (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, thread_id TEXT NOT NULL,
+        chat_key TEXT NOT NULL, run_id TEXT, sequence INTEGER NOT NULL,
+        message_json TEXT NOT NULL, created_at INTEGER NOT NULL,
+        UNIQUE(thread_id, sequence)
+      );
+      CREATE INDEX IF NOT EXISTS thread_turns_lookup
+        ON thread_turns(thread_id, sequence);
+      CREATE TABLE IF NOT EXISTS chat_decisions (
+        id INTEGER PRIMARY KEY, chat_key TEXT NOT NULL, decision_json TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS chat_decisions_recent ON chat_decisions(chat_key, id DESC);
+      CREATE TABLE IF NOT EXISTS migrations (name TEXT PRIMARY KEY);
+      -- 出站副作用账本（docs/EFFECT-LEDGER.md）：所有"对外做了一件事"的操作
+      -- 在执行前 planned、结果确定后结算；unknown 是终态，绝不自动重试。
+      -- 与 outbox 的区别：outbox 只覆盖走发送队列的消息，账本覆盖日报/提醒/游戏终局等
+      -- 业务动作，幂等键由业务给（如 digest:<群>:<日期>）。
+      CREATE TABLE IF NOT EXISTS effects (
+        id TEXT PRIMARY KEY,
+        kind TEXT NOT NULL,
+        chat_key TEXT NOT NULL DEFAULT '',
+        idem_key TEXT NOT NULL,
+        state TEXT NOT NULL,
+        detail TEXT NOT NULL DEFAULT '{}',
+        created_at INTEGER NOT NULL,
+        settled_at INTEGER NOT NULL DEFAULT 0
+      );
+      CREATE UNIQUE INDEX IF NOT EXISTS effects_kind_idem ON effects(kind, idem_key);
+      CREATE INDEX IF NOT EXISTS effects_state_created ON effects(state, created_at);
+    `);
     ensureColumn(this.db, 'conversation_threads', 'mode', "TEXT NOT NULL DEFAULT 'threaded'");
     ensureColumn(this.db, 'conversation_threads', 'disposition', "TEXT NOT NULL DEFAULT 'active'");
     ensureColumn(this.db, 'conversation_threads', 'idle_deadline', 'INTEGER NOT NULL DEFAULT 0');
@@ -349,7 +450,6 @@ export class ChatStore {
         mode: thread.mode,
         state: thread.state,
         disposition: thread.disposition,
-        topic: thread.topic,
         participantCount: thread.participantIds.length,
         engagedUntil: thread.engagedUntil,
         idleDeadline: thread.idleDeadline,
@@ -802,10 +902,27 @@ export class ChatStore {
   }
 
   finishSend(id, { messageId, error, outcome = 'unknown' } = {}) {
-    const state = error ? (outcome === 'failed' ? 'failed' : 'unknown') : 'sent';
-    this.db.prepare('UPDATE outbox SET state=?,message_id=?,error=? WHERE id=?')
-      .run(state, messageId == null ? null : String(messageId),
-        error ? String(error).slice(0, 1000) : null, id);
+    return this.#transaction(() => {
+      const entry = this.db.prepare('SELECT chat_key,payload FROM outbox WHERE id=?').get(id);
+      const privateContext = entry && JSON.parse(entry.payload).privateContext === true;
+      if (privateContext && messageId != null) {
+        this.db.prepare('INSERT OR IGNORE INTO private_message_receipts VALUES (?,?)').run(entry.chat_key, String(messageId));
+      }
+      if (privateContext && messageId == null && !error) error = 'PRIVATE_RECEIPT_MISSING';
+      const state = error ? (outcome === 'failed' ? 'failed' : 'unknown') : 'sent';
+      this.db.prepare('UPDATE outbox SET state=?,message_id=?,error=? WHERE id=?')
+        .run(state, messageId == null ? null : String(messageId),
+          error ? String(error).slice(0, 1000) : null, id);
+    });
+  }
+
+  isPrivateContextMessage(chatKey, messageId) {
+    if (messageId != null && this.db.prepare('SELECT 1 FROM private_message_receipts WHERE chat_key=? AND message_id=?')
+      .get(chatKey, String(messageId))) return true;
+    // Without a receipt a self echo may belong to an in-flight or ambiguous
+    // private send. Ordinary sends already append their own history records.
+    return this.db.prepare("SELECT payload FROM outbox WHERE chat_key=? AND state IN ('sending','unknown')")
+      .all(chatKey).some(entry => JSON.parse(entry.payload).privateContext === true);
   }
 
   /**
@@ -1085,13 +1202,6 @@ export class ChatStore {
       return changed;
     });
   }
-  contextResetSnapshot() {
-    return {
-      threads: this.db.prepare('SELECT * FROM conversation_threads').all(),
-      turns: this.db.prepare('SELECT * FROM thread_turns').all(),
-      checkpoints: this.db.prepare('SELECT * FROM thread_checkpoints').all()
-    };
-  }
   createResetBackup(file) {
     this.db.prepare('VACUUM INTO ?').run(file);
     fs.chmodSync(file, 0o600);
@@ -1124,7 +1234,7 @@ export class ChatStore {
   clearAllContext() {
     return this.#transaction(() => {
       const threads = Number(this.db.prepare('SELECT COUNT(*) AS n FROM conversation_threads').get().n);
-      this.db.exec('DELETE FROM thread_turns; DELETE FROM thread_checkpoints; DELETE FROM conversation_threads;');
+      this.db.exec('DELETE FROM thread_turns; DELETE FROM conversation_threads;');
       return { threads };
     });
   }
@@ -1173,9 +1283,9 @@ export class ChatStore {
         VALUES (?,?,?,?,?,?)`);
       let chars = 0;
       for (const message of messages) {
-        const json = JSON.stringify(message);
-        chars += json.length;
-        insert.run(threadId, chatKey, runId || null, ++sequence, json, Date.now());
+        const content = JSON.stringify(message);
+        chars += content.length;
+        insert.run(threadId, chatKey, runId || null, ++sequence, content, Date.now());
       }
       const total = (Number(row.transcript_chars) || 0) + chars;
       this.db.prepare(`UPDATE conversation_threads SET transcript_chars=?,
@@ -1191,7 +1301,7 @@ export class ChatStore {
     const messages = [];
     for (const row of rows) {
       try {
-        const message = JSON.parse(row.message_json);
+        const { unifiedMemoryState, ...message } = JSON.parse(row.message_json);
         if (['user', 'assistant', 'tool'].includes(message?.role)) messages.push(message);
       } catch { /* skip corrupt turn */ }
     }
@@ -1205,8 +1315,6 @@ export class ChatStore {
     persistThread = true,
     closeReason = '',
     threadOptions = {},
-    checkpointState = {},
-    sourceMessageIds = [],
     messages = [],
     maxTranscriptChars = 240000,
     forceRollover = '',
@@ -1218,21 +1326,14 @@ export class ChatStore {
         : this.completeRun(runId);
       if (closeReason) {
         this.closeConversationThread(chatKey, closeReason);
-        return { acknowledged, thread: null, checkpoint: null, transcriptChars: 0 };
+        return { acknowledged, thread: null, transcriptChars: 0 };
       }
       if (!persistThread) {
-        return { acknowledged, thread: this.getConversationThread(chatKey), checkpoint: null, transcriptChars: 0 };
+        return { acknowledged, thread: this.getConversationThread(chatKey), transcriptChars: 0 };
       }
 
       let thread = this.updateLifecycleThread(chatKey, threadOptions);
-      if (!thread) return { acknowledged, thread: null, checkpoint: null, transcriptChars: 0 };
-      const checkpoint = this.appendThreadCheckpoint(
-        chatKey,
-        thread.threadId,
-        runId,
-        checkpointState,
-        sourceMessageIds
-      );
+      if (!thread) return { acknowledged, thread: null, transcriptChars: 0 };
       let transcriptChars = thread.transcriptChars;
       if (messages.length) {
         transcriptChars = this.appendThreadTurns(
@@ -1252,56 +1353,8 @@ export class ChatStore {
         thread = this.getConversationThread(chatKey);
         transcriptChars = 0;
       }
-      return { acknowledged, thread, checkpoint, transcriptChars };
+      return { acknowledged, thread, transcriptChars };
     });
-  }
-
-  appendThreadCheckpoint(chatKey, threadId, runId, state, sourceMessageIds = []) {
-    const thread = this.db.prepare(`SELECT version FROM conversation_threads
-      WHERE chat_key=? AND thread_id=? AND state!='closed'`).get(chatKey, threadId);
-    if (!thread) return null;
-    const createdAt = Date.now();
-    const result = this.db.prepare(`INSERT INTO thread_checkpoints
-      (thread_id,chat_key,run_id,version,state_json,source_message_ids,created_at)
-      VALUES (?,?,?,?,?,?,?)`).run(
-        threadId, chatKey, runId || null, Number(thread.version) || 1,
-        JSON.stringify(state || {}),
-        JSON.stringify((sourceMessageIds || []).map(Number).filter(Number.isFinite)),
-        createdAt
-      );
-    this.db.prepare(`DELETE FROM thread_checkpoints WHERE chat_key=? AND id NOT IN (
-      SELECT id FROM thread_checkpoints WHERE chat_key=? ORDER BY id DESC LIMIT 200
-    )`).run(chatKey, chatKey);
-    return {
-      id: Number(result.lastInsertRowid),
-      threadId,
-      chatKey,
-      runId: runId || null,
-      version: Number(thread.version) || 1,
-      state: structuredClone(state || {}),
-      sourceMessageIds: (sourceMessageIds || []).map(Number).filter(Number.isFinite),
-      createdAt
-    };
-  }
-
-  latestThreadCheckpoint(chatKey) {
-    const row = this.db.prepare(`SELECT * FROM thread_checkpoints
-      WHERE chat_key=? ORDER BY id DESC LIMIT 1`).get(chatKey);
-    if (!row) return null;
-    let state = {};
-    let sourceMessageIds = [];
-    try { state = JSON.parse(row.state_json || '{}'); } catch { /* keep empty */ }
-    try { sourceMessageIds = JSON.parse(row.source_message_ids || '[]'); } catch { /* keep empty */ }
-    return {
-      id: Number(row.id),
-      threadId: row.thread_id,
-      chatKey: row.chat_key,
-      runId: row.run_id,
-      version: Number(row.version) || 1,
-      state,
-      sourceMessageIds,
-      createdAt: Number(row.created_at) || 0
-    };
   }
 
   /** 最近一条机器人自己发言的时间；不要从 recent(limit:100) 里过滤（活跃群会误判成没说过）。 */

@@ -277,6 +277,25 @@ export function ttsServiceOf(cfg) {
   return byProvider || ttsServiceById(provider) || TTS_SERVICES[TTS_SERVICES.length - 1];
 }
 
+/** 自定义网关的凭据按 URL 主机（含非默认端口）隔离，路径不影响归属。 */
+export function ttsEndpointHost(baseUrl) {
+  try {
+    const url = new URL(String(baseUrl || '').trim());
+    return ['http:', 'https:'].includes(url.protocol) ? url.host.toLowerCase() : '';
+  } catch { return ''; }
+}
+
+/**
+ * 未记主机的旧配置只按当前地址兼容；保存时必须传修改前的快照，先固定旧归属。
+ * 显式空归属表示无法确认（例如旧 custom Key 留在其它预设下），不能随新地址认领。
+ */
+export function ttsCustomKeyHost(cfg, field = 'customKeyHost') {
+  if (cfg && Object.hasOwn(cfg, field)) return String(cfg[field] || '').trim().toLowerCase();
+  if (field === 'apiKeyHost' && String(cfg?.apiKeyService || '').trim()
+    && cfg.apiKeyService !== 'custom') return '';
+  return ttsServiceOf(cfg)?.id === 'custom' ? ttsEndpointHost(cfg?.baseUrl) : '';
+}
+
 /** 取某家（缺省"当前这家"）的 Key：keys 映射优先，回退旧的单 apiKey（兼容老配置）。 */
 export function ttsKeyFor(cfg, serviceId = '') {
   const current = ttsServiceOf(cfg)?.id || '';
@@ -285,22 +304,26 @@ export function ttsKeyFor(cfg, serviceId = '') {
   // 把函数源码当成"这家存过的 Key"（与 config-legacy 的 imageGenKeyFor 同款，2026-10-03 全量审查）
   const map = cfg?.keys;
   const fromMap = map && typeof map === 'object' && Object.hasOwn(map, id) ? String(map[id] || '').trim() : '';
-  if (fromMap) return fromMap;
+  const host = id === 'custom' ? ttsEndpointHost(cfg?.baseUrl) : '';
+  if (fromMap && (id !== 'custom' || (host && host === ttsCustomKeyHost(cfg)))) return fromMap;
   // 旧配置只有一个 apiKey（没有 keys 映射）：**归属明确**（apiKeyService = 这把是给哪家存的，
   // 提交时记）才用。没记归属的老配置按"当前这家"兜底 —— **升级不改变任何人在用/不在用**。
   // ⚠️ 为什么不能继续只看"是不是当前这家"（2026-09-28 起一直是这么兜底的）：切换服务预设后
   // current 会跟着变，上一家那把单槽 Key 就被当成新服务的那把发出去 —— 与 asr 侧 2026-09-26
   // 修过的事故同型（把腾讯的 SecretKey 当讯飞 APISecret 发出去）。
   const owner = String(cfg?.apiKeyService || '').trim() || current;
+  if (id === 'custom' && (!host || host !== ttsCustomKeyHost(cfg, 'apiKeyHost'))) return '';
   return id === owner ? String(cfg?.apiKey || '').trim() : '';
 }
 
 /** 哪几家已经存过 Key（给界面显示掩码用；不下发明文）。 */
 export function ttsKeyServices(cfg) {
-  const ids = Object.entries(cfg?.keys || {}).filter(([, v]) => String(v || '').trim()).map(([k]) => k);
+  const ids = Object.entries(cfg?.keys || {})
+    .filter(([id, v]) => String(v || '').trim() && (id !== 'custom' || ttsKeyFor(cfg, id)))
+    .map(([k]) => k);
   if (!ids.length && String(cfg?.apiKey || '').trim()) {
     const svc = ttsServiceOf(cfg);
-    if (svc) ids.push(svc.id);
+    if (svc && ttsKeyFor(cfg, svc.id)) ids.push(svc.id);
   }
   return ids;
 }
@@ -332,4 +355,3 @@ export function ttsVoiceOptions(serviceId, model = '') {
 export function ttsVoicesFor(serviceId, model) {
   return ttsVoiceOptions(serviceId, model).map((v) => v.id);
 }
-

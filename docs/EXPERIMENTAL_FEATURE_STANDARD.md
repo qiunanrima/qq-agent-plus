@@ -68,13 +68,11 @@ For the current modules:
 | Model fallback | `modelFallback.enabled` | `modelFallback.graduated` | `model-fallback` / 模型回退 |
 | Codex CLI | `codexCli.enabled` | `codexCli.graduated` | `codex-cli` / Codex CLI |
 | WeChat channel | `agentWechat.enabled` | `agentWechat.graduated` | `agent-wechat` / 微信接入 |
-| Person impressions | `identityPilot.enabled` | `identityPilot.graduated` | `identity` / 人物印象 |
+| Person identity | `identityPilot.enabled` | `identityPilot.graduated` | `identity` / 人物印象 |
 | Automatic friend handling | retired 2026-09-25（整体退役，见 docs/KNOWN-ISSUES.md） | retired | `friends` / 好友管理（仅入站审批） |
 | Slang research | retired | retired | 黑话资产并入观测页 |
 | Incident handling | `incidentPilot.enabled` | `incidentPilot.graduated` | `incidents` / 异常处理 |
-| Long-term semantic memory | `livingMemory.enabled` | `livingMemory.graduated` | `living-memory` / 长期记忆 |
 | Character life | `characterLife.enabled` | `characterLife.graduated` | `character-life` / 角色生命系统 |
-| Personality growth memory | `personalityMemory.enabled` | `personalityMemory.graduated` | `personality-memory` / 人格成长 |
 | Restricted subagents | `subagent.enabled` | `subagent.graduated` | 生命周期卡片；调用记录沿用会话详情与日志 |
 | Obscura web fetch | `webFetchBrowser.enabled`（默认关） | `webFetchBrowser.graduated` | 生命周期卡片；沿用 `fetch_url` |
 | Group games | `groupGame.enabled`（默认关） | —（无固化开关） | `settings` / 设置页的「实验功能」开关与「群游戏」分区 |
@@ -107,3 +105,6 @@ A feature may be graduated only when all items are satisfied:
 8. Unit/integration tests and UI render tests pass.
 9. A rollback artifact or reversible deployment path exists.
 10. Production health and the feature-specific status endpoint are verified.
+
+### 私聊分块缓存
+在设置的实验功能中切换 `privateCache.enabled`，固化状态 `privateCache.graduated` 独立保存。默认关闭。普通 QQ 独立私聊填满历史条数或字符预算后，从最早四分之一内选一个可重复的消息边界，以便后续几轮追加历史。短历史、共享上下文和生命周期续接沿用原布局。会话详情和用量页的“分块缓存”分组可用于比较上游已报告的未缓存输入。关闭即恢复逐条滚动，聊天记录无需迁移。

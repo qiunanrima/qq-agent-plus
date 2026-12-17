@@ -111,6 +111,16 @@ test('release 不会删掉别的进程的锁', () => {
   assert.equal(fs.existsSync(lockFile(dir)), true);
 });
 
+test('数据目录先被清理时 release 仍结清句柄，后续实例可重新获取', () => {
+  const dir = path.join(root, 'removed-before-release');
+  const handle = acquireInstanceLock(dir);
+  fs.rmSync(dir, { recursive: true });
+  assert.equal(handle.release(), false);
+  assert.equal(handle.release(), false);
+  const next = acquireInstanceLock(dir);
+  assert.equal(next.release(), true);
+});
+
 test('createApp().start() 持锁，stop() 释放；运行中第二个实例起不来', async () => {
   const { DEFAULT_CONFIG, updateConfig } = await import('../src/core/config.js');
   const { createApp } = await import('../src/console/app.js');
@@ -159,28 +169,59 @@ test('server.singleInstanceLock=false：不建锁，第二个进程也能启动'
 });
 
 
-test('并发接管陈旧锁：两个进程同时抢，只能有一个成功', async () => {
+test('并发接管陈旧锁：两个进程同时抢，只能有一个成功', { timeout: 20000 }, async t => {
   const dir = path.join(root, 'race');
   fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(lockFile(dir), JSON.stringify({ pid: 2147483647, hostname: os.hostname(), startedAt: 1 }));
   const script = `import { acquireInstanceLock } from ${JSON.stringify(lockModuleUrl)};
-    try {
-      const h = acquireInstanceLock(${JSON.stringify(dir)});
-      console.log('ACQUIRED');
-      await new Promise((resolve) => setTimeout(resolve, 400));
-      h.release();
-      process.exit(0);
-    } catch (error) { console.log(error.code || error.message); process.exit(3); }`;
-  const run = () => new Promise((resolve) => {
-    const child = spawn(process.execPath, ['--input-type=module', '-e', script], { stdio: ['ignore', 'pipe', 'pipe'] });
-    let out = '';
-    child.stdout.on('data', (chunk) => { out += chunk; });
-    child.stderr.on('data', (chunk) => { out += chunk; });
-    child.on('close', (code) => resolve({ code, out }));
+    let handle;
+    process.on('message', message => {
+      if (message === 'go') {
+        try {
+          handle = acquireInstanceLock(${JSON.stringify(dir)});
+          console.log('ACQUIRED');
+          process.send({ attempted: true, acquired: true });
+        } catch (error) {
+          console.log(error.code || error.message);
+          process.send({ attempted: true, acquired: false }, () => process.exit(3));
+        }
+      } else if (message === 'release') { handle.release(); process.exit(0); }
+    });
+    process.send({ ready: true });`;
+  const workers = [];
+  let ready = 0, attempted = 0;
+  t.after(async () => {
+    for (const { child } of workers) {
+      if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+    }
+    await Promise.allSettled(workers.map(worker => worker.closed));
   });
+  const run = () => {
+    const child = spawn(process.execPath, ['--input-type=module', '-e', script], { stdio: ['ignore', 'pipe', 'pipe', 'ipc'] });
+    const worker = { child, acquired: false };
+    let out = '';
+    child.stdout.on('data', chunk => { out += chunk; });
+    child.stderr.on('data', chunk => { out += chunk; });
+    child.on('message', message => {
+      if (message.ready && ++ready === 2) for (const item of workers) item.child.send('go');
+      if (message.attempted) {
+        worker.acquired = message.acquired;
+        // Keep every successful contender alive and holding its lock until
+        // both attempts finish, even when process startup is heavily delayed.
+        if (++attempted === 2) for (const item of workers) if (item.acquired) item.child.send('release');
+      }
+    });
+    worker.closed = new Promise((resolve, reject) => {
+      child.once('error', reject);
+      child.once('close', code => resolve({ code, out }));
+    });
+    workers.push(worker);
+    return worker.closed;
+  };
   const [a, b] = await Promise.all([run(), run()]);
   const winners = [a, b].filter((r) => /ACQUIRED/.test(r.out));
   const losers = [a, b].filter((r) => /E_INSTANCE_LOCKED/.test(r.out));
   assert.equal(winners.length, 1, `必须恰好一个成功：${a.out} | ${b.out}`);
   assert.equal(losers.length, 1, `另一个必须被拒：${a.out} | ${b.out}`);
+  assert.deepEqual([a.code, b.code].sort(), [0, 3]);
 });

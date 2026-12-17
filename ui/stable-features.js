@@ -163,7 +163,7 @@ import { api } from './core/api.js';
   /**
    * 改导航项的主名，但**不碰图标、也不碰说明那行**。
    * 历史上这里直接写 `el.textContent = '…'`，会把 applyIcons 注入的 `<span class="ico">` 一起抹掉 ——
-   * 「人物印象」与「异常处理」两项因此在每次启动后都变成没有图标的导航项
+   * 「人物资料」与「异常处理」两项因此在每次启动后都变成没有图标的导航项
    * （2026-10-08 真机实测：12 个 tab 里就这两项 hasSvg=false）。
    * 现在导航项是"主名 + 一行说明"两行结构，主名在 `.tab-label b` 里，所以只改那一个节点，
    * 并顺手补一次 applyIcons（幂等）兜底"图标还没注入就先跑了这条"的顺序问题。
@@ -182,7 +182,7 @@ import { api } from './core/api.js';
   }
 
   function normalizeNavigation() {
-    document.querySelectorAll('[data-feature-nav="identity"]').forEach((el) => setNavLabel(el, '人物印象'));
+    document.querySelectorAll('[data-feature-nav="identity"]').forEach((el) => setNavLabel(el, '人物资料'));
     document.querySelectorAll('[data-feature-nav="auto-friend"]').forEach((el) => {
       el.classList.remove('hidden');
     });

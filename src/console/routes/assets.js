@@ -1,7 +1,7 @@
 // 素材观测（表情 / 黑话 / 人物 / 群记忆）路由
 // （从 console/app.js 拆出，2026-10-31 结构整治 M2）。
 // 自然顺序即注册顺序：overview → stickers（列表/新增/分析/图片）→ slang → identities
-// → memory，再是四条 PUT/DELETE 正则路由。别把 `/api/assets/stickers` 的字面量路由
+// ，再是四条 PUT/DELETE 正则路由。别把 `/api/assets/stickers` 的字面量路由
 // 挪到 `/api/assets/stickers/:id` 之后，虽然这里 method 不同不冲突，但快照顺序是契约。
 import crypto from 'node:crypto';
 import { safeFetchBinary } from '../../llm/safe-fetch.js';
@@ -225,51 +225,6 @@ export function registerAssetRoutes(router, deps = {}) {
       return json(res, error?.httpStatus || 400, { error: String(error?.message ?? error) });
     }
   });
-  router.add('GET', '/api/assets/memory', async (req, res, params, url) => {
-    // limit：这个接口要遍历"每个会话 × 每个成员"，不带上限时多群实例会一次吐出上千行
-    // （前端还要把它们全渲染成表格）。默认 500，与身份列表同一口径（2026-10-08 审查）。
-    return json(res, 200, assetObserver.memorySummary({
-      query: url.searchParams.get('query') || '',
-      limit: Math.max(1, Math.min(2000, Number(url.searchParams.get('limit')) || 500))
-    }));
-  });
-  router.add('POST', '/api/assets/memory', async (req, res) => {
-    try {
-      const entry = assetObserver.addMemory(await readBody(req));
-      await refreshIdentityAfterAssetMutation();
-      emit('memory-update', { chatKey: String(entry.chatKey || '') });
-      emit('asset-update', { kind: 'memory', action: 'create' });
-      return json(res, 201, { ok: true, entry });
-    } catch (error) {
-      return json(res, error?.httpStatus || 400, { error: String(error?.message ?? error) });
-    }
-  });
-  router.add('PUT', '/api/assets/memory', async (req, res) => {
-    try {
-      const body = await readBody(req);
-      const member = assetObserver.updateMemory(body);
-      await refreshIdentityAfterAssetMutation();
-      emit('memory-update', { chatKey: String(body.chatKey || '') });
-      emit('asset-update', { kind: 'memory', action: 'update' });
-      return json(res, 200, { ok: true, member });
-    } catch (error) {
-      return json(res, error?.httpStatus || 400, { error: String(error?.message ?? error) });
-    }
-  });
-  router.add('DELETE', '/api/assets/memory', async (req, res) => {
-    try {
-      const body = await readBody(req);
-      if (body.confirm !== true) return json(res, 409, { error: '删除记忆需要显式确认' });
-      if (!assetObserver.deleteMemory(body)) return json(res, 404, { error: '记忆不存在' });
-      await refreshIdentityAfterAssetMutation();
-      emit('memory-update', { chatKey: String(body.chatKey || '') });
-      emit('asset-update', { kind: 'memory', action: 'delete' });
-      return json(res, 200, { ok: true });
-    } catch (error) {
-      return json(res, error?.httpStatus || 400, { error: String(error?.message ?? error) });
-    }
-  });
-
   router.add('PUT', /^\/api\/assets\/stickers\/([^/]+)$/, async (req, res, params) => {
     try {
       const id = decodeURIComponent(params[1]);

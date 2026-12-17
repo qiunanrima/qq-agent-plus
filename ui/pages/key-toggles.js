@@ -115,13 +115,34 @@ const KEY_TOGGLES = [
 function bindKeyToggles() {
   for (const entry of KEY_TOGGLES) {
     const btn = $(`#${entry.btn}`);
+    const input = $(`#${entry.input}`);
     // 设置页每次重渲染都会给新元素重新调用本函数；同一个按钮上若已接过就跳过
     // （标记落在按钮上，重渲染后按钮是新的、标记自然消失）。
-    if (!btn || btn.dataset.keyToggleBound === '1') continue;
+    if (!btn || !input || (btn.dataset.keyToggleBound === '1' && keyToggleStates.get(input)?.btn === btn)) continue;
     btn.dataset.keyToggleBound = '1';
+    const context = keyToggleContext(input, btn, entry.input);
+    // 即使编辑后又改回原值，先前的请求也已经失效，不能仅在 await 后比对 value。
+    const edited = () => invalidateKeyRead(context);
+    input.addEventListener('input', edited);
+    input.addEventListener('change', edited);
+    for (const id of keyOwnerIds(entry.input)) {
+      const owner = $(`#${id}`);
+      const changed = () => {
+        if ($(`#${entry.input}`) !== input || $(`#${entry.btn}`) !== btn) return;
+        // 在预设自己的 change 回调之前清理旧明文；新家的掩码仍由预设回调决定。
+        if (context.real && input.value === context.real) input.value = '';
+        invalidateKeyRead(context);
+        input.type = 'password';
+        btn.textContent = '显示';
+        btn.dataset.revealed = '0';
+      };
+      owner?.addEventListener('input', changed, true);
+      owner?.addEventListener('change', changed, true);
+    }
     // 监听器本身是 async 并 await 处理函数：渲染测试要 await 这个返回值才看得到结果
     // （写成"发出去不管"的话，用例会读到还没写完的 DOM，表现为"点了没反应"）。
     btn.addEventListener('click', async () => {
+      if ($(`#${entry.btn}`) !== btn || $(`#${entry.input}`) !== input) return;
       await handleKeyToggle(entry).catch(() => { /* 取不到就维持原样 */ });
     });
   }
@@ -133,12 +154,61 @@ function bindKeyToggles() {
  * "点了没反应 / 字段没变"（2026-10-01 实测：渲染用例里就是这样红的）。
  */
 /**
- * 「显示」取回的明文按输入框缓存：隐藏时要拿它比对"用户是不是改过"，
+ * 「显示」取回的明文按输入框节点与服务归属缓存：隐藏时要拿它比对"用户是不是改过"，
  * 有缓存就不必再向受守卫端点要一次 —— 每次回读都是一次"把明文密钥投到前端"的动作。
  */
-const revealedValues = new Map();
-/** 「显示」之前框里是什么（掩码、空串、或用户已经输了一半的新 Key）：隐藏时还原它。 */
-const preShowValues = new Map();
+const keyToggleStates = new WeakMap();
+
+function keyOwnerIds(inputId) {
+  if (inputId.startsWith('cfg-asr-')) return ['cfg-asr-mode', 'cfg-asr-service', 'cfg-asr-baseurl'];
+  if (inputId === 'cfg-tts-key') return ['cfg-tts-service', 'cfg-tts-baseurl'];
+  if (inputId === 'cfg-img-key') return ['cfg-img-service', 'cfg-img-baseurl', 'cfg-provider', 'cfg-baseurl'];
+  if (inputId === 'cfg-apikey') return ['cfg-provider', 'cfg-baseurl'];
+  return [];
+}
+
+function keyOwnerScope(inputId) {
+  const values = keyOwnerIds(inputId).map((id) => String($(`#${id}`)?.value || '').trim());
+  if (inputId === 'cfg-apikey' || inputId === 'cfg-img-key') {
+    values.push(state.config?.api?.provider || '', state.config?.api?.baseUrl || '');
+  }
+  return JSON.stringify(values);
+}
+
+function invalidateKeyRead(context) {
+  context.generation++;
+  context.pending = false;
+  context.real = '';
+  context.before = '';
+}
+
+function keyToggleMounted(node) {
+  if (node.isConnected === false) return false;
+  // 切到别的页签时 .view 仍在 DOM 中；已隐藏的设置页/凭据字段也不能接收明文。
+  for (let el = node; el; el = el.parentElement) {
+    if (el.hidden || el.style?.display === 'none' || el.classList?.contains('hidden')) return false;
+    if (el.classList?.contains('view') && !el.classList.contains('active')) return false;
+  }
+  return true;
+}
+
+function keyToggleContext(input, btn, inputId) {
+  const scope = keyOwnerScope(inputId);
+  let context = keyToggleStates.get(input);
+  if (!context || context.btn !== btn) {
+    context = { btn, scope, generation: 0, pending: false, real: '', before: '' };
+    keyToggleStates.set(input, context);
+  } else if (context.scope !== scope) {
+    // 也防御程序直接改服务/地址而没有派发事件的情况。
+    if (context.real && input.value === context.real) input.value = '';
+    invalidateKeyRead(context);
+    context.scope = scope;
+    input.type = 'password';
+    btn.textContent = '显示';
+    btn.dataset.revealed = '0';
+  }
+  return context;
+}
 
 /**
  * 提示位：配了 note 就用模板里的元素；没配的当场挂一个。
@@ -172,6 +242,15 @@ async function handleKeyToggle({ btn: btnId, input: inputId, hideTo = '******', 
   const input = $(`#${inputId}`);
   const btn = $(`#${btnId}`);
   if (!input || !btn) return;
+  const context = keyToggleContext(input, btn, inputId);
+  // 请求还没回来时再次点击即取消显示，之后可以另起新一代请求。
+  if (context.pending) {
+    invalidateKeyRead(context);
+    input.type = 'password';
+    btn.textContent = '显示';
+    btn.dataset.revealed = '0';
+    return;
+  }
   const noteEl = resolveNoteEl(inputId, note);
   // 显示/隐藏的判据用按钮上的标记，**不读 input.type** —— 渲染测试用的 DOM 垫片
   // （test/render-test.mjs）不把 type="password" 属性映射成 .type 属性，读它永远得到
@@ -180,12 +259,12 @@ async function handleKeyToggle({ btn: btnId, input: inputId, hideTo = '******', 
   const show = btn.dataset.revealed !== '1';
   if (show) {
     const before = input.value || '';
-    const known = revealedValues.get(inputId) ?? '';
+    const known = context.real;
     // 用户在这个框里输了一半（既不是空、也不是掩码、也不是上次显示出来的那串明文）时，
     // 只切明文让他看清自己输的，**不要**用服务端回读的值盖掉 —— 那是未保存的用户输入。
     const typedByUser = Boolean(before) && before !== '******' && before !== known;
     if (typedByUser) {
-      preShowValues.set(inputId, before);
+      context.before = before;
       input.type = 'text';
       btn.textContent = '隐藏';
       btn.dataset.revealed = '1';
@@ -195,27 +274,41 @@ async function handleKeyToggle({ btn: btnId, input: inputId, hideTo = '******', 
     // 网络失败时按钮已经写着「隐藏」、框里却还是掩码，用户会以为"显示成功了但没值"，
     // 再点一下走的是隐藏分支、更莫名其妙。取不到就什么都不动，只把原因写进提示。
     let real;
+    const generation = ++context.generation;
+    const scope = context.scope;
+    const owners = keyOwnerIds(inputId).map((id) => $(`#${id}`));
+    const isCurrent = () => context.generation === generation
+      && keyToggleStates.get(input) === context
+      && keyToggleMounted(input) && keyToggleMounted(btn)
+      && $(`#${inputId}`) === input && $(`#${btnId}`) === btn
+      && keyOwnerScope(inputId) === scope
+      && keyOwnerIds(inputId).every((id, i) => $(`#${id}`) === owners[i])
+      && input.value === before && btn.dataset.revealed !== '1';
+    context.pending = true;
     try {
       real = await fetchRealKey(inputId);
     } catch (error) {
-      if (noteEl) noteEl.textContent = `读取失败：${String(error?.message || error)}`;
+      if (isCurrent() && noteEl && noteEl.isConnected !== false) noteEl.textContent = `读取失败：${String(error?.message || error)}`;
       return;
+    } finally {
+      if (context.generation === generation) context.pending = false;
     }
-    preShowValues.set(inputId, before);
-    revealedValues.set(inputId, real);
+    // 校验通过前不能改 DOM，也不能把旧明文放入缓存（否则之后隐藏会误判用户输入）。
+    if (!isCurrent()) return;
+    context.before = before;
+    context.real = real;
     input.value = real;
     input.type = 'text';
     btn.textContent = '隐藏';
     btn.dataset.revealed = '1';
-    if (noteEl) noteEl.textContent = real ? '' : '这一家还没有保存过 Key';
+    if (noteEl && noteEl.isConnected !== false) noteEl.textContent = real ? '' : '这一家还没有保存过 Key';
     return;
   }
   // 切回密码态
   const current = input.value || '';
-  const real = revealedValues.get(inputId) ?? '';
-  const before = preShowValues.get(inputId) ?? '';
-  revealedValues.delete(inputId);
-  preShowValues.delete(inputId);
+  const real = context.real;
+  const before = context.before;
+  invalidateKeyRead(context);
   input.type = 'password';
   if (current !== real) {
     // 显示期间内容被改过（用户粘了新 Key，或本来就是他自己输的）→ 原样保留。

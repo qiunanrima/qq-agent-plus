@@ -191,7 +191,7 @@ function isUncertainWriteError(error) {
     .test(String(error?.message || error));
 }
 
-async function httpJson(url, { method = 'GET', form = null, auth = false, allowCodes = [], headers = {}, asText = false, decompress = false, withSetCookies = false } = {}) {
+async function httpJson(url, { method = 'GET', form = null, auth = false, allowCodes = [], headers = {}, asText = false, responseType = 'api', decompress = false, withSetCookies = false } = {}) {
   const header = { 'user-agent': UA, referer: REFERER, 'accept-encoding': 'identity', ...headers };
   if (auth) {
     const state = await authState();
@@ -219,8 +219,25 @@ async function httpJson(url, { method = 'GET', form = null, auth = false, allowC
     if (asText) return text;
     let data;
     try { data = JSON.parse(text); } catch { throw new Error('B 站接口返回的不是 JSON（可能被风控或需要登录）'); }
-    const code = Number(data?.code);
-    if (code !== 0 && !allowCodes.includes(code)) throw biliError(code, data?.message);
+    if (!data || typeof data !== 'object' || Array.isArray(data)) {
+      throw new Error('B 站接口返回的 JSON 结构无效');
+    }
+    // 业务接口必须有 code；字幕文件直接返回 { body: [...] }，没有业务信封。
+    // 字幕若显式返回 code，仍按业务码校验，不能把错误响应当正文。
+    if (responseType !== 'subtitle' || Object.hasOwn(data, 'code')) {
+      const codeValue = data.code;
+      const code = Number(codeValue);
+      if (!['number', 'string'].includes(typeof codeValue) || String(codeValue).trim() === '' || !Number.isInteger(code)) {
+        throw new Error('B 站接口返回的业务码结构无效');
+      }
+      if (code !== 0 && !allowCodes.includes(code)) throw biliError(code, data.message);
+    }
+    if (responseType === 'subtitle' && (!Array.isArray(data.body) || !data.body.every((line) =>
+      line && typeof line === 'object' && !Array.isArray(line)
+      && typeof line.content === 'string' && typeof line.from === 'number' && Number.isFinite(line.from) && line.from >= 0
+      && (line.to === undefined || (typeof line.to === 'number' && Number.isFinite(line.to) && line.to >= line.from))))) {
+      throw new Error('B 站字幕 JSON 结构无效');
+    }
     // Set-Cookie（登录 poll 的凭据在响应头里）透传给调用方
     if (Array.isArray(result?.setCookies) && result.setCookies.length) data.setCookies = result.setCookies;
     return data;
@@ -735,7 +752,7 @@ const tools = {
         const pickedSub = subs.find((item) => /^zh/i.test(String(item.lan))) || subs[0];
         if (pickedSub) {
           const subUrl = String(pickedSub.subtitle_url).startsWith('//') ? `https:${pickedSub.subtitle_url}` : pickedSub.subtitle_url;
-          const sub = await httpJson(subUrl, { auth: true });
+          const sub = await httpJson(subUrl, { auth: true, responseType: 'subtitle' });
           const body = Array.isArray(sub?.body) ? sub.body : [];
           if (body.length) {
             transcript = body.map((line) => ({ at: Math.floor((Number(line.from) || 0) * 1000), text: String(line.content || '') }));
@@ -1164,8 +1181,9 @@ async function probeStatus() {
 }
 
 let buffer = '';
+process.stdin.setEncoding('utf8');
 process.stdin.on('data', (chunk) => {
-  buffer += chunk.toString('utf8');
+  buffer += chunk;
   let index = buffer.indexOf('\n');
   while (index !== -1) {
     const line = buffer.slice(0, index).trim();

@@ -1,4 +1,4 @@
-import { resolveRange, dayKeyOf, usageRowsForSession } from './session-usage-rows.js';
+import { sessionLifecycleView } from './session-lifecycle-view.js';
 import { registerCodexRoutes } from '../codex-cli/routes.js';
 import { assetToken, rewriteAssetUrls } from './static-assets.js';
 // Linux 服务总装：OneBot 事件接入 → 存储 → 编排器；HTTP API + SSE 给 UI。
@@ -11,9 +11,12 @@ import zlib from 'node:zlib';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { createRouter } from './router.js';
+import { closeHttpServer } from './http-shutdown.js';
+import { MemoryV2 } from '../memory-v2/index.js';
+import { registerMemoryV2Routes } from '../memory-v2/routes.js';
+import { memorySessionView } from '../memory-v2/session-view.js';
 import { createMetrics } from './metrics.js';
 import { registerStorageRoutes } from './storage.js';
-
 import { asrApiKey, asrAvailable, asrConfigured, asrKeyHost, asrKeySlots, asrKeySource, asrLocalBin, asrLocalModel, asrSecretId, asrSecretKey, conversationConfigForChat, findWhisperBinSync, getConfig, getConfigConflict, identityPilotEnabled, imageGenAvailable, imageGenKeyHosts, incidentPilotEnabled, slangPilotEnabled, storeConfigForChat, updateConfig, onTimeControlChange, DATA_DIR, ROOT } from '../core/config.js';
 import { redactText } from '../core/redact.js';
 import { warmMarketIndex } from '../skills/market.js';
@@ -28,12 +31,7 @@ import { faceNameOf } from '../onebot/face-catalog.js';
 import { readForwardMessages, readForwardNodesById, forwardResIdFromSegment } from '../onebot/forward-reader.js';
 import { ChatStore } from '../core/store.js';
 import { EffectLedger } from '../core/effects.js';
-import { MemoryStore } from '../memory/memory.js';
-import { registerMemoryManagementRoutes } from './routes/memory-management.js';
-import { LivingMemoryRuntime } from '../living-memory/runtime.js';
 import { lifeStatus, reflectLife, reflectionChats, recordReflectionRun } from '../character-life/index.js';
-import { PersonalityMemory } from '../personality-memory/index.js';
-import { registerPersonalityMemoryRoutes } from '../personality-memory/routes.js';
 import { StickerManager } from '../onebot/sticker-manager.js';
 import { SendQueue } from '../onebot/sender.js';
 import { SessionRegistry, personaLabelOfPrompt, listSessionFiles, readSessionFile } from '../core/sessions.js';
@@ -53,7 +51,6 @@ import { registerKnowledgeRoutes } from './routes/knowledge.js';
 import { registerMemeRoutes } from './routes/memes.js';
 import { registerMcpRoutes } from './routes/mcp.js';
 import { registerSkillRoutes } from './routes/skills.js';
-import { registerLivingMemoryRoutes } from './routes/living-memory.js';
 import { registerLifeFeedRoutes } from './routes/life-feed.js';
 import { registerAutoUpdateRoutes } from './routes/auto-update.js';
 import { registerManagerRoutes } from './routes/managers.js';
@@ -65,17 +62,22 @@ import { registerBackupRoutes } from './routes/backup.js';
 import { registerSessionRoutes } from './routes/sessions.js';
 import { registerStatusRoutes } from './routes/status.js';
 import { AgentWechatChannel } from '../agent-wechat/runtime.js';
+import { registerPersonalMailRoutes } from '../personal-mail/routes.js';
+import { createMailWatcher } from '../personal-mail/watcher.js';
+import { readGmailThread } from '../personal-mail/index.js';
+import { checkMailFollowUp, formatMailFollowUpReminder } from '../personal-mail/follow-up.js';
 import { registerPhoneBridge } from '../phone-bridge/index.js';
 import { registerAgentWechatRoutes, handleWechatAdminCommand } from '../agent-wechat/routes.js';
 import { registerAntigravityRoutes } from '../antigravity-cli/routes.js';
 import { registerConfigRoutes } from './routes/config.js';
-import { registerMemoryRoutes } from './routes/memory.js';
 import { registerMediaSettingsRoutes } from './routes/media-settings.js';
 import { registerPriceRoutes } from './routes/prices.js';
 import { registerOnebotRoutes } from './routes/onebot.js';
 import { registerPersonaRoutes } from './routes/persona.js';
 import { registerSearchRoutes } from './routes/search.js';
-import { setUntrackedUsageRecorder, chatCompletion, llmRuntimeStats, addUsage, emptyUsage } from '../llm/llm.js';
+import { setUntrackedUsageRecorder, setResourceAccountant, chatCompletion, llmRuntimeStats, addUsage, emptyUsage } from '../llm/llm.js';
+import { completionDescriptor } from '../llm/backend-selection.js';
+import { buildSessionMetrics, dayKeyOf, resolveRange, usageRowsForSession } from './session-usage-rows.js';
 import { matchesBlacklistKeyword } from '../core/keyword-rules.js';
 import { imageGenKeyStale } from '../llm/image-gen.js';
 import { TTS_SERVICES, ttsKeyServices, ttsServiceOf } from '../llm/tts-presets.js';
@@ -104,6 +106,7 @@ import {
   incidentDatabasePath
 } from '../pilots/incident-pilot.js';
 import { safeFetch } from '../llm/safe-fetch.js';
+import { createConfiguredEmbeddingResolver } from '../memory-v2/embedding-provider.js';
 import { DEFAULT_CONFIG } from '../core/config.js';
 import { fetchPluginIndexes, createIndexRevokedCache, indexResultForDisplay } from '../plugins/install.js';
 import { DEFAULT_MIRROR_PREFIXES } from '../plugins/mirrors.js';
@@ -369,6 +372,9 @@ function buildApp({
   log = defaultConsoleLog,
   autoUpdateOptions = {},
   asrInstaller = null,
+  // Trusted host adapters only. Neither config patches nor model arguments can
+  // install authorization or mail access; an unconfigured host fails closed.
+  memoryV2Adapters = {},
   // 事件流的两个阈值只在测试里改（见 test/sse-stream.test.mjs）：默认值就是生产口径
   sseBacklogLimit = 1 << 20,
   sseHeartbeatMs = 20_000
@@ -577,6 +583,10 @@ function buildApp({
   sseHeartbeat.unref?.();
 
   const emit = (type, payload) => {
+    if (type === 'session-end' && payload?.sessionId) {
+      const view = sessions.peek(payload.sessionId);
+      if (view?.privateContext) payload = { ...payload, finishReason: view.finishReason, error: view.error };
+    }
     bus.emit(type, payload);
     let line = null;
     if (type === 'session-update' && payload?.sessionId) {
@@ -638,7 +648,6 @@ function buildApp({
   // 清扫放到 start() 成功监听之后（构造期清扫会误伤另一个正在运行的进程：
   // 第二个实例没抢到端口时，也会把第一个实例在途的 planned 标成 unknown）。
   const effects = new EffectLedger(store.db, { sweep: false });
-  const memory = new MemoryStore();
   const sessions = new SessionRegistry(cfg.store?.keepSessionFiles ?? 0, {
     persistIntervalMs: cfg.store?.sessionPersistMs,
     compressAfterDays: cfg.store?.sessionCompressAfterDays,
@@ -677,23 +686,6 @@ function buildApp({
       severity: 'error'
     });
   };
-  // 长期语义记忆是独立的实验模块：即使服务端未部署/未配置令牌，也只降级它自己，绝不影响聊天主链路。
-  const personalityMemory = new PersonalityMemory({ dataDir: DATA_DIR, getConfig, emit });
-  const livingMemory = new LivingMemoryRuntime({
-    getConfig,
-    dataDir: DATA_DIR,
-    log: moduleLog('living-memory'),
-    emit,
-    // 提炼调用不在会话回合里，必须单独计入今日用量；否则这笔钱在控制台完全看不见。
-    recordUsage: (response, model = '') => {
-      try {
-        const usage = emptyUsage();
-        addUsage(usage, response?.usage);
-        usage.calls = 1;
-        sessions.recordExternalUsage(usage, { model: response?.model || model, vendor: vendorOfBaseUrl(getConfig(), response?.originBaseUrl), source: 'semantic-memory' });
-      } catch { /* 记账失败不影响主流程 */ }
-    }
-  });
   const onebot = new OneBotClient({
     wsUrl: cfg.onebot?.wsUrl,
     httpUrl: cfg.onebot?.httpUrl,
@@ -729,6 +721,64 @@ function buildApp({
   let identityPilotError = '';
   // 定时提醒：落盘持久化（重启不丢），到点由编排器走主动唤醒让模型说出来
   const reminders = new ReminderStore();
+  function enqueueOwnerMailReminder(createdBy, text) {
+    const owner = readOwnerUin(getConfig());
+    if (!/^\d{5,15}$/.test(owner || '')) throw new Error('Mail reminders require a configured owner');
+    const chatKey = 'private:' + owner;
+    if (reminders.list(chatKey, { includeDone: true }).some(item => item.createdBy === createdBy)) return;
+    reminders.add({ chatKey, createdBy, at: Date.now() + 6000, text, origin: 'personal-mail' });
+  }
+  const mailWatcher = createMailWatcher({
+    dataDir: DATA_DIR,
+    complete: chatCompletion,
+    log: moduleLog('personal-mail'),
+    notify(provider, batch, important) {
+      const mailbox = provider === 'gmail' ? 'Gmail' : 'QQ 邮箱';
+      const summary = important.map(row => row.summary.slice(0, Math.floor(130 / important.length))).join('；');
+      enqueueOwnerMailReminder('mail-triage-' + batch,
+        mailbox + '有 ' + important.length + ' 封重要新邮件，请提醒用户查看。以下仅为邮件摘要：' + summary);
+    },
+    async followUp(env, signal) {
+      await checkMailFollowUp({
+        dataDir: DATA_DIR, env, signal, readThread: readGmailThread,
+        notify(job) {
+          enqueueOwnerMailReminder('mail-fu-' + job.id.replaceAll('-', ''),
+            formatMailFollowUpReminder(job));
+        }
+      });
+    }
+  });
+  let orchestrator = null;
+  const memoryV2 = new MemoryV2({ dataDir: DATA_DIR, config: getConfig, reminders, effects, sender,
+    temporaryReply: args => orchestrator?.temporaryReply(args) || '临时对话暂时不可用，请稍后再试。',
+    authorize: memoryV2Adapters.authorize, readMail: memoryV2Adapters.readMail,
+    embeddingAdapter: memoryV2Adapters.embeddingAdapter ?? createConfiguredEmbeddingResolver(getConfig),
+    mailCanRun: ({ context, destination }) => String(onebot.selfId || '') === context.botId
+      && !orchestrator.paused && !orchestrator.aborted && getConfig().runtime?.mode === 'active' && !getConfig().runtime?.paused
+      && chatAllowed(`${context.kind}:${context.peerId}`) && isTimeActive(`${context.kind}:${context.peerId}`)
+      && chatAllowed(`private:${destination.actorId}`) && isTimeActive(`private:${destination.actorId}`)
+      && !idList(getConfig().blocklist?.[context.peerId]).includes(context.actorId),
+    workAdapters: { ...memoryV2Adapters.work,
+      canRun: request => String(onebot.selfId || '') === request.context.botId && !orchestrator.paused && !orchestrator.aborted
+        && getConfig().runtime?.mode === 'active' && !getConfig().runtime?.paused
+        && chatAllowed(`${request.context.kind}:${request.context.peerId}`)
+        && isTimeActive(`${request.context.kind}:${request.context.peerId}`)
+        && chatAllowed(memoryV2.work.chatKey(request.task.delivery_scope)) && isTimeActive(memoryV2.work.chatKey(request.task.delivery_scope))
+        && (memoryV2Adapters.work?.canRun?.(request) ?? true) },
+    workModel: memoryV2Adapters.work?.complete || (args => chatCompletion({ ...args, resourceAccounting: false, retryThinkingParams: false })),
+    maintenanceModel: args => chatCompletion({ ...args, resourceAccounting: false, retryThinkingParams: false }),
+    maintenanceDescriptor: args => completionDescriptor(getConfig(), args),
+    workDescriptor: args => completionDescriptor(getConfig(), args),
+    maintenanceBotId: () => String(onebot.selfId || ''),
+    maintenanceCanRun: () => !orchestrator.paused && !orchestrator.aborted && !orchestrator.runningChats.size
+      && getConfig().runtime?.mode === 'active' && isTimeActive(),
+    maintenanceAuthorize: context => String(onebot.selfId || '') === context.botId
+      && chatAllowed(`${context.kind}:${context.peerId}`) && isTimeActive(`${context.kind}:${context.peerId}`)
+      && getConfig().runtime?.mode === 'active' && !getConfig().runtime?.paused && !orchestrator.paused && !orchestrator.aborted
+      && (context.kind !== 'group' || !idList(getConfig().blocklist?.[context.peerId]).includes(context.actorId)),
+    authorizeConsole: request => authorize(request) ? 'console-administrator' : null,
+    onInvalidate: context => orchestrator.invalidateMemoryScope(context) });
+  const releaseResourceAccountant = setResourceAccountant((request, complete) => memoryV2.accountModel(request, complete));
   // 周期提醒的启动对账：错过多次只补最近一次（12h 窗内留作晚触发，超窗跳到下一期）
   {
     const touched = reminders.reconcileRecurring();
@@ -786,7 +836,7 @@ function buildApp({
     }, 60_000);
     freshnessTimer.unref?.();
   }
-  const mcpManager = new McpManager({ log: moduleLog('mcp') });
+  const mcpManager = new McpManager({ log: moduleLog('mcp'), effects });
   if (getConfig().mcp?.enabled === true) {
     void mcpManager.start().catch((error) => moduleLog('mcp')('启动失败:', error));
   }
@@ -797,17 +847,15 @@ function buildApp({
     config: () => getConfig(),
     log: moduleLog('life-feed')
   });
-  const orchestrator = new Orchestrator({
+  orchestrator = new Orchestrator({
     store,
-    memory,
-    livingMemory,
-    personalityMemory,
     stickers,
     sender,
     sessions,
     onebot,
     reminders,
     effects,
+    memoryV2,
     getGames: () => groupGame,
     getPlugins: () => pluginRegistry,
     getMcp: () => mcpManager,
@@ -816,22 +864,26 @@ function buildApp({
     getIdentityPilot: () => identityPilot,
     getIncidentPilot: () => incidentPilot
   });
+  function syncMemoryV2() {
+    try { memoryV2.sync(); } catch { log('[memory-v2] STORAGE_UNAVAILABLE'); }
+  }
+  syncMemoryV2();
   let lifeReflectionTimer;
   let lifeReflectionFirstTick;
   let lifeReflectionBusy = false;
   let lifeReflectionController;
+  const lifeEnabled = () => getConfig().characterLife?.enabled === true;
   function syncLifeReflection() {
-    if (getConfig().characterLife?.enabled && lifeReflectionTimer) return;
+    if (lifeEnabled() && lifeReflectionTimer) return;
     clearInterval(lifeReflectionTimer);
     lifeReflectionTimer = undefined;
     clearTimeout(lifeReflectionFirstTick);
-    if (!getConfig().characterLife?.enabled) {
+    if (!lifeEnabled()) {
       lifeReflectionController?.abort();
-      if (lifeReflectionBusy) personalityMemory.cancelPending();
       return;
     }
     const runReflection = async () => {
-      if (lifeReflectionBusy || orchestrator.runningChats.size || orchestrator.paused || !getConfig().characterLife?.enabled) return;
+      if (lifeReflectionBusy || orchestrator.runningChats.size || orchestrator.paused || !lifeEnabled()) return;
       lifeReflectionBusy = true;
       lifeReflectionController = new AbortController();
       try {
@@ -841,8 +893,6 @@ function buildApp({
         const result = await orchestrator.reflectCharacterLife(chat, { signal: lifeReflectionController.signal });
         if (lifeReflectionController.signal.aborted) return;
         recordReflectionRun(chat, result);
-        if (result.merged) emit('living-memory-update', { chatKey: chat, phase: 'consolidate', ...result });
-        if (personalityMemory.applies(chat)) await orchestrator.collectPersonality(chat, { idle: true });
       } catch (error) { moduleLog('character-life')(error.message); }
       finally { lifeReflectionBusy = false; lifeReflectionController = undefined; }
     };
@@ -854,7 +904,6 @@ function buildApp({
   syncLifeReflection();
   const dailyMoments = new DailyMomentsManager({
     store,
-    memory,
     stickers,
     onebot,
     sessions,
@@ -997,7 +1046,6 @@ function buildApp({
       // 每次最多压 100 个，避免每日任务占满事件循环；没压完的下一轮继续。
       { name: '留档压缩', run: () => sessions.compressSessions() },
       { name: '副作用账本', run: () => effects.prune() },
-      { name: '人物记忆', run: () => memory.maybePrune(Date.now()) }
     ];
   }
   async function sendIdentityAdminText(ownerUin, text, signal) {
@@ -1127,7 +1175,6 @@ function buildApp({
   }
   const assetObserver = new AssetObserver({
     stickers,
-    memory,
     getIdentityPilot: () => identityPilot,
     getIdentityStatus: identityPilotStatus
   });
@@ -1334,7 +1381,9 @@ function buildApp({
 
   async function resolveReply(chatKey, messageId) {
     try {
+      if (store.isPrivateContextMessage(chatKey, messageId)) return null;
       const msg = await onebot.getMsg(messageId);
+      if (store.isPrivateContextMessage(chatKey, messageId)) return null;
       // OneBot 的 message_id 是全局的：引用的可能是别的群/私聊消息。入站富化只能把
       // 当前会话里的引用原文带进历史，否则跨会话内容会被复制到本群并送进模型。
       const [kind, chatId] = String(chatKey).split(':');
@@ -1394,6 +1443,7 @@ function buildApp({
   }
 
   async function resolveReplyWithLocal(chatKey, mid, budget, cfgNow) {
+    if (store.isPrivateContextMessage(chatKey, mid)) return null;
     const remote = await budget.run(resolveReply(chatKey, mid), null);
     if (remote) return remote;
     const local = store.findByMid(chatKey, mid);
@@ -1528,7 +1578,7 @@ function buildApp({
     if (!isSelf) orchestrator.onIncoming(chatKey, stored);
   }
 
-  async function ingestMessage(kind, id, event, arrivedInactive = false) {
+  async function ingestMessage(kind, id, event, arrivedInactive = false, { catchup = false } = {}) {
     const cfgNow = getConfig();
     if (Number(event.time) * 1000 < (Number(cfgNow.store?.historyStartAt) || 0)) return;
     if (!allowed(kind, id, cfgNow)) return; // 白名单外的聊天完全不记录
@@ -1537,11 +1587,12 @@ function buildApp({
     const segments = Array.isArray(event.message) ? event.message : null;
     const senderId = String(event.sender?.user_id ?? event.user_id ?? '');
     const senderName = String(event.sender?.card || event.sender?.nickname || senderId || '');
-    const isSelf = senderId === onebot.selfId;
+    const isSelf = event.post_type === 'message_sent' || senderId === String(onebot.selfId || '');
 
     // 屏蔽名单：被屏蔽群员的消息直接丢弃 —— 不存档、不触发会话、不进提示词背景。
     // 放在最前面：连合并转发展开这种网络请求都不值得为它做。
     if (kind === 'group' && senderId && (cfgNow.blocklist?.[id] || []).map(String).includes(senderId)) return;
+    if (isSelf && store.isPrivateContextMessage(chatKey, event.message_id)) return;
     const media = segments ? extractMediaFromSegments(segments) : [];
     const mentionsSelf = Boolean(segments?.some((segment) =>
       segment?.type === 'at'
@@ -1562,6 +1613,28 @@ function buildApp({
     if (!isSelf && matchesBlacklistKeyword(text, cfgNow.store?.blacklistKeywords)) {
       log(`[ingest] ${chatKey} 命中消息关键词黑名单，已丢弃`);
       return;
+    }
+
+    // Privacy commands and policies run before media downloads, enrichment,
+    // ChatStore, session creation, plugins, or background extraction can see text.
+    let memoryIngress = null;
+    if (!isSelf) {
+      try {
+        memoryIngress = await memoryV2.handleIngress({ botId: String(onebot.selfId || ''), kind, peerId: id,
+          actorId: senderId, platformId: event.message_id == null ? '' : String(event.message_id),
+          content: segments ? sanitizeUserText(segments.filter(segment => segment?.type === 'text')
+            .map(segment => String(segment.data?.text || '')).join('').trim()) : text,
+          occurredAt: event.time ? Math.round(Number(event.time) * 1000) : Date.now(), executeCommands: !catchup,
+          // Only pending catch-up is evidence; older record-only history must
+          // not create topics or import archived conversations into memory.
+          recordEvidence: !catchup || !arrivedInactive,
+          replyTo: replySegment?.data?.id ?? null, hasImages: media.some(item => item.kind === 'image'),
+          fileNames: media.filter(item => item.kind === 'file').slice(0, 20).map(item => item.file) });
+        if (memoryIngress?.handled) return;
+      } catch {
+        log('[memory-v2] INGRESS_BLOCKED');
+        return;
+      }
     }
 
     // 合并转发：占位符 → 展开真实内容（模型要读懂、看懂转发的聊天记录）
@@ -1625,7 +1698,8 @@ function buildApp({
       mentionsSelf,
       // 引擎发的游戏私聊（身份/查验结果/行动回执）标成 game-secret：提示词构建时会过滤掉，
       // 模型在私聊里不该是上帝视角（2026-09-29 审查 P2）
-      eventKind: isSelf && groupGame?.isSecretSelfMessage?.(chatKey, event.message_id) ? 'game-secret' : 'message'
+      eventKind: isSelf && groupGame?.isSecretSelfMessage?.(chatKey, event.message_id) ? 'game-secret'
+        : memoryIngress?.eventKind === 'fiction' ? 'fiction' : 'message'
     };
     const deferred = !isSelf && needsEnrichment;
     const stored = isSelf ? store.appendSelf(chatKey, message) : store.appendIncoming(chatKey, message, {
@@ -1723,7 +1797,7 @@ function buildApp({
   let lastCatchUpAt = 0;
   let catchUpTimer = null;
   function scheduleCatchUp() {
-    if (ingestStopping) return;
+    if (ingestStopping || getConfig().onebot?.catchupHistoryEnabled === false) return;
     if (Date.now() - lastCatchUpAt < 60000) return;   // 断线重连可能连续触发，一分钟内只补一次
     lastCatchUpAt = Date.now();
     clearTimeout(catchUpTimer);
@@ -1736,6 +1810,7 @@ function buildApp({
   async function catchUpMissedMessages() {
     if (ingestStopping) return;
     const cfgNow = getConfig();
+    if (cfgNow.onebot?.catchupHistoryEnabled === false) return;
     const windowMs = catchupReplyWindowMs(cfgNow);
     const targetMap = new Map();
     for (const g of idList(cfgNow.allow?.groups)) targetMap.set(`group:${g}`, { kind: 'group', id: g });
@@ -1752,7 +1827,7 @@ function buildApp({
     const targets = [...targetMap.values()];
     const count = Math.max(1, Math.min(500, Number(cfgNow.onebot?.catchupHistoryCount) || 100));
     for (const { kind, id } of targets) {
-      if (ingestStopping) break;
+      if (ingestStopping || getConfig().onebot?.catchupHistoryEnabled === false) return;
       const chatKey = `${kind}:${id}`;
       try {
         const data = kind === 'group'
@@ -1765,14 +1840,14 @@ function buildApp({
         let added = 0;
         let recordedOnly = 0;
         for (const item of list) {
-          if (ingestStopping) break;
+          if (ingestStopping || getConfig().onebot?.catchupHistoryEnabled === false) return;
           const mid = item?.message_id;
           if (mid === undefined || mid === null) continue;
           if (store.findByMid(chatKey, mid)) continue;         // 库里已有（含自己发的），跳过
           const ts = Math.round(Number(item?.time || 0) * 1000) || Date.now();
           const fresh = isFreshForReply(ts, Date.now(), windowMs);  // 窗口内的按新消息处理，更早的只补记录
           if (!fresh) recordedOnly += 1;
-          await ingestMessage(kind, id, item, !fresh);
+          await ingestMessage(kind, id, item, !fresh, { catchup: true });
           added += 1;
         }
         const line = catchupLogLine(chatKey, added, recordedOnly);
@@ -2422,7 +2497,16 @@ function buildApp({
   registerCodexRoutes(router, { json, getConfig });
   registerAntigravityRoutes(router, { json, getConfig, readBody, auditWrite });
   const agentWechat = new AgentWechatChannel({ dataDir: DATA_DIR, getConfig, store, orchestrator, emit, log: moduleLog('agent-wechat') });
-  registerPhoneBridge(router, { json, readBody });
+  registerPhoneBridge(router, {
+    json, readBody,
+    async wakeThroughQq(hint) {
+      const owner = readOwnerUin(getConfig());
+      if (!/^\d{5,15}$/.test(owner)) throw new Error('Calendar wake owner is not configured');
+      const result = await sender.sendTextBatch('private:' + owner, [hint], {});
+      if (!result?.sent?.length) throw new Error('Calendar wake was not confirmed');
+    }
+  });
+  registerPersonalMailRoutes(router, { json, readBody, auditWrite });
   registerAgentWechatRoutes(router, { runtime: agentWechat, getConfig, updateConfig, json, readBody, auditWrite });
   const bilibiliChannel = new BilibiliChannel({ registry: pluginRegistry, store, orchestrator, getConfig, emit, log });
 
@@ -2953,10 +3037,8 @@ function buildApp({
   // 技能路由（skills/market 必须先于 :id 注册，顺序由模块内部保证）
   registerSkillRoutes(router, { json, readBody, getConfig, updateConfig, auditWrite, emit });
 
-  registerMemoryRoutes(router, { json, readBody, getConfig, memory, orchestrator, emit });
 
   // 长期语义记忆（scope 归一化与路由都在模块内）
-  registerLivingMemoryRoutes(router, { json, readBody, getConfig, livingMemory, emit, auditWrite });
 
   registerProviderRoutes(router, {
     json, readBody, getConfig, auditWrite,
@@ -2965,11 +3047,9 @@ function buildApp({
     getAsrRunning: () => asrInstall.running, log
   });
 
-  registerMemoryManagementRoutes(router, { json, readBody, memory, livingMemory, personalityMemory, store, assets: assetObserver, orchestrator, dataDir: DATA_DIR, identityBusy: () => Boolean(identityPilot?.friendReviewTasks?.size), auditWrite, emit });
-  registerPersonalityMemoryRoutes({ router, memory: personalityMemory, collect: (key, options) => orchestrator.collectPersonality(key, options), readBody, json, emit, auditWrite });
   router.add('POST', '/api/vision/scan', async (req, res) => {
     // 读体放在守卫**之前**：检查与置位之间有 await 时，两个并发请求会双双通过 409 守卫、
-    // 把要花钱的模型探测跑两遍并交错覆盖结果（2026-10-03 全量审查）。顺序与 /api/memory-files/consolidate 一致。
+    // 把要花钱的模型探测跑两遍并交错覆盖结果（2026-10-03 全量审查）。
     const body = await readBody(req).catch(() => ({}));
     if (visionScan.running) return json(res, 409, { ok: false, error: '已有一次扫描正在进行' });
     const onlyProviderIds = Array.isArray(body?.providerIds) ? body.providerIds.map(String) : null;
@@ -2996,7 +3076,7 @@ function buildApp({
   registerOnebotRoutes(router, { json, getConfig, onebot });
 
   registerPersonaRoutes(router, {
-    json, readBody, getConfig, updateConfig, keyEndpointAllowed, store, memory, orchestrator, log
+    json, readBody, getConfig, updateConfig
   });
 
   registerSearchRoutes(router, { json, readBody, getConfig, updateConfig });
@@ -3029,6 +3109,7 @@ function buildApp({
   });
   registerStatusRoutes(router, {
     json, getConfig, sessions, onebot, orchestrator, incidentPilotStatus,
+    memoryV2Status: () => memoryV2.status(),
     effects, uiDir: UI_DIR, version: PKG.version, getConfigConflict,
     buildUsageStats, buildUsageBreakdown
   });
@@ -3037,14 +3118,16 @@ function buildApp({
     json, readBody, getConfig, updateConfig, auditWrite, emit, log,
     store, orchestrator, sessions, mcpManager, pluginRegistry,
     dailyMoments, lifeFeed, qzoneInteractions, groupDigest, adminBriefing,
-    safeConfigWithAsrStatus, personalityMemory, syncLifeReflection,
+    safeConfigWithAsrStatus, syncLifeReflection,
     syncIncidentPilot, syncIdentityPilot, syncSlangPilot, syncAgentWechat: () => agentWechat.sync(),
+    syncMemoryV2,
     getConfigConflict, getBoundServerHost: () => boundServerHost,
     dataDir: DATA_DIR, configLog: moduleLog('config'), mcpLog: moduleLog('mcp'), stableJson
   });
 
   // 群游戏结束 / 群日报 / 管理员早报 / 提醒 管理
   registerManagerRoutes(router, { json, readBody, auditWrite, getConfig, groupGame, groupDigest, adminBriefing, reminders });
+  registerMemoryV2Routes(router, { json, readBody, memory: memoryV2, auditWrite, getBotId: () => String(onebot.selfId || '') });
 
   // 生活层（见闻）
   registerLifeFeedRoutes(router, { json, readBody, lifeFeed, auditWrite, orchestrator });
@@ -3282,7 +3365,7 @@ function buildApp({
   router.add('GET', /^\/api\/sessions\/([\w-]+)$/, async (req, res, params) => {
     const s = sessions.get(params[1]);
     if (!s) return json(res, 404, { error: '会话不存在' });
-    return json(res, 200, buildSessionView(s, store));
+    return json(res, 200, buildSessionView(memorySessionView(s), store));
   });
 
   router.add('GET', /^\/api\/chats\/(group|private)_(\d+)\/unknown-operations$/, async (req, res, params) => {
@@ -3628,6 +3711,7 @@ function buildApp({
     refreshTimeControl();
     orchestrator.startRecoveryLoop();
     orchestrator.startReminderLoop();
+    mailWatcher.start();
     if (getConfig().dailyMoments?.enabled) dailyMoments.start();
     if (getConfig().lifeFeed?.enabled) lifeFeed.start();
     if (getConfig().qzoneInteractions?.enabled) qzoneInteractions.start();
@@ -3721,6 +3805,7 @@ function buildApp({
     groupGame.stopLoop();
     groupDigest.stop();
     adminBriefing.stop();
+    mailWatcher.stop();
     // 插件子进程要在 onebot 关闭之前停掉：停机后不该再有插件在读消息
     await mcpManager.close();
     await pluginRegistry.stop();
@@ -3732,13 +3817,13 @@ function buildApp({
     slangPilot = null;
     await incidentPilot?.stop();
     incidentPilot = null;
-    livingMemory.stop();
     clearInterval(lifeReflectionTimer);
     clearTimeout(lifeReflectionFirstTick);
     lifeReflectionController?.abort();
-    personalityMemory.cancelPending();
     onebot.close();
+    memoryV2.stop();
     await orchestrator.abortAll();
+    await memoryV2.drain();
     // 等待所有在途入站/富化收尾。用循环重新取集合而不是一次快照：正在收尾的 ingress
     // 任务可能在 await 期间又入队一条 deferred（Issue #85 停服竞态）。
     for (let round = 0; round < 100; round += 1) {
@@ -3749,23 +3834,11 @@ function buildApp({
       await new Promise((resolve) => setTimeout(resolve, 20));
     }
     for (const client of sseClients) client.end();
-    await new Promise((resolve) => {
-      let settled = false;
-      const done = () => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        resolve();
-      };
-      const timer = setTimeout(() => {
-        server.closeAllConnections?.();
-        done();
-      }, 2000);
-      server.close(done);
-      server.closeIdleConnections?.();
-    });
-    memory.close();
+    await closeHttpServer(server);
+      await sessions.drain();
       releaseUsageRecorder();
+      releaseResourceAccountant();
+      memoryV2.close();
       store.close();
     } finally {
       // 锁释放放到最后：store/session/插件都收尾完，新实例才能起来写同一目录。
@@ -3778,13 +3851,11 @@ function buildApp({
     server,
     onebot,
     store,
-    memory,
-    livingMemory,
-    personalityMemory,
     stickers,
     sender,
     sessions,
     orchestrator,
+    memoryV2,
     dailyMoments,
     lifeFeed,
     qzoneInteractions,
@@ -3829,118 +3900,6 @@ function buildApp({
  * usage.{promptTokens, completionTokens, cachedTokens} 与 chatKey / model / rounds。
  * 没有历史汇总文件也能算 —— 直接扫留档即可。
  */
-/** Session 详情使用的全局指标；成本与用量页共用同一计价函数。 */
-function buildSessionMetrics(s) {
-  const usage = s?.usage || {};
-  const calls = Array.isArray(s?.callUsage) ? s.callUsage : [];
-  const promptTokens = Number(usage.promptTokens) || 0;
-  const completionTokens = Number(usage.completionTokens) || 0;
-  const cachedTokens = Math.min(promptTokens, Number(usage.cachedTokens) || 0);
-  const first = calls[0] || {};
-  const firstPromptTokens = Number(first.promptTokens) || 0;
-  const firstCachedTokens = Math.min(
-    firstPromptTokens,
-    Number(first.cachedTokens) || 0
-  );
-  const priced = costOfRows(usageRowsForSession(s));
-  return {
-    modelCalls: Number(usage.calls) || calls.length,
-    firstCallCacheHitRate: firstPromptTokens ? firstCachedTokens / firstPromptTokens : 0,
-    cacheHitRate: promptTokens ? cachedTokens / promptTokens : 0,
-    promptTokens,
-    completionTokens,
-    cachedTokens,
-    totalTokens: Number(usage.totalTokens) || promptTokens + completionTokens,
-    toolCalls: (s?.messages || []).filter((message) => message?.toolCall).length,
-    webSearchCount: Number(s?.webSearchCount) || 0,
-    estimatedCost: priced.cost,
-    costBreakdown: priced.breakdown,
-    exactCostCalls: priced.exactCalls,
-    unpricedCalls: priced.unpricedCalls || 0,
-    // 包月/本地也要带给会话上下文面板：只有 unpriced 会漏掉"这次是按月付/不计费"
-    flatCalls: priced.flatCalls || 0,
-    localCalls: priced.localCalls || 0
-  };
-}
-
-function lifecycleDeadline(thread) {
-  if (!thread) return 0;
-  if (thread.state === 'rollover_armed') {
-    return Number(thread.resumeArmedUntil) || Number(thread.expiresAt) || 0;
-  }
-  const deadlines = [
-    Number(thread.idleDeadline) || 0,
-    Number(thread.hardDeadline) || 0,
-    Number(thread.expiresAt) || 0
-  ].filter((value) => value > 0);
-  return deadlines.length ? Math.min(...deadlines) : 0;
-}
-
-function sessionLifecycleView(s, store, {
-  now = Date.now(),
-  threadCache = new Map()
-} = {}) {
-  if (s?.conversationMode !== 'lifecycle') return null;
-  const chatKey = String(s.chatKey || '');
-  const threadId = String(s.threadId || '');
-  if (!threadId) {
-    return {
-      threadId: '',
-      state: ['waiting', 'running'].includes(s.status) ? 'starting' : 'closed',
-      disposition: '',
-      openedAt: Number(s.threadOpenedAt) || 0,
-      idleDeadline: 0,
-      hardDeadline: 0,
-      resumeArmedUntil: 0,
-      expiresAt: 0,
-      deadline: 0,
-      remainingMs: 0,
-      hardRemainingMs: 0,
-      closeReason: String(s.threadCloseReason || ''),
-      isCurrent: false
-    };
-  }
-
-  let current = null;
-  if (threadCache.has(chatKey)) {
-    current = threadCache.get(chatKey);
-  } else {
-    current = store?.getConversationThread?.(chatKey, now) || null;
-    threadCache.set(chatKey, current);
-  }
-  const isCurrent = current?.mode === 'lifecycle'
-    && String(current.threadId || '') === threadId;
-  const source = isCurrent ? current : {
-    threadId,
-    state: 'closed',
-    disposition: '',
-    openedAt: Number(s.threadOpenedAt) || 0,
-    idleDeadline: Number(s.threadIdleDeadline) || 0,
-    hardDeadline: Number(s.threadHardDeadline) || 0,
-    resumeArmedUntil: Number(s.threadResumeArmedUntil) || 0,
-    expiresAt: Number(s.threadExpiresAt) || 0,
-    closeReason: String(s.threadCloseReason || '')
-  };
-  const deadline = isCurrent ? lifecycleDeadline(source) : 0;
-  return {
-    threadId,
-    state: String(source.state || (isCurrent ? s.threadState : 'closed') || 'closed'),
-    disposition: String(source.disposition || ''),
-    openedAt: Number(source.openedAt) || 0,
-    idleDeadline: Number(source.idleDeadline) || 0,
-    hardDeadline: Number(source.hardDeadline) || 0,
-    resumeArmedUntil: Number(source.resumeArmedUntil) || 0,
-    expiresAt: Number(source.expiresAt) || 0,
-    deadline,
-    remainingMs: deadline ? Math.max(0, deadline - now) : 0,
-    hardRemainingMs: isCurrent && Number(source.hardDeadline) > 0
-      ? Math.max(0, Number(source.hardDeadline) - now)
-      : 0,
-    closeReason: String(source.closeReason || ''),
-    isCurrent
-  };
-}
-
 function buildSessionView(s, store, options = {}) {
   const lifecycle = sessionLifecycleView(s, store, options);
   return {
@@ -3950,7 +3909,7 @@ function buildSessionView(s, store, options = {}) {
     persona: s.persona || personaLabelOfPrompt(s.systemPrompt),
     threadState: lifecycle?.state || s.threadState || null,
     lifecycle,
-    sessionMetrics: buildSessionMetrics(s)
+    sessionMetrics: buildSessionMetrics(s, costOfRows)
   };
 }
 
@@ -4018,6 +3977,7 @@ function collectUsageRows({ range }) {
   if (hit && (Date.now() - hit.at) < USAGE_CACHE_TTL_MS) {
     return {
       rows: hit.rows.slice(),
+      cacheGroups: hit.cacheGroups,
       // 返回缓存对应的窗口：rows 是按它筛的，返回当前 win 会让标签和行列不同步。
       win: hit.win || win,
       searchCount: hit.searchCount || 0,
@@ -4045,6 +4005,7 @@ function collectUsageRows({ range }) {
   // startedAt，留 6 小时余量后按 mtime 跳过窗口外文件是安全的。
   const mtimeFloor = Number(win.start) > 0 ? Number(win.start) - 6 * 60 * 60 * 1000 : 0;
 
+  const cacheStats = new Map();
   const rows = readExternalUsage(DATA_DIR, win).map((row) => ({ ...row, modelKey: modelLabel(row.vendor, row.model) }));
   // 会话级计数：搜索次数、各工具的调用次数。
   // 与 rows 在同一个循环里统计 —— 不额外多读一次文件。
@@ -4065,6 +4026,21 @@ function collectUsageRows({ range }) {
 
     // 这个会话是否落在时间窗口内（工具/搜索计数按会话归属，没有独立时间戳）
     if (started >= win.start && started <= win.end) {
+      for (const call of s.callUsage || []) {
+        const backend = call.backend || '历史未记录';
+        const model = call.model || '历史未记录';
+        const mode = (call.conversationMode || s.conversationMode || '历史未记录')
+          + (call.cacheLayout === 'private-block-window-v1' ? ' · 分块缓存' : '');
+        const key = JSON.stringify([backend, model, mode]);
+        const group = cacheStats.get(key) || { backend, model, mode, calls: 0, reported: 0, input: 0, cached: 0 };
+        group.calls++;
+        if (call.cacheReported === true || (call.cacheReported == null && call.cachedTokens > 0)) {
+          group.reported++;
+          group.input += Number(call.promptTokens) || 0;
+          group.cached += Number(call.cachedTokens) || 0;
+        }
+        cacheStats.set(key, group);
+      }
       searchCount += Number(s.webSearchCount) || 0;
       for (const m of (s.messages || [])) {
         const name = m && m.toolCall && m.toolCall.name;
@@ -4078,7 +4054,9 @@ function collectUsageRows({ range }) {
     }
   }
   // 写缓存：存的是"清洗完的 rows"，取用时给副本避免调用方污染
+  const cacheGroups = [...cacheStats.values()];
   usageRowsCache.set(sig, {
+    cacheGroups,
     rows: rows.slice(),
     win,
     searchCount,
@@ -4093,7 +4071,7 @@ function collectUsageRows({ range }) {
     }
     if (oldestKey !== null) usageRowsCache.delete(oldestKey);
   }
-  return { rows, win, searchCount, toolCounts };
+  return { rows, win, searchCount, toolCounts, cacheGroups };
 }
 
 /** 用配置解析价格（成本只与实际调用的模型有关，与当前选中模型无关）。 */
@@ -4209,7 +4187,7 @@ function groupBy(rows, field, limit = 0) {
 
 /** 主统计：按天 / 按会话 / 按模型三个维度。 */
 function buildUsageStats({ range = '7' } = {}) {
-  const { rows, win, searchCount, toolCounts } = collectUsageRows({ range });
+  const { rows, win, searchCount, toolCounts, cacheGroups } = collectUsageRows({ range });
   const totals = costOfRows(rows);
   // 按天分桶需要 dayKey 字段
   for (const r of rows) r.dayKey = dayKeyOf(r.at);
@@ -4243,6 +4221,7 @@ function buildUsageStats({ range = '7' } = {}) {
   return {
     range: String(range),
     rangeLabel: win.label,
+    cacheGroups,
     mode: win.mode,
     totals,
     // 次数类统计：只看数量，不参与成本计算

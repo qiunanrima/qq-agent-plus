@@ -1,7 +1,9 @@
 // Local ACP peer: records effects only after the client selects allow_once.
 import readline from 'node:readline';
 import { McpStdioClient } from '../../src/mcp/client.js';
+import { setTimeout as delay } from 'node:timers/promises';
 const mode = process.argv[2];
+if (process.env.ACP_TEST_STARTUP_DELAY_MS) await delay(Number(process.env.ACP_TEST_STARTUP_DELAY_MS));
 const send = value => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...value }) + '\n');
 let promptId, mcp, sessionId = 'session', sessionCount = 0;
 for await (const line of readline.createInterface({ input: process.stdin })) {
@@ -36,7 +38,7 @@ for await (const line of readline.createInterface({ input: process.stdin })) {
     if (message.params?.mcpServers?.length !== 1 || server?.name !== 'qq_run' || !server.command || !Array.isArray(server.env)) process.exit(3);
     if (['mcp-probe', 'pool-probe', 'pool-cancel', 'mcp-only', 'send-then-hang'].includes(mode)) {
       mcp = new McpStdioClient({ id: server.name, command: server.command, args: server.args,
-        env: Object.fromEntries(server.env.map(({ name, value }) => [name, value])), timeoutMs: 3000,
+        env: Object.fromEntries(server.env.map(({ name, value }) => [name, value])), timeoutMs: 15000,
         log: { info() {}, warn() {}, error() {} } });
       await mcp.start();
       const expectedTool = mode === 'send-then-hang' ? 'qq_send_message' : 'qq_probe';
@@ -52,6 +54,7 @@ for await (const line of readline.createInterface({ input: process.stdin })) {
     promptId = id;
     if (mode === 'send-then-hang') {
       await mcp.callTool('qq_send_message', { messages: ['offline reply'] });
+      process.stderr.write('ACP_TEST_SEND_CONFIRMED\n');
       continue;
     }
     if (mode === 'prompt-image') {

@@ -113,12 +113,7 @@ test('数字字段不再用 `|| 默认值` 吃掉显式的 0', () => {
 
 // ── 二轮（2026-10-08 下午）审查修掉的那批：同样是"改在另一个调用点"就容易漏的地方 ──
 
-test('三处列表的行都可键盘进入（会话 / 存档 / 会话记忆口径一致）', () => {
-  // 会话记忆那一列原来漏了（只有会话与存档做了），Tab 会跳过整列。
-  const mem = stripComments(read('ui/pages/memory.js'));
-  assert.ok(/class="chat-item[^"]*"\s+data-key="\$\{esc\(key\)\}"\s+role="button"\s+tabindex="0"/.test(mem),
-    '会话记忆的行要有 role="button" tabindex="0"');
-  assert.ok(/event\.key !== 'Enter' && event\.key !== ' '/.test(mem), '要有 Enter/Space 的 keydown');
+test('会话和存档列表可键盘进入', () => {
   for (const file of ['ui/pages/sessions.js', 'ui/pages/chat.js']) {
     const src = stripComments(read(file));
     assert.ok(/role="button"\s+tabindex="0"/.test(src), `${file} 的行也要能键盘进入（口径统一）`);

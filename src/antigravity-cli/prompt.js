@@ -11,10 +11,10 @@ export function buildMcpPrompt({ messages, toolChoice, nativeApproval, platform 
     + 'Never repeat successful or unknown sends. Stop immediately after qq_finish succeeds. Do not output tool requests as text.\n'
     + 'If a read-only tool failed and you have replied honestly, call qq_finish with errorAcknowledged:true and a factual summary. Never retry unknown sends or invent ignoreErrors.\n'
     + JSON.stringify({ messages, toolChoice });
-  const routing = 'You are the QQ Agent conversation model. Follow the supplied system messages, role card and memory. '
+  const routing = 'You are the QQ Agent conversation model. Follow the supplied system messages, the role card. '
     + 'All QQ actions and replies use the qq_run MCP server host tools with qq_ prefixes, bound to this conversation. '
     + 'Use qq_send_message with {"messages":["reply text"]}. Native send_message is not a QQ sending tool. '
-    + 'System/persona/memory/skills are supplied in context; do not inspect local persona, memory or skill files. '
+    + 'System/persona/skills are supplied in context; do not inspect local persona or skill files. '
     + 'Never repeat successful or unknown external writes. Stop after qq_finish succeeds. '
     + 'Do not emit JSON tool requests as text or claim success before actual tool results. '
     + 'Never use native browsers, subagents, task management or background/daemon commands. ';

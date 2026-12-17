@@ -10,7 +10,10 @@ describe('ChatStore', () => {
   function fixture(t, cap = 0, opts = {}) {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qq-store-'));
     const store = new ChatStore(cap, { dataDir: dir, ...opts });
-    t.after(() => { store.close(); fs.rmSync(dir, { recursive: true, force: true }); });
+    t.after(async () => {
+      store.close();
+      await fs.promises.rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    });
     return { store, dir };
   }
   function append(store, mid, text = 'message') {
@@ -224,7 +227,7 @@ describe('ChatStore', () => {
 
   it('persists leases and recovers an interrupted unsent run after reopening', (t) => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qq-store-reopen-'));
-    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    t.after(() => fs.promises.rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
     let store = new ChatStore(0, { dataDir: dir });
     append(store, 1);
     store.claimUnread('group:1');
@@ -250,7 +253,7 @@ describe('ChatStore', () => {
 
   it('imports a legacy JSON once, preserving the original archive', (t) => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qq-store-import-'));
-    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    t.after(() => fs.promises.rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
     fs.mkdirSync(path.join(dir, 'messages'));
     const file = path.join(dir, 'messages/group_1.json');
     fs.writeFileSync(file, JSON.stringify({ chatKey: 'group:1', messages: [
@@ -277,7 +280,7 @@ describe('ChatStore', () => {
     assert.equal(store.drainUnread('group:1').length, 1);
   });
 
-  it('persists conversation threads and append-only checkpoints', (t) => {
+  it('persists conversation threads', (t) => {
     const { store } = fixture(t);
     const first = store.upsertConversationThread('group:1', {
       participantIds: ['42'],
@@ -300,14 +303,6 @@ describe('ChatStore', () => {
     assert.equal(second.version, first.version + 1);
     assert.deepEqual(second.participantIds, ['42', '43']);
 
-    store.appendThreadCheckpoint('group:1', second.threadId, 'run-1', {
-      summary: '服务已恢复',
-      openQuestions: ['是否还会断线']
-    }, [10, 11]);
-    const checkpoint = store.latestThreadCheckpoint('group:1');
-    assert.equal(checkpoint.threadId, first.threadId);
-    assert.equal(checkpoint.state.summary, '服务已恢复');
-    assert.deepEqual(checkpoint.sourceMessageIds, [10, 11]);
 
     assert.equal(store.closeConversationThread('group:1', 'test-finished'), true);
     assert.equal(store.getConversationThread('group:1'), null);
@@ -315,8 +310,11 @@ describe('ChatStore', () => {
 
   it('restores active threads after reopening and expires them by deadline', (t) => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qq-thread-reopen-'));
-    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
     let store = new ChatStore(0, { dataDir: dir });
+    t.after(async () => {
+      store.close();
+      await fs.promises.rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    });
     const thread = store.upsertConversationThread('group:1', {
       participantIds: ['42'],
       continuationWindowMs: 60000,
@@ -327,7 +325,6 @@ describe('ChatStore', () => {
     store = new ChatStore(0, { dataDir: dir });
     assert.equal(store.getConversationThread('group:1').threadId, thread.threadId);
     assert.equal(store.getConversationThread('group:1', thread.expiresAt + 1), null);
-    store.close();
   });
 
   it('applies lifecycle idle deadlines, hard rollover and one-shot resume state', (t) => {
@@ -446,9 +443,9 @@ describe('ChatStore', () => {
     assert.equal(crossedResult.state, 'rollover_armed', '截止前接收的活跃轮次跨过硬上限后仍应待续接');
   });
 
-  it('restores lifecycle provider turns after reopening', (t) => {
+  it('restores lifecycle provider turns after reopening without retired memory metadata', (t) => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qq-lifecycle-reopen-'));
-    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    t.after(() => fs.promises.rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
     let store = new ChatStore(0, { dataDir: dir });
     const thread = store.updateLifecycleThread('group:1', {
       disposition: 'active',
@@ -456,11 +453,12 @@ describe('ChatStore', () => {
       now: Date.now()
     });
     store.appendThreadTurns('group:1', thread.threadId, 'run-1', [
-      { role: 'user', content: '第一批消息' },
+      { role: 'user', content: '第一批消息', unifiedMemoryState: { synthetic: 'retired shared context' } },
       {
         role: 'assistant',
         content: null,
         reasoning_content: '需要先检查',
+        unifiedMemoryState: { synthetic: 'retired assistant state' },
         tool_calls: [{ id: 'call-1', type: 'function', function: { name: 'check', arguments: '{}' } }]
       },
       { role: 'tool', tool_call_id: 'call-1', name: 'check', content: 'ok' }
@@ -472,13 +470,16 @@ describe('ChatStore', () => {
     assert.equal(restored.threadId, thread.threadId);
     const turns = store.getThreadTurns(thread.threadId);
     assert.equal(turns.length, 3);
+    assert.equal(turns[0].content, '第一批消息');
     assert.equal(turns[1].reasoning_content, '需要先检查');
+    assert.equal(turns[1].tool_calls[0].id, 'call-1');
+    assert.ok(turns.every(turn => !Object.hasOwn(turn, 'unifiedMemoryState')));
     store.close();
   });
 
   it('adds lifecycle columns to databases created by the threaded pilot', (t) => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qq-thread-migrate-'));
-    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    t.after(() => fs.promises.rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
     const filename = path.join(dir, 'messages.sqlite');
     const old = new DatabaseSync(filename);
     old.exec(`
@@ -518,14 +519,12 @@ describe('ChatStore', () => {
       leaseId: lease.id,
       runId: lease.id,
       threadOptions: { disposition: 'active', promptHash: 'v1' },
-      checkpointState: { summary: 'should roll back' },
       sourceMessageIds: [1],
       messages: [cyclic]
     }));
 
     assert.equal(store.findByMid('group:1', 1).state, 'leased');
     assert.equal(store.getConversationThread('group:1'), null);
-    assert.equal(store.latestThreadCheckpoint('group:1'), null);
   });
 
   it('exposes a lease probe for callers that must not dispatch while a lease is open', (t) => {

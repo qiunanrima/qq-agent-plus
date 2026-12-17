@@ -19,8 +19,6 @@ const ALLOWLIST = new Map([
   ['src/tools/tools-core.js', 3524],
   ['src/ops.js', 3451],
   ['src/core/config-legacy.js', 2653],
-  ['src/identity/identity-store.js', 1976],
-  ['src/features/daily-moments.js', 1841]
 ]);
 
 function walk(dir, out = []) {

@@ -36,7 +36,7 @@ test('写接口留痕：POST /api/config 落审计（无明文 Key）、GET /api
   const app = createApp({ log: () => {} });
   t.after(async () => {
     await app.stop();
-    fs.rmSync(root, { recursive: true, force: true });
+    await fs.promises.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   });
   await app.start();
   const request = async (route, { method = 'GET', body, withToken = true } = {}) => {

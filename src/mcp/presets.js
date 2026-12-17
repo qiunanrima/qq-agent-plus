@@ -28,7 +28,7 @@ export const MCP_PRESETS = [
   preset(
     'filesystem',
     'Filesystem',
-    '让模型读你放进去的群规/手册/资料目录。默认只给 data/knowledge；不要改成数据根目录（里面有 config.json、密钥和人物记忆）。',
+    '让模型读你放进去的群规/手册/资料目录。默认只给 data/knowledge；不要改成数据根目录（里面有 config.json和密钥）。',
     'npx',
     ['-y', '@modelcontextprotocol/server-filesystem', '/data/knowledge'],
     {},
@@ -69,15 +69,6 @@ export const MCP_PRESETS = [
     ['-y', '@playwright/mcp@latest'],
     {},
     '浏览器'
-  ),
-  preset(
-    'memory',
-    'Memory',
-    '结构化知识图谱记忆，适合存“群运营笔记/项目上下文”，和内置人物印象互补。',
-    'npx',
-    ['-y', '@modelcontextprotocol/server-memory'],
-    {},
-    '效率'
   ),
   preset(
     'sequential-thinking',

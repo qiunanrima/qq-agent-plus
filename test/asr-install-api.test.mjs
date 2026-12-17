@@ -54,7 +54,7 @@ test('控制台一键安装：状态流转、重复触发被拒、装完自动�
   const app = createApp({ log: () => {}, asrInstaller: installer });
   t.after(async () => {
     await app.stop();
-    fs.rmSync(root, { recursive: true, force: true });
+    await fs.promises.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   });
   await app.start();
   const request = async (route, { method = 'GET' } = {}) => {
@@ -169,7 +169,7 @@ test('删除本机转写：只删托管目录，配置里指向别处的文件�
   const app = createApp({ log: () => {}, asrInstaller: installer });
   t.after(async () => {
     await app.stop();
-    fs.rmSync(root, { recursive: true, force: true });
+    await fs.promises.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   });
   await app.start();
   const request = async (route, { method = 'GET', body } = {}) => {

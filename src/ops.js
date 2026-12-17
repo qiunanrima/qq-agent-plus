@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // QQ Agent 运维工具（唯一入口）。
 //
-// 原 ops/ 目录下的 shell / python 脚本已全部移植到这里，未定义调用检查按需加载语法分析依赖。
+// 原 ops/ 目录下的 shell / python 脚本已全部移植到这里。
+// 未定义调用扫描使用运行时语法/作用域分析依赖，--omit=dev 安装仍可运行。
 // 用法：node src/ops.js <子命令> [选项]；每个子命令支持 --help。
 //
 // 约定：
@@ -16,7 +17,6 @@
 //
 // 环境变量清单与示例见 docs/OPS.md。
 
-import { createRequire } from 'node:module';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -34,6 +34,7 @@ import { isContainerRuntime, containerUpdateHint } from './core/runtime.js';
 import { idList } from './core/list.js';
 import { listSessionFiles, readSessionFile } from './core/session-files.js';
 import { EffectLedger } from './core/effects.js';
+import { findUndefinedCalls, ScanSyntaxError } from './core/undefined-calls.js';
 import { inspectInstanceLock } from './core/instance-lock.js';
 import { backupKeyFile, loadBackupKey } from './core/backup-key.js';
 import {
@@ -370,39 +371,32 @@ function priceGapReport(cfg) {
 
 // ───────────────────────── 未定义调用扫描（原 scan-undefined-calls.py） ─────────────────────────
 
-const loadScanDependency = createRequire(import.meta.url);
-
 function scanSourceFile(file, ignore) {
-  const { parse, VisitorKeys } = loadScanDependency('espree');
-  const { analyze } = loadScanDependency('eslint-scope');
-  const tree = parse(readFileNormalized(file), { ecmaVersion: 'latest', sourceType: 'module', loc: true, range: true });
-  const scope = analyze(tree, { ecmaVersion: 2024, sourceType: 'module', fallback: 'iteration' });
-  const unresolved = new Set(scope.globalScope.through.map(ref => ref.identifier));
-  const missing = new Map();
-  function visit(node) {
-    if (!node || typeof node !== 'object') return;
-    const callee = node.callee;
-    if ((node.type === 'CallExpression' || node.type === 'NewExpression') && unresolved.has(callee)
-        && !Object.hasOwn(globalThis, callee.name) && !ignore.has(callee.name) && !missing.has(callee.name)) {
-      missing.set(callee.name, callee.loc.start.line);
-    }
-    for (const key of VisitorKeys[node.type] || []) {
-      if (Array.isArray(node[key])) node[key].forEach(visit);
-      else visit(node[key]);
-    }
+  try {
+    return findUndefinedCalls(fs.readFileSync(file, 'utf8'), { ignore });
+  } catch (error) {
+    throw new Error(`扫描失败 ${file}: ${error.message}`, { cause: error });
   }
-  visit(tree);
-  return missing;
 }
 
-function scanDirectory(dir, ignore) {
+function scanDirectory(dir, ignore, { reportSyntaxErrors = false } = {}) {
   const lines = [];
   let total = 0;
-  if (!exists(dir)) return { lines, total, files: 0 };
+  let syntaxErrors = 0;
+  if (!exists(dir)) return { lines, total, syntaxErrors, files: 0 };
   // 递归（src/ 按领域分了子目录）：漏掉子目录会让这个门禁静默只扫一部分代码
   const files = findJsFiles(dir);
   for (const name of files) {
-    const missing = scanSourceFile(name, ignore);
+    let missing;
+    try { missing = scanSourceFile(name, ignore); }
+    catch (error) {
+      // Only parser diagnostics are scan findings. IO and internal failures
+      // remain operational errors, including unrelated SyntaxErrors.
+      if (!reportSyntaxErrors || !(error.cause instanceof ScanSyntaxError)) throw error;
+      syntaxErrors += 1;
+      lines.push(error.message);
+      continue;
+    }
     if (missing.size === 0) continue;
     total += missing.size;
     const items = [...missing.entries()]
@@ -410,7 +404,7 @@ function scanDirectory(dir, ignore) {
       .map(([key, line]) => `${key}(第${line}行)`);
     lines.push(`${path.relative(dir, name).split(path.sep).join('/')} → ${items.join(', ')}`);
   }
-  return { lines, total, files: files.length };
+  return { lines, total, syntaxErrors, files: files.length };
 }
 
 // ───────────────────────────── 主机体检（原 audit-host.sh） ─────────────────────────────
@@ -1053,16 +1047,17 @@ function cmdScan(args) {
     ngLine(`目录不存在: ${dir}`);
     return hasFlag(args, '--strict') ? 1 : 0;
   }
-  const report = scanDirectory(dir, ignore);
+  const report = scanDirectory(dir, ignore, { reportSyntaxErrors: true });
   for (const line of report.lines) say(line);
   say();
   say(`可疑未定义调用点: ${report.total}`);
+  if (report.syntaxErrors) say(`语法解析失败: ${report.syntaxErrors}`);
   const logFile = optValue(args, '--log', null);
-  if (logFile && report.total > 0) {
+  if (logFile && (report.total > 0 || report.syntaxErrors > 0)) {
     const now = new Date();
     const pad = (value) => String(value).padStart(2, '0');
     const stamp = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`;
-    const header = `[${stamp}] 启动自检发现可疑未定义调用（${report.total} 处）`;
+    const header = `[${stamp}] 启动自检发现可疑未定义调用（${report.total} 处）${report.syntaxErrors ? `，语法解析失败（${report.syntaxErrors} 个文件）` : ''}`;
     try {
       fs.appendFileSync(logFile, `${[header, ...report.lines].join('\n')}\n`, 'utf8');
       say(`已记录到 ${logFile}`);
@@ -1071,8 +1066,8 @@ function cmdScan(args) {
     }
   }
   // 原则：只记录、不阻断（挂在服务启动链上时不能因为扫描结果把服务拦下来）。
-  // CI 或人工把关时用 --strict：有可疑调用就以 1 退出。
-  if (hasFlag(args, '--strict') && report.total > 0) return 1;
+  // CI 或人工把关时用 --strict：有可疑调用或语法解析错误就以 1 退出。
+  if (hasFlag(args, '--strict') && (report.total > 0 || report.syntaxErrors > 0)) return 1;
   return 0;
 }
 
@@ -3130,14 +3125,14 @@ SSH 配置、防火墙、定时任务、可升级包、TLS 证书到期、备份
 
   scan: `用法: node src/ops.js scan [目录] [--ignore=名1,名2] [--no-ignore] [--log=文件] [--strict]
 
-扫描"调用了但本文件既没定义也没 import"的函数名（把注释/字符串/正则/模板串抹白后匹配）。
-默认只报告、不阻断，退出码恒为 0（挂在服务启动链上时不能拦住服务）。
+按 JavaScript 语法和词法作用域扫描未定义的直接函数/构造器调用，识别 import、参数和解构绑定。
+默认只报告扫描发现和语法解析错误、不阻断；IO 或内部错误仍以非零退出。
 目录默认 src/。
 
---strict     有可疑调用时以退出码 1 结束（CI 把关用）
---ignore=a,b 忽略名单（默认内置项目已知误报表；传空 --ignore= 可关闭默认值）
+--strict     有可疑调用或语法解析错误时以退出码 1 结束（CI 把关用）
+--ignore=a,b 显式忽略名单（默认不忽略任何项目名称）
 --no-ignore  不使用任何忽略名单
---log=文件    有可疑调用时追加记录（对应原启动自检；服务启动时可用它挂 ExecStartPost）
+--log=文件    有可疑调用或语法解析错误时追加记录（对应原启动自检；服务启动时可用它挂 ExecStartPost）
 
 环境变量: QQ_AGENT_LOG（仅文档用途，--log 未指定时不写日志）`,
 

@@ -396,7 +396,6 @@ test('orchestrator：唤醒准备段异常后 runningChats 被清理，会话不
   cfg.runtime = { ...cfg.runtime, mode: 'active' };
   cfg.api = { ...cfg.api, model: 'test-model', baseUrl: 'https://api.example/v1', apiKey: 'k' };
   cfg.allow.groups = ['1'];
-  cfg.memory.consolidateEnabled = false;
   cfg.sticker.enabled = false;
   setRuntimeConfig(cfg);
   const { ChatStore } = await import('../src/core/store.js');

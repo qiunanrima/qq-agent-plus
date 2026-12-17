@@ -1,6 +1,6 @@
 {
   "note": "官方插件的**期望包指纹**：index 与包都已搬到独立仓库（https://github.com/sakurawwwxh/qq-agent-plugins），而源码仍在本仓库 examples/plugins/<id>。这份文件是两边之间的『对齐锚』——本仓库的用例拿它跟『现打源码得到的 sha256』比，所以**改了源码忘了重打包会立刻变红**；同时它也是『哪些插件算官方插件』的唯一清单（每个 examples/plugins/<id> 都必须在这里有一条，test/plugin-official-plugins.test.mjs 会按这份清单跑通用护栏）。发布流程里更新索引仓库时，必须同时更新这里的值（见 docs/PLUGINS.md 的上架流程）。",
-  "updatedAt": "2026-11-09",
+  "updatedAt": "2026-12-07",
   "packages": {
     "xiaomi-health": {
       "version": "1.0.7",
@@ -8,39 +8,39 @@
     },
     "bilibili": {
       "version": "1.1.1",
-      "sha256": "f464873da4e8b58b3ce5d4f418f6a01ec26ad7fb8e3c8e23e358c8fff144608d"
+      "sha256": "ab1466fdbe4c06cb1cb7088fb3db33d93f96bb1ae89c432329148cba0772f313"
     },
     "exchange-rate": {
       "version": "1.0.0",
-      "sha256": "fe487376a7d07b97416ff717b3fb5b31400d6fafc1a6cd31c7cb2fde0fc7026b"
+      "sha256": "b0d1ef1cce0bed47276f162387c318e6399c2395f728ce6a0c9377d1bdfba8cf"
     },
     "gh-activity": {
       "version": "1.0.0",
-      "sha256": "cb367361368dcfc114364736030e8a61c36aa30e07247a050fbaed8eda1689d8"
+      "sha256": "24024de8c11f49bbfb00de3e9ede8ae7772f1ea78e5af8ad5657961a7186db56"
     },
     "hot-topics": {
       "version": "1.0.0",
-      "sha256": "e82e89c232a1913f28e4a167bbc32d481a5b8bf6f5f3b98e594805f04abeb301"
+      "sha256": "8ebc23fad5bb29f5f12ea49cdfef9afc0f0ae47a28fe33724ffc8ee84960728e"
     },
     "ip-info": {
       "version": "1.0.0",
-      "sha256": "2bfd82d3675700688c1b197b90f2b87b300fa97856d24047cea01425ecaa0ffe"
+      "sha256": "c09e4d0c93c93f5db5cb64bdff38460555579c997bf4bb35e9db5ae650968b44"
     },
     "rss": {
       "version": "1.0.0",
-      "sha256": "3bc768a4305b7f1176977243f21dffe47711454960a6b7c030346810d15c21da"
+      "sha256": "e440d2599231a22d92f2f83f4e56f602f7110553a5de76ece8508093688bbd09"
     },
     "translate": {
       "version": "1.0.0",
-      "sha256": "dd26e12b1f41b9ca860804568d77e50e1ed5c9832d537461b4d35d361864a659"
+      "sha256": "bf440da0c7105adf81a1fbc99bbbf53906e97c9da5c90d16b51f845d834c38cd"
     },
     "weather": {
       "version": "1.0.0",
-      "sha256": "08fd0e0341cbd5cc3988fda9ae0484746541d8fee81ea0affa0f98c2f66daf9c"
+      "sha256": "8293654b6f7a5c45f27decacdd9d0096358d07c63853e0e6a29b0915142fd084"
     },
     "bilibili-lite": {
       "version": "1.0.3",
-      "sha256": "99581951780b987a9064c8f7c6a2ceb25dbd1f5a82ac01c04e904811a80f6c40"
+      "sha256": "01950079cb6db00ae79e962ac23fc9aab4e4225f2d59d92ec9c6389e7a476bf5"
     }
   }
 }

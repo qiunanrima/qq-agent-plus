@@ -56,7 +56,6 @@ function baseConfig() {
   cfg.api.model = 'test';
   cfg.api.baseUrl = 'https://model.invalid';
   cfg.sticker.enabled = false;
-  cfg.memory.consolidateEnabled = false;
   return cfg;
 }
 

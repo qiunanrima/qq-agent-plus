@@ -7,6 +7,7 @@ import { createLogger } from '../core/logger.js';
 import { sanitizeUserText } from '../core/util.js';
 import { redactText } from '../core/redact.js';
 import { McpStdioClient, mcpContentToText } from './client.js';
+import { MCP_EFFECT_KIND, mcpToolSafety, snapshotMcpCall } from './call-safety.js';
 
 const log = createLogger('mcp');
 const MAX_RESULT_CHARS = 40000;
@@ -47,8 +48,9 @@ function serverConfigs() {
 }
 
 export class McpManager {
-  constructor({ log: logger = log, restartBaseMs = 2000, restartMaxMs = 60_000, maxRestarts = 8 } = {}) {
+  constructor({ log: logger = log, restartBaseMs = 2000, restartMaxMs = 60_000, maxRestarts = 8, effects = null } = {}) {
     this.log = logger;
+    this.effects = effects;
     this.restartBaseMs = Math.max(50, Number(restartBaseMs) || 2000);
     this.restartMaxMs = Math.max(this.restartBaseMs, Number(restartMaxMs) || 60_000);
     this.maxRestarts = Math.max(1, Number(maxRestarts) || 5);
@@ -335,6 +337,18 @@ export class McpManager {
 
   async #call(entry, toolName, args, ctx = {}) {
     const token = { server: entry.config.id, tool: toolName };
+    const failure = (content, extra = {}) => ({ content, isError: true, reportIncident: false, ...extra });
+    if (this.closed || getConfig().mcp?.enabled !== true || entry.config.enabled === false
+        || this.clients.get(String(entry.config.id)) !== entry) {
+      return failure('错误：MCP 已停用或工具已重载，未提交调用', { outcome: 'not-sent' });
+    }
+    if (ctx?.signal?.aborted) return failure('错误：MCP 调用在提交前已取消', { outcome: 'not-sent' });
+    const tool = entry.tools.find(item => item?.name === toolName);
+    if (!tool) return failure('错误：MCP 调用失败：工具不在已发现的工具清单中', { outcome: 'rejected' });
+    const safety = mcpToolSafety(tool);
+    let call;
+    try { call = snapshotMcpCall(token.server, toolName, args); }
+    catch { return failure('错误：MCP 参数不是有效的 JSON 对象，未提交调用', { outcome: 'not-sent' }); }
     const limit = Math.max(1, Number(entry.config.maxCallsPerMinute) || 30);
     const now = Date.now();
     entry.calls = entry.calls.filter((at) => now - at < 60000);
@@ -344,19 +358,80 @@ export class McpManager {
     if (!entry.client.running || !entry.client.ready) {
       return { content: `错误：MCP ${cleanText(token.server, 40)} 没有就绪`, isError: true, reportIncident: false };
     }
+    let effectId = '';
+    const review = (reason, outcome = 'unknown') => failure(
+      `MCP ${cleanText(token.server, 40)}/${cleanText(toolName, 60)} 结果未知：${reason}。禁止重试相同调用；`
+      + `请管理员核对外部结果后使用 node src/ops.js effects resolve ${effectId} --sent|--failed --confirm（只核对，不自动重放）。`,
+      { outcome, effectId, retryable: false }
+    );
+    try {
+      // Check an existing guard even if the server changed its annotations after an unknown write.
+      const existing = this.effects?.get(MCP_EFFECT_KIND, call.key);
+      if (existing && ['unknown', 'planned'].includes(existing.state)) {
+        effectId = existing.id;
+        if (existing.state === 'planned') {
+          const pending = this.effects.begin({ kind: MCP_EFFECT_KIND, idemKey: call.key });
+          if (pending.action === 'in-flight') {
+            return failure(`MCP 同参数调用尚在执行或等待启动恢复（${effectId}），已阻止重复提交。`,
+              { outcome: 'in-flight', effectId, retryable: false });
+          }
+        }
+        return review('此前调用尚未经人工核对');
+      }
+      if (safety !== 'read-only') {
+        if (!this.effects?.beginOperation || !this.effects?.settle || !this.effects?.get) {
+          return failure('错误：MCP 非只读调用缺少持久副作用账本，未提交调用', { outcome: 'not-sent', retryable: false });
+        }
+        const began = this.effects.beginOperation({
+          kind: MCP_EFFECT_KIND, idemKey: call.key, chatKey: String(ctx?.chatKey || ''),
+          operationKey: String(ctx?.session?.leaseId || ctx?.runId || ''),
+          detail: { server: cleanText(token.server, 80), tool: cleanText(toolName, 120), safety, argumentsHash: call.key }
+        });
+        effectId = began.id;
+        if (began.action === 'done') {
+          return { content: `MCP 本次运行的相同调用已有确认完成记录（${effectId}），已阻止重复外部写入。`,
+            isError: false, reportIncident: false, outcome: 'sent', effectId, deduplicated: true, retryable: false };
+        }
+        if (began.action !== 'proceed') return review('同参数调用正在执行或结果待核对');
+      }
+    } catch {
+      return failure('错误：MCP 持久副作用账本不可用，未提交调用', { outcome: 'not-sent', retryable: false });
+    }
+    const settle = (state) => {
+      if (effectId && this.effects.settle(effectId, state, {
+        outcome: state, reason: `MCP ${cleanText(token.server, 80)}/${cleanText(toolName, 120)}: ${state}`
+      }) !== true) {
+        throw new Error('MCP 副作用账本结算失败');
+      }
+    };
     entry.calls.push(now);
     try {
-      const result = await entry.client.callTool(toolName, args, { signal: ctx?.signal });
+      const result = await entry.client.callTool(toolName, call.args, { signal: ctx?.signal });
+      // MCP isError is an execution error, not proof that no partial write happened.
+      if (effectId && (result?.isError === true || !Array.isArray(result?.content))) {
+        settle('unknown');
+        return review('工具返回执行错误或无效结果，无法确认是否已产生外部写入');
+      }
       const text = sanitizeUserText(mcpContentToText(result));
+      settle('sent');
       return {
         content: text.length > MAX_RESULT_CHARS
           ? `${text.slice(0, MAX_RESULT_CHARS)}\n…[MCP 输出过长，已截断]`
           : text,
         isError: result?.isError === true,
+        outcome: result?.isError === true ? 'failed' : 'sent',
+        ...(effectId ? { effectId } : {}),
         reportIncident: false
       };
     } catch (error) {
-      return { content: `错误：MCP ${cleanText(token.server, 40)}/${cleanText(toolName, 60)} 调用失败：${cleanText(error?.message ?? error, 500)}`, isError: true, reportIncident: false };
+      const definite = ['not-sent', 'rejected'].includes(error?.outcome);
+      if (effectId) {
+        try { settle(definite ? 'failed' : 'unknown'); }
+        catch { return review('调用或账本结算中断，持久记录仍需核对'); }
+        if (!definite) return review(cleanText(error?.message ?? error, 500));
+      }
+      return failure(`错误：MCP ${cleanText(token.server, 40)}/${cleanText(toolName, 60)} 调用失败：${cleanText(error?.message ?? error, 500)}`,
+        { outcome: definite ? error.outcome : (safety === 'read-only' ? 'failed' : 'unknown'), ...(effectId ? { effectId } : {}) });
     }
   }
 

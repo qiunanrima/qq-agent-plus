@@ -209,4 +209,4 @@ if (bad.length) {
 console.log('\n=== 全部输出结束 ===');
 mgr.stopLoop?.();
 store.close();
-fs.rmSync(tmp, { recursive: true, force: true });
+await fs.promises.rm(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
