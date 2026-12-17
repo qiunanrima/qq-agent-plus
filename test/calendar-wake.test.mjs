@@ -42,7 +42,9 @@ test('QQ calendar wake is opt-in and coalesces multiple queued reads', async t =
       if (originalEnv[key] === undefined) delete process.env[key];
       else process.env[key] = originalEnv[key];
     }
-    await rm(dataDir, { recursive: true, force: true });
+    // Windows can briefly report ENOTEMPTY while a deleted child is still visible.
+    // Retry only this test's private temp directory; persistent failures still reject.
+    await rm(dataDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 75 });
   });
   process.env.QQ_AGENT_DATA_DIR = dataDir;
   process.env.QQ_AGENT_PHONE_TOKEN = 'a'.repeat(64);
